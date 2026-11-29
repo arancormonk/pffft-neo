@@ -1017,6 +1017,7 @@ T_NAME(run_backend_tests)(void) {
     /* the macro contract: T_LANES floats in one T_V */
     fails += T_CHECK(sizeof(T_V) == T_LANES * sizeof(float));
     fails += T_NAME(test_plan_rule)();
+    fails += t_test_twiddles(T_FN(twiddle_cos_sin));
     fails += T_NAME(test_real_odd_radix)();
 #if PFFFT_TERMINAL_RADIX8
     fails += T_NAME(test_radix8_complex)();

@@ -1842,41 +1842,84 @@ decompose(int n, int* ifac, const int* ntryh) {
   double), and the symmetric factors (+-1, 0, cos = sin at pi/4, ...) are
   exact. Repeated rounding of 2*pi/n * m in the working precision instead
   costs up to ~5 eps per factor in float.
+
+  On Linux and Android AArch64 long double is binary128, computed in
+  software: there a setup took about 20 times as long as with double (a
+  Cortex-A53, complex N = 1024: 3.8 ms). PF_TWIDDLE_DOUBLE evaluates the
+  reduced angle in double there and keeps the long double evaluation for
+  the angles where it could matter: those where a double result lies
+  within 2^-44 (relative) of a value at which the rounding to float
+  changes. The double results are within a few ulp of double (2^-53) of
+  the exact values, as are the long double ones, so elsewhere both round
+  to the same float; this rests on the accuracy of the C library's cos and
+  sin (glibc, musl and bionic are within a few ulp). Of every 2^a 3^b 5^c
+  n up to 2^20, 236 of the 91.6 million angles take the long double path.
+  Plain double would differ: at n = 56687040 in 8 floats.
 */
+#include <float.h>
+#if !defined(PF_TWIDDLE_DOUBLE)
+#if defined(__aarch64__) && defined(__linux__) && defined(LDBL_MANT_DIG) && LDBL_MANT_DIG == 113
+#define PF_TWIDDLE_DOUBLE 1
+#else
+#define PF_TWIDDLE_DOUBLE 0
+#endif
+#endif
 static void
 twiddle_cos_sin(int m, int n, float* c, float* s) {
     const long double pi_2 = 1.570796326794896619231321691639751442L;
     long q = (4L * m) / n;   /* quadrant */
     long r = 4L * m - q * n; /* angle in the quadrant = pi/2 * r/n */
-    long double x, cx, sx, t;
+    float fc, fs, t;         /* in the quadrant; negation commutes with rounding */
+#if PF_TWIDDLE_DOUBLE
+    const double e = 0x1p-44; /* the guard: 2^9 ulp of double */
+    double xd, dc, ds;
     if (2 * r <= n) {
-        x = pi_2 * (long double)r / n;
-        cx = cosl(x);
-        sx = sinl(x);
-    } else { /* pi/2 - angle is in [0, pi/4) */
-        x = pi_2 * (long double)(n - r) / n;
-        cx = sinl(x);
-        sx = cosl(x);
+        xd = (double)pi_2 * (double)r / n;
+        dc = cos(xd);
+        ds = sin(xd);
+    } else {
+        xd = (double)pi_2 * (double)(n - r) / n;
+        dc = sin(xd);
+        ds = cos(xd);
+    }
+    /* rounding is monotonic: equal at both ends of the interval, equal
+       for every value within it */
+    if ((float)(dc * (1 + e)) == (float)(dc * (1 - e)) && (float)(ds * (1 + e)) == (float)(ds * (1 - e))) {
+        fc = (float)dc;
+        fs = (float)ds;
+    } else
+#endif
+    {
+        long double x;
+        if (2 * r <= n) {
+            x = pi_2 * (long double)r / n;
+            fc = (float)cosl(x);
+            fs = (float)sinl(x);
+        } else { /* pi/2 - angle is in [0, pi/4) */
+            x = pi_2 * (long double)(n - r) / n;
+            fc = (float)sinl(x);
+            fs = (float)cosl(x);
+        }
     }
     switch (q & 3) {
         case 1:
-            t = cx;
-            cx = -sx;
-            sx = t;
+            t = fc;
+            fc = -fs;
+            fs = t;
             break;
         case 2:
-            cx = -cx;
-            sx = -sx;
+            fc = -fc;
+            fs = -fs;
             break;
         case 3:
-            t = cx;
-            cx = sx;
-            sx = -t;
+            t = fc;
+            fc = fs;
+            fs = -t;
             break;
         default: break;
     }
-    *c = (float)cx;
-    *s = (float)sx;
+    *c = fc;
+    *s = fs;
 }
 
 #if PFFFT_TERMINAL_RADIX8

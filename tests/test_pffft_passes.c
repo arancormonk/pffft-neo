@@ -198,6 +198,100 @@ t_require_wide(void) {
     return v != NULL && strcmp(v, "1") == 0;
 }
 
+/* the bits of a float: equal floats of different signs (+0, -0) differ */
+static uint32_t
+t_bits(float x) {
+    uint32_t u;
+    memcpy(&u, &x, sizeof(u));
+    return u;
+}
+
+/* cos and sin of 2*pi*m/n as twiddle_cos_sin() evaluated them before
+   PF_TWIDDLE_DOUBLE: the angle reduced in integers, then long double */
+static void
+t_twiddle_ld(int m, int n, float* c, float* s) {
+    const long double pi_2 = 1.570796326794896619231321691639751442L;
+    long q = (4L * m) / n, r = 4L * m - q * n;
+    long double x, cx, sx, t;
+    if (2 * r <= n) {
+        x = pi_2 * (long double)r / n;
+        cx = cosl(x);
+        sx = sinl(x);
+    } else {
+        x = pi_2 * (long double)(n - r) / n;
+        cx = sinl(x);
+        sx = cosl(x);
+    }
+    switch (q & 3) {
+        case 1:
+            t = cx;
+            cx = -sx;
+            sx = t;
+            break;
+        case 2:
+            cx = -cx;
+            sx = -sx;
+            break;
+        case 3:
+            t = cx;
+            cx = sx;
+            sx = -t;
+            break;
+        default: break;
+    }
+    *c = (float)cx;
+    *s = (float)sx;
+}
+
+/* a backend's twiddle_cos_sin() against t_twiddle_ld(), bit for bit, at
+   angles where a shortcut would show: plain double differs from long
+   double at the first case (m = 3504925, n = 56687040 = 2^6 3^11 5),
+   the axes and pi/4 have exact or symmetric values, and the long double
+   values of the near-midpoint cases lie within 2e-14 (the ones the double
+   path hands back to long double) to 1e-11 (the ones it keeps) of a value
+   at which the rounding to float changes, next to 1 and to 0.5 */
+static int
+t_test_twiddles(void (*fn)(int, int, float*, float*)) {
+    static const int cases[][2] = {
+        {3504925, 56687040},
+        {10666835, 56687040}, /* plain double gives other floats */
+        {769, 960000},
+        {239231, 960000},     /* cos, sin just below 1, near a midpoint */
+        {56683225, 56687040}, /* the same, farther from it */
+        {175027, 524880},
+        {218633, 524880}, /* sin, cos just above 0.5 */
+        {70682, 390625},  /* near a midpoint elsewhere */
+        {0, 1024},
+        {256, 1024},
+        {512, 1024},
+        {768, 1024}, /* the axes */
+        {128, 1024},
+        {127, 1024},
+        {129, 1024}, /* pi/4 and both sides */
+        {125, 1000},
+        {1, 1 << 26},
+        {(1 << 24) - 1, 1 << 26}, /* the smallest reduced angles */
+        {5, 96},
+        {1, 3},
+        {2, 5},
+        {7, 15}, /* ordinary ones */
+    };
+    int fails = 0;
+    size_t i;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const int m = cases[i][0], n = cases[i][1];
+        float c, s, rc, rs;
+        fn(m, n, &c, &s);
+        t_twiddle_ld(m, n, &rc, &rs);
+        if (t_bits(c) != t_bits(rc) || t_bits(s) != t_bits(rs)) {
+            printf("  (twiddle_cos_sin(%d, %d): %a %a, long double %a %a)\n", m, n, (double)c, (double)s, (double)rc,
+                   (double)rs);
+            ++fails;
+        }
+    }
+    return fails;
+}
+
 /*
   The backend sections of test_pffft_passes_impl.h. Each inclusion needs:
     T_LANES      floats per vector
