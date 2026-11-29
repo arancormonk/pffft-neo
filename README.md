@@ -63,6 +63,47 @@ complex forward transforms and convolution pipelines at sizes 96, 320 and
 adjust the sweep. CI validates that the driver runs. Measure performance
 on an idle machine.
 
+The speed of a short transform also depends on where its code lies, and any
+change to the library moves the code after it. On a Ryzen 9 5950X (Zen 3), the
+same code at eight addresses ran real 96-point backward transforms in 42 to
+58 ns (Clang, 4 lanes), and a GCC build with 8 lanes ran real 256-point forward
+transforms 10% slower at its own address than at seven others. To tell such
+effects from those of a change, configure both trees with
+`-DPFFFT_BENCH_PADS=ON`, build them as above, and add `--pads`:
+
+```sh
+cmake -S benchmarks -B build/bench-base -G Ninja -DCMAKE_BUILD_TYPE=Release -DPFFFT_BENCH_PADS=ON -DPFFFT_SOURCE_DIR=/path/to/baseline
+cmake -S benchmarks -B build/bench-candidate -G Ninja -DCMAKE_BUILD_TYPE=Release -DPFFFT_BENCH_PADS=ON
+cmake --build build/bench-base
+cmake --build build/bench-candidate
+python3 tools/bench_compare.py build/bench-base/bench_fft build/bench-candidate/bench_fft --pads --output build/comparison.csv
+```
+
+The trees then also have `bench_fft-pad480` to `bench_fft-pad1856`, which link
+that many bytes of code space between the driver and the library, and every
+executable writes a linker map. Before timing, the run checks each tree's
+executables against their maps, objects and library: all code of the driver
+before the pad, all code of the library after it and moved by one amount, a
+different amount for each pad, the driver's code not moved. It stops with an
+error otherwise. It prints each build's shifts (with GCC 16 on x86-64 they are
+multiples of 64 bytes, as GCC aligns small loops to 64 bytes) and the static
+data sections that moved with them. It times every pad of both builds in a
+shuffled order in which each build runs first equally often, and reports per
+case the medians over the pads, each build's band (how far its speed moves
+over its own pads) and a verdict: `slower` or `faster` when the candidate is
+slower or faster at every pad than the baseline at any pad, otherwise
+`overlap`, which does not mean equal. A run takes eight times as many
+launches as a plain comparison, and its verdicts set no exit status. Load on
+the machine widens the bands; drift or an effect of one executable file can
+shift a whole range. The pads do not change the heap allocations, the
+placement of the library's functions relative to each other, or where the
+driver lies, which can differ between the two builds (the run says so), so a
+difference beyond the bands can still come from those. The CSV gets each
+sample's pad and the library's code shift; `wide_size_table.py` does not take
+padded runs. The pads need Linux with GCC or Clang, Ninja or Makefiles, and GNU
+ld, gold, lld or mold without link-time optimisation; configuring stops on
+other platforms, and a link that folds or drops code fails the check.
+
 For dispatch-table research, build the same revision twice, with
 `-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` for the baseline and
 `-DCMAKE_C_FLAGS=-DPFFFT_WIDE_ALL_SIZES` for the candidate. Run the comparison
