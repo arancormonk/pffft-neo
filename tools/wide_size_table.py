@@ -55,7 +55,12 @@ def read_sweep(path):
     opener = gzip.open if path.endswith(".gz") else open
     samples = collections.defaultdict(list)
     with opener(path, "rt", newline="") as f:
-        for row in csv.DictReader(f):
+        reader = csv.DictReader(f)
+        if "pad" in (reader.fieldnames or ()):
+            # Pooling the pads of a bench_compare.py --pads run would change what
+            # the qualification rule measures.
+            raise SystemExit(f"{path}: a --pads comparison; use a plain bench_compare.py run")
+        for row in reader:
             if row["precision"] != "float":
                 continue
             key = (row["kind"], int(row["n"]), row["operation"], row["build"])
@@ -193,6 +198,16 @@ def self_test():
         assert "#define PFFFT_WIDE_ZEN4_COMPLEX_COUNT 0" in text and "#define PFFFT_WIDE_ZEN4_REAL_COUNT 1" in text
         assert "#define PFFFT_WIDE_INFERRED_COMPLEX_COUNT 1" in text
         assert "#define PFFFT_WIDE_INFERRED_REAL_COUNT 0" in text
+        padded = os.path.join(d, "pads.csv")
+        with open(padded, "w") as out:
+            out.write("build,pad,code_shift,precision,backend,kind,operation,n,repeat,"
+                      "iterations,seconds,ns_per_call,checksum\n")
+        try:
+            read_sweep(padded)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("a --pads CSV was accepted")
     print("wide_size_table.py self-test passed")
 
 

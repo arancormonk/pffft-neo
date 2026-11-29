@@ -1,0 +1,403 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+"""Check, from their linker maps, where a bench_fft layout family put its code.
+
+A family (benchmarks/CMakeLists.txt, PFFFT_BENCH_PADS=ON) is bench_fft and the
+bench_fft-padN variants, which link an N-byte pad object between the driver
+and the library. The manifest bench_fft-pads.txt beside bench_fft names the
+library archive, the directory the linker ran in and, per executable, its
+pad, path, map and objects.
+
+check_family() accepts a family only if, in each executable, every code
+section (SHF_EXECINSTR) of the driver objects and of the archive's members is
+in the map; in every variant the driver's code lies before the pad and the
+library's after it, the library's code moved by one shift against bench_fft
+and the driver's not at all; and the shifts of the family are distinct. Each
+map must belong to its executable (same code sections, not older than what
+was linked). GNU ld, gold, lld and mold maps are read; a map line about the
+driver, the pad or the library that is not understood fails the check.
+"""
+
+import collections
+import os
+import re
+import struct
+
+MANIFEST = "bench_fft-pads.txt"
+PAD_START, PAD_END = "pffft_bench_pad_start", "pffft_bench_pad_end"
+SHF_ALLOC, SHF_EXECINSTR, SHT_SYMTAB, SHT_NOBITS = 0x2, 0x4, 2, 8
+
+Record = collections.namedtuple("Record", "section address size path member")
+Section = collections.namedtuple("Section", "name flags address size")
+Executable = collections.namedtuple("Executable", "pad path map objects")
+Layout = collections.namedtuple("Layout", "pad path code_shift moved main")
+
+GNU_MARKERS = ("Linker script and memory map", "Memory map")  # GNU ld, gold
+TABLE_HEADERS = {("VMA", "LMA", "Size", "Align", "Out", "In", "Symbol"): "lld",
+                 ("VMA", "Size", "Align", "Out", "In", "Symbol"): "mold"}
+HEX = r"(?:0x)?[0-9a-fA-F]+"
+GNU_RECORD = re.compile(r" ([^\s*]\S*)\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+(\S.*?)\s*")
+GNU_WRAPPED = re.compile(r"\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+(\S.*?)\s*")
+GNU_OUTPUT = re.compile(r"([^\s*]\S*)\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)(?:\s.*)?")
+GNU_OUTPUT_WRAPPED = re.compile(r"\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s*")
+TABLE_INPUT = re.compile(r"(.*):\(([^()]*)\)")
+MEMBER = re.compile(r"(.*)\(([^()]+)\)")
+
+
+# ELF and ar readers: only what the check needs.
+
+def elf_sections(data, path):
+    """([Section], {symbol name: [values]}) of an ELF file's section headers and symbol table."""
+    if data[:4] != b"\x7fELF" or data[4] not in (1, 2) or data[5] not in (1, 2):
+        raise ValueError(f"{path}: not an ELF file")
+    wide, order = data[4] == 2, "<" if data[5] == 1 else ">"
+    if wide:
+        shoff, = struct.unpack_from(order + "Q", data, 0x28)
+        shentsize, shnum, shstrndx = struct.unpack_from(order + "3H", data, 0x3A)
+        header, symbol = order + "2I4Q2I2Q", order + "I2BH2Q"
+    else:
+        shoff, = struct.unpack_from(order + "I", data, 0x20)
+        shentsize, shnum, shstrndx = struct.unpack_from(order + "3H", data, 0x2E)
+        header, symbol = order + "10I", order + "3I2BH"
+    try:
+        raw = [struct.unpack_from(header, data, shoff + i * shentsize) for i in range(shnum)]
+        names = raw[shstrndx]
+    except (struct.error, IndexError):
+        raise ValueError(f"{path}: truncated ELF section headers") from None
+
+    def string(table, offset):
+        start = table[4] + offset
+        return data[start:data.index(b"\0", start)].decode("utf-8", "replace")
+
+    sections, symbols = [], collections.defaultdict(list)
+    for h in raw:
+        name, kind, flags, address, offset, size = h[0], h[1], h[2], h[3], h[4], h[5]
+        sections.append(Section(string(names, name), flags, address, size))
+        if kind == SHT_SYMTAB:
+            strings = raw[h[6]]
+            for i in range(size // struct.calcsize(symbol)):
+                fields = struct.unpack_from(symbol, data, offset + i * struct.calcsize(symbol))
+                value = fields[4] if wide else fields[1]
+                if fields[0]:
+                    symbols[string(strings, fields[0])].append(value)
+    return sections, symbols
+
+
+def archive_members(data, path):
+    """{member name: bytes} of a GNU ar archive."""
+    if data[:8] != b"!<arch>\n":
+        raise ValueError(f"{path}: not a GNU ar archive")
+    members, long_names, offset = {}, b"", 8
+    while offset < len(data):
+        header = data[offset:offset + 60]
+        if len(header) != 60 or header[58:60] != b"`\n":
+            raise ValueError(f"{path}: damaged archive")
+        name, size = header[:16].decode().rstrip(), int(header[48:58])
+        body = data[offset + 60:offset + 60 + size]
+        offset += 60 + size + size % 2
+        if name in ("/", "/SYM64/"):
+            continue
+        if name == "//":
+            long_names = body
+            continue
+        if re.fullmatch(r"/\d+", name):
+            start = int(name[1:])
+            name = long_names[start:long_names.index(b"/\n", start)].decode()
+        elif name.endswith("/"):
+            name = name[:-1]
+        else:
+            raise ValueError(f"{path}: member name {name!r} not in GNU format")
+        if name in members:
+            raise ValueError(f"{path}: two members named {name}")
+        members[name] = body
+    return members
+
+
+def code_sections(sections):
+    """Counter of (name, size) of the non-empty code sections of an object."""
+    return collections.Counter((s.name, s.size) for s in sections if s.flags & SHF_EXECINSTR and s.size)
+
+
+# Map parsers: input-section records and output sections.
+
+def parse_map(text, path, names=()):
+    """([Record] in map order, {output section: [(address, size)]}) of a GNU ld, gold, lld or
+    mold map.
+
+    In lld and mold maps every line must parse. In GNU ld and gold maps, the
+    lines after the memory-map marker that are neither input sections nor
+    output sections are linker script text, fills and symbols; such a line
+    fails if it contains one of `names`, the file names of the driver, the pad
+    and the library."""
+    lines = text.splitlines()
+    if lines and tuple(lines[0].split()) in TABLE_HEADERS:
+        return parse_table(lines, path)
+    for start, line in enumerate(lines):
+        if line in GNU_MARKERS:
+            return parse_gnu(lines, start + 1, path, names)
+    raise ValueError(f"{path}: not a GNU ld, gold, lld or mold map")
+
+
+def parse_table(lines, path):
+    header = lines[0]
+    kind = TABLE_HEADERS[tuple(header.split())]
+    numbers = len(header.split()) - 3
+    out, inside, symbol = (header.index(" " + name) + 1 for name in ("Out", "In", "Symbol"))
+    row = re.compile(r"\s*" + r"\s+".join([f"({HEX})"] * numbers) + r" ( *)(\S.*)")
+    records, outputs = [], collections.defaultdict(list)
+    for number, line in enumerate(lines[1:], 2):
+        match = row.fullmatch(line)
+        column = match.start(numbers + 2) if match else None
+        entry = TABLE_INPUT.fullmatch(match[numbers + 2]) if match else None
+        if column is not None:
+            address = int(match[1], 16)
+            # lld prints sizes in hex, mold in decimal.
+            size = int(match[3], 16) if kind == "lld" else int(match[2], 10)
+        if column == out:
+            outputs[match[numbers + 2]].append((address, size))
+        elif column == inside and entry:
+            records.append(record(entry[2], address, size, entry[1]))
+        elif column != symbol:
+            raise ValueError(f"{path}:{number}: {kind} map line not understood")
+    return records, outputs
+
+
+def parse_gnu(lines, first, path, names):
+    records, outputs = [], collections.defaultdict(list)
+    pending = None  # a section name that GNU ld or gold wrapped: (level, name)
+    for number in range(first, len(lines)):
+        line = lines[number]
+        if pending and pending[0] == "in" and GNU_WRAPPED.fullmatch(line):
+            match = GNU_WRAPPED.fullmatch(line)
+            records.append(record(pending[1], int(match[1], 16), int(match[2], 16), match[3]))
+        elif pending and pending[0] == "out" and GNU_OUTPUT_WRAPPED.fullmatch(line):
+            match = GNU_OUTPUT_WRAPPED.fullmatch(line)
+            outputs[pending[1]].append((int(match[1], 16), int(match[2], 16)))
+        elif GNU_RECORD.fullmatch(line):
+            match = GNU_RECORD.fullmatch(line)
+            records.append(record(match[1], int(match[2], 16), int(match[3], 16), match[4]))
+        elif GNU_OUTPUT.fullmatch(line):
+            match = GNU_OUTPUT.fullmatch(line)
+            outputs[match[1]].append((int(match[2], 16), int(match[3], 16)))
+        elif any(name in line for name in names) and not re.fullmatch(r"LOAD \S.*", line):
+            raise ValueError(f"{path}:{number + 1}: map line not understood")
+        if re.fullmatch(r" [^\s*]\S*", line):
+            pending = ("in", line.strip())
+        elif re.fullmatch(r"[^\s*]\S*", line):
+            pending = ("out", line)
+        else:
+            pending = None
+    return records, outputs
+
+
+def record(section, address, size, file):
+    member = MEMBER.fullmatch(file)
+    if member:
+        return Record(section, address, size, member[1], member[2])
+    return Record(section, address, size, file, None)
+
+
+# The check.
+
+def read_manifest(path):
+    """(archive, link directory, [Executable]) from a bench_fft-pads.txt."""
+    archive = link_dir = None
+    executables = []
+    with open(path, encoding="utf-8") as stream:
+        for number, line in enumerate(stream.read().splitlines(), 1):
+            fields = line.split("\t")
+            if fields[0] == "archive" and len(fields) == 2 and archive is None:
+                archive = fields[1]
+            elif fields[0] == "linkdir" and len(fields) == 2 and link_dir is None:
+                link_dir = fields[1]
+            elif fields[0] == "exe" and len(fields) >= 5 and fields[1].isdigit() and all(fields[2:]):
+                executables.append(Executable(int(fields[1]), fields[2], fields[3], tuple(fields[4:])))
+            else:
+                raise ValueError(f"{path}:{number}: not a manifest line")
+    pads = [e.pad for e in executables]
+    if archive is None or link_dir is None or len(pads) < 2 or pads[0] != 0 or len(set(pads)) != len(pads):
+        raise ValueError(f"{path}: incomplete manifest")
+    return archive, link_dir, executables
+
+
+class Family:
+    """The files of one family, each read once."""
+
+    def __init__(self, executable):
+        manifest = os.path.join(os.path.dirname(executable), MANIFEST)
+        if not os.path.isfile(manifest):
+            raise ValueError(f"{executable}: no {MANIFEST} beside it (configure with -DPFFFT_BENCH_PADS=ON)")
+        archive, self.link_dir, self.executables = read_manifest(manifest)
+        if os.path.realpath(self.executables[0].path) != os.path.realpath(executable):
+            raise ValueError(f"{manifest}: describes {self.executables[0].path}, not {executable}")
+        self.archive = os.path.realpath(archive)
+        self.members = {name: code_sections(elf_sections(data, f"{archive}({name})")[0])
+                        for name, data in archive_members(self.load(self.archive), archive).items()}
+        self.objects = {}
+
+    def load(self, path):
+        try:
+            with open(path, "rb") as stream:
+                return stream.read()
+        except OSError as error:
+            raise ValueError(f"cannot read {path} ({error.strerror or error})") from None
+
+    def resolve(self, path):
+        return os.path.realpath(os.path.join(self.link_dir, path))
+
+    def code_of(self, path):
+        if path not in self.objects:
+            self.objects[path] = code_sections(elf_sections(self.load(path), path)[0])
+        return self.objects[path]
+
+
+def check_executable(family, executable, driver, pad, names):
+    """Classify one executable's map: {role: [Record]} for 'driver', 'pad', 'library' and
+    'other' (code records only), plus 'sections' and 'symbols' of the executable."""
+    image = family.load(executable.path)
+    sections, symbols = elf_sections(image, executable.path)
+    text = family.load(executable.map).decode("utf-8", "replace")
+    records, outputs = parse_map(text, executable.map, names)
+    inputs = [family.archive] + sorted(driver | pad)
+    built = min(os.stat(executable.path).st_mtime, os.stat(executable.map).st_mtime)
+    if any(os.stat(p).st_mtime > built for p in inputs):
+        raise ValueError(f"{executable.path}: older than the library or its objects (rebuild it)")
+    roles = collections.defaultdict(list)
+    found = collections.defaultdict(collections.Counter)
+    for r in records:
+        resolved = family.resolve(r.path)
+        if resolved == family.archive and r.member in family.members:
+            role, key, code = "library", (resolved, r.member), family.members[r.member]
+        elif resolved in driver and r.member is None:
+            role, key, code = "driver", (resolved,), family.code_of(resolved)
+        elif resolved in pad and r.member is None:
+            role, key, code = "pad", (resolved,), family.code_of(resolved)
+        elif os.path.basename(r.path) in names or resolved == family.archive:
+            raise ValueError(f"{executable.map}: input {r.path} is not part of {executable.path}")
+        else:
+            if r.size and any(s.flags & SHF_EXECINSTR and s.address <= r.address < s.address + s.size
+                              for s in sections):
+                roles["other"].append(r)
+            continue
+        if not r.size:
+            continue
+        if (r.section, r.size) in code:
+            roles[role].append(r)
+            found[key][r.section, r.size] += 1
+        elif any(name == r.section for name, _ in code):
+            raise ValueError(f"{executable.map}: {r.path} {r.section} has another size than in its object")
+    expected = {(family.archive, m): c for m, c in family.members.items() if c}
+    expected.update({(p,): family.code_of(p) for p in driver | pad})
+    for key, code in expected.items():
+        if found[key] != code:
+            what = f"{key[0]}({key[1]})" if len(key) == 2 else key[0]
+            raise ValueError(f"{executable.map}: not all code of {what} is in the map "
+                             "(folded, dropped, or the map is cut off)")
+    code_out = [s for s in sections if s.flags & SHF_ALLOC and s.flags & SHF_EXECINSTR and s.size]
+    for s in code_out:
+        if (s.address, s.size) not in outputs.get(s.name, ()):
+            raise ValueError(f"{executable.map}: not the map of {executable.path} ({s.name} differs)")
+    for r in roles["driver"] + roles["pad"] + roles["library"]:
+        if not any(s.address <= r.address and r.address + r.size <= s.address + s.size for s in code_out):
+            raise ValueError(f"{executable.map}: {r.section} of {r.path} is not in the executable's code")
+    mains = symbols.get("main", [])
+    if len(mains) != 1 or not any(r.address <= mains[0] < r.address + r.size for r in roles["driver"]):
+        raise ValueError(f"{executable.path}: expected one main, in the driver")
+    roles["main"] = mains[0]
+    roles["sections"] = sections
+    return roles, symbols
+
+
+def check_placement(executable, roles, symbols):
+    driver_end = max(r.address + r.size for r in roles["driver"])
+    library_start = min(r.address for r in roles["library"])
+    if executable.pad == 0:
+        if PAD_START in symbols or PAD_END in symbols:
+            raise ValueError(f"{executable.path}: the plain build has a pad")
+        if driver_end > library_start:
+            raise ValueError(f"{executable.path}: library code before the driver's end")
+        return
+    if len(roles["pad"]) != 1:
+        raise ValueError(f"{executable.path}: expected one pad section, found {len(roles['pad'])}")
+    pad = roles["pad"][0]
+    if (pad.size != executable.pad or symbols.get(PAD_START) != [pad.address]
+            or symbols.get(PAD_END) != [pad.address + pad.size]):
+        raise ValueError(f"{executable.path}: the pad is not {executable.pad} bytes "
+                         f"from {PAD_START} to {PAD_END}")
+    if driver_end > pad.address:
+        raise ValueError(f"{executable.path}: driver code after the pad")
+    if library_start < pad.address + pad.size:
+        raise ValueError(f"{executable.path}: library code before the pad")
+
+
+def file_name(r):
+    return os.path.basename(r.path)
+
+
+def unplaced(records):
+    """Counter of the records without their addresses."""
+    return collections.Counter((r.section, r.size, r.path, r.member) for r in records)
+
+
+def keyed(records, file):
+    """{(file, section, size, k): address}: the k-th section of that name and size in that file."""
+    seen = collections.Counter()
+    out = {}
+    for r in records:
+        key = (file(r), r.section, r.size)
+        seen[key] += 1
+        out[key + (seen[key],)] = r.address
+    return out
+
+
+def shifts(plain, variant, file, what):
+    """The set of address changes of matching records; ValueError unless both have the same."""
+    a, b = keyed(plain, file), keyed(variant, file)
+    if a.keys() != b.keys():
+        raise ValueError(f"{what} differs from the plain build's")
+    return {b[k] - a[k] for k in a}
+
+
+def check_family(executable):
+    """[Layout] of the family whose plain executable is `executable`, pad 0 first."""
+    family = Family(executable)
+    first = family.executables[0]
+    plain_driver = {family.resolve(o) for o in first.objects}
+    driver_names = {os.path.basename(o) for o in plain_driver}
+    if len(driver_names) != len(plain_driver):
+        raise ValueError(f"{executable}: two driver objects with one file name")
+    pad_names = set()
+    for e in family.executables[1:]:
+        pad_names |= {os.path.basename(o) for o in e.objects if os.path.basename(o) not in driver_names}
+    names = {os.path.basename(family.archive)} | driver_names | pad_names
+    layouts, plain = [], None
+    for e in family.executables:
+        objects = {family.resolve(o) for o in e.objects}
+        driver = {o for o in objects if os.path.basename(o) in driver_names}
+        pad = objects - driver
+        if len(driver) != len(plain_driver) or len(pad) != (1 if e.pad else 0) or len(objects) != len(e.objects):
+            raise ValueError(f"{e.path}: expected the driver objects and {'one' if e.pad else 'no'} pad object")
+        roles, symbols = check_executable(family, e, driver, pad, names)
+        check_placement(e, roles, symbols)
+        if plain is None:
+            plain = roles
+            layouts.append(Layout(0, e.path, 0, (), roles["main"]))
+            continue
+        code = shifts(plain["library"], roles["library"], lambda r: r.member, f"{e.path}: the library's code")
+        if len(code) != 1:
+            raise ValueError(f"{e.path}: the library's code moved by {sorted(code)}, not by one amount")
+        if shifts(plain["driver"], roles["driver"], file_name, f"{e.path}: the driver's code") != {0}:
+            raise ValueError(f"{e.path}: the driver's code moved")
+        if unplaced(plain["other"]) != unplaced(roles["other"]):
+            raise ValueError(f"{e.path}: other code than in the plain build")
+        if roles["main"] != plain["main"]:
+            raise ValueError(f"{e.path}: main moved")
+        before = {s.name: s.address for s in plain["sections"] if s.flags & SHF_ALLOC and s.size}
+        moved = tuple((s.name, s.address - before[s.name]) for s in roles["sections"]
+                      if s.flags & SHF_ALLOC and not s.flags & SHF_EXECINSTR and s.size
+                      and s.name in before and s.address != before[s.name])
+        layouts.append(Layout(e.pad, e.path, code.pop(), moved, roles["main"]))
+    codes = [layout.code_shift for layout in layouts]
+    if len(set(codes)) != len(codes):
+        raise ValueError(f"{executable}: two pads give the same code shift ({codes})")
+    return layouts

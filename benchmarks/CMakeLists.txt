@@ -130,4 +130,8 @@ if(Python3_Interpreter_FOUND)
         NAME accuracy_compare_selftest
         COMMAND Python3::Interpreter "${tools}/test_accuracy_compare.py"
     )
+    add_test(
+        NAME bench_compare_selftest
+        COMMAND Python3::Interpreter "${tools}/test_bench_compare.py"
+    )
 endif()
