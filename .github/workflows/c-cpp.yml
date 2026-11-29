@@ -44,6 +44,7 @@ jobs:
           - {name: Clang x64 unfused, os: ubuntu-24.04, args: "-DCMAKE_C_COMPILER=clang -DPFFFT_DISABLE_FMA=ON", wide: "1"}
           - {name: Scalar, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DPFFFT_USE_SCALAR_VECT=OFF"}
           - {name: Four scalar lanes, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF"}
+          - {name: Four scalar lanes contracted, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF '-DCMAKE_C_FLAGS=-march=x86-64-v3 -ffp-contract=fast'"}
           - {name: Linux Arm64, os: ubuntu-24.04-arm}
           - {name: Apple Arm64, os: macos-latest}
           - {name: MSVC x64, os: windows-latest, args: "-A x64", wide: "1"}

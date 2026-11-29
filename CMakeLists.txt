@@ -111,6 +111,52 @@ if(PFFFT_DISABLE_FMA)
     endif()
 endif()
 
+# The scalar backends write their multiply-adds as plain C expressions.
+# A compiler that contracts across expressions (-ffp-contract=fast) fuses
+# them differently in each inlined copy of a pass, so copies of the same
+# pass, and transforms that run the same arithmetic through other code,
+# round differently. These builds contract within an expression only
+# (Clang's default, and what GCC does for ISO C where it implements it),
+# which fuses the same products everywhere. SIMD backends fuse explicitly.
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT PFFFT_DISABLE_FMA)
+    include(CheckCSourceCompiles)
+    set(pffft_saved_required_definitions "${CMAKE_REQUIRED_DEFINITIONS}")
+    set(pffft_saved_required_includes "${CMAKE_REQUIRED_INCLUDES}")
+    set(pffft_saved_required_quiet "${CMAKE_REQUIRED_QUIET}")
+    set(CMAKE_REQUIRED_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    set(CMAKE_REQUIRED_DEFINITIONS "")
+    if(NOT PFFFT_USE_SIMD)
+        list(APPEND CMAKE_REQUIRED_DEFINITIONS -DPFFFT_SIMD_DISABLE=1)
+    endif()
+    if(PFFFT_USE_SCALAR_VECT)
+        list(APPEND CMAKE_REQUIRED_DEFINITIONS -DPFFFT_SCALVEC_ENABLED=1)
+    endif()
+    set(CMAKE_REQUIRED_QUIET ON)
+    # the result depends on these; one cached result per combination
+    string(
+        MD5 pffft_backend_key
+        "${CMAKE_C_FLAGS};${PFFFT_USE_SIMD};${PFFFT_USE_SCALAR_VECT}"
+    )
+    set(pffft_simd_backend_var "PFFFT_HAVE_SIMD_BACKEND_${pffft_backend_key}")
+    check_c_source_compiles(
+        "
+    #define ALWAYS_INLINE(return_type) inline return_type
+    #include \"simd/pf_float.h\"
+    #if defined(PFFFT_SIMD_DISABLE)
+    #error the scalar backend
+    #endif
+    int main(void) { return 0; }
+  "
+        ${pffft_simd_backend_var}
+    )
+    set(CMAKE_REQUIRED_DEFINITIONS "${pffft_saved_required_definitions}")
+    set(CMAKE_REQUIRED_INCLUDES "${pffft_saved_required_includes}")
+    set(CMAKE_REQUIRED_QUIET "${pffft_saved_required_quiet}")
+    if(NOT ${pffft_simd_backend_var})
+        target_compile_options(PFFFT PRIVATE -ffp-contract=on)
+    endif()
+endif()
+
 # MSVC needs a separate AVX2 object. Keep /GL off for that object so IPO
 # cannot move instructions from it into the baseline CPU detection code.
 if(
