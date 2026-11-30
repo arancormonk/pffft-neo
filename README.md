@@ -106,10 +106,12 @@ placement of the library's functions relative to each other, or where the
 driver lies, which can differ between the two builds (the run says so), so a
 difference beyond the bands can still come from those. The CSV gets each
 sample's pad and the library's code shift; `wide_size_table.py` does not take
-padded runs. The pads need Linux with GCC or Clang, Ninja or Makefiles, and GNU
-ld, gold, lld or mold without link-time optimisation; configuring stops on
-other platforms, and a link that folds code (identical-code folding) or drops
-part of a linked object fails the check.
+padded runs. The pads need Linux on x86 or AArch64 with GCC or Clang, Ninja or
+Makefiles, and GNU ld, gold, lld or mold without link-time optimisation or
+identical-code folding; configuring stops on other platforms and with any
+`--icf` linker option, and a link that drops part of a linked object fails the
+check. Custom linker scripts (for example with fill patterns) and
+`-fno-unique-section-names` are not supported.
 
 For dispatch-table research, build the same revision twice, with
 `-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` for the baseline and
