@@ -16,15 +16,20 @@ ctest --parallel 4 --test-dir build/quality --output-on-failure --no-tests=error
 cmake -S tests/consumer -B build/consumer -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build/consumer --parallel 4
 ctest --test-dir build/consumer --output-on-failure --no-tests=error
+# The layout pads (bench_compare.py --pads) build on Linux only.
+pads=OFF
+if [[ $(uname -s) == Linux ]]; then pads=ON; fi
 cmake -S benchmarks -B build/bench-smoke -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  -DPFFFT_BENCH_PADS=ON
+  -DPFFFT_BENCH_PADS=$pads
 cmake --build build/bench-smoke --parallel 4
 ctest --test-dir build/bench-smoke --output-on-failure --no-tests=error
-# The layout check and every pad variant on this toolchain's links
-pads_tmp=$(mktemp -d)
-trap 'rm -rf "$pads_tmp"' EXIT
-python3 tools/bench_compare.py build/bench-smoke/bench_fft build/bench-smoke/bench_fft --pads \
-  --sizes 96 --kinds real --operations forward --samples 1 --seconds 0.002 --output "$pads_tmp/pads.csv"
+if [[ $pads == ON ]]; then
+  # The layout check and every pad variant on this toolchain's links
+  pads_tmp=$(mktemp -d)
+  trap 'rm -rf "$pads_tmp"' EXIT
+  python3 tools/bench_compare.py build/bench-smoke/bench_fft build/bench-smoke/bench_fft --pads \
+    --sizes 96 --kinds real --operations forward --samples 1 --seconds 0.002 --output "$pads_tmp/pads.csv"
+fi
 clang-tidy --quiet -p build/consumer tests/consumer/main.c
 clang-tidy --quiet -p build/bench-smoke benchmarks/bench_fft.cpp
 run-clang-tidy -quiet -j 4 -p build/quality
