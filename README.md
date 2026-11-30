@@ -187,10 +187,14 @@ mode was faster. The script runs on any Linux host the same way (`BENCH_*`
 variables, listed in the script; `BENCH_JOBS=2` for a small board). The
 runners are virtual machines on shared hosts, timed in nanoseconds without a
 cycle counter, so a crossover found there needs confirming near the boundary
-on other runs with the same MIDR before it becomes a threshold. With the
-defaults (complex, eight modes, 19 sizes up to 2^21 points, 5 samples) the
-script took 16 minutes on a Ryzen 9 5950X; expect 15 to 40 minutes on a
-runner (the sweep stops after 130, leaving time to upload what it finished).
+on other runs with the same MIDR before it becomes a threshold. The script
+records the Arm CPU class the library finds and the CPUs of sysfs before and
+after the timing and fails if they differ; a change in between that is
+undone by the end is not seen, since the CPUs are not checked per sample.
+With the defaults (complex, eight modes, 19 sizes up to 2^21 points, 5
+samples) the script took 16 minutes on a Ryzen 9 5950X; expect 15 to 40
+minutes on a runner (the sweep stops after 130, leaving time to upload what
+it finished).
 
 ## Compare FFT accuracy
 

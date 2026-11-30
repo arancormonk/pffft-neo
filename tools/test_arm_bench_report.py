@@ -19,6 +19,8 @@ SCHEDULE_COLUMNS = ("backend", "lanes", "kind", "n", "direction", "order", "fact
                     "rms", "max", "in_hash", "hash", "checks")
 PLANS = {256: "4x4x4", 48000: "5x5x5x4x4x6", 65536: "4x4x4x4x4x4x4"}
 OPERATIONS = ("forward", "backward")
+ALL_MODES = ("forward", "backward", "ordered-forward", "ordered-backward", "inplace-forward",
+             "inplace-backward", "inplace-ordered-forward", "inplace-ordered-backward")
 SAMPLES = 3
 COMPARISONS = (("bf", "df0"), ("bf", "bf2"), ("bf", "default"))
 
@@ -31,11 +33,11 @@ def df_levels(label, n):
     return 1 if n == 256 else 3
 
 
-def write_run(out, arm_class="1", backend="NEON-x4"):
+def write_run(out, arm_class="1", backend="NEON-x4", operations=OPERATIONS):
     (out / "schedule").mkdir(parents=True)
     (out / "timing").mkdir()
     (out / "expected.txt").write_text(
-        "min_bytes 0\nkinds complex\nsizes 256 48000 65536\noperations forward backward\n"
+        f"min_bytes 0\nkinds complex\nsizes 256 48000 65536\noperations {' '.join(operations)}\n"
         f"samples {SAMPLES}\ndefault 1\n" + "".join(f"comparison {b} {c}\n" for b, c in COMPARISONS),
         encoding="utf-8")
     for label in ("bf", "df0", "default"):
@@ -56,7 +58,7 @@ def write_run(out, arm_class="1", backend="NEON-x4"):
             with (out / "timing" / f"{base}-{cand}-complex-{n}.csv").open("w", newline="", encoding="utf-8") as stream:
                 writer = csv.writer(stream)
                 writer.writerow(TIMING_COLUMNS)
-                for op in OPERATIONS:
+                for op in operations:
                     for repeat in range(SAMPLES):
                         for build, ns in ((base, 100.0), (cand, 90.0 + repeat)):
                             writer.writerow((build, "float", backend, "complex", op, n, repeat, 10, 0.1, ns, 0))
@@ -105,7 +107,7 @@ def main():
         write_run(out)
         edit_csv(out / "timing" / "bf-df0-complex-65536.csv", lambda line: ",backward," not in line)
         rc, text = run(out)
-        check("missing operation fails", rc == 1 and "65536 backward" in text and "incomplete: 0 of 3" in text, text)
+        check("missing operation fails", rc == 1 and "65536 backward                  incomplete: no rows" in text, text)
         check("missing operation: no verdict", "65536 (   524288 bytes): incomplete (no verdict)" in text, text)
         check("missing operation: the other sizes keep theirs", text.count("bytes): faster") == 3 * len(PLANS) - 1, text)
 
@@ -114,7 +116,48 @@ def main():
         edit_csv(out / "timing" / "bf-bf2-complex-256.csv", lambda line: not line.endswith(",2,10,0.1,92.0,0")
                  and ",2,10,0.1,100.0,0" not in line)
         rc, text = run(out)
-        check("missing sample fails", rc == 1 and "incomplete: 2 of 3" in text, text)
+        check("missing sample fails", rc == 1 and "repeats ['0', '1'], expected 0..2 once each" in text, text)
+
+        check("verdicts name the timed modes", "faster in the 2 timed modes: forward, backward" in text, text)
+
+        out = base / "all-modes"
+        write_run(out, operations=ALL_MODES)
+        rc, text = run(out)
+        check("all eight modes: the all-modes verdict", rc == 0 and "faster in all eight transform modes" in text, text)
+
+        out = base / "repeat-gap"
+        write_run(out)
+        path = out / "timing" / "bf-df0-complex-256.csv"
+        path.write_text(path.read_text(encoding="utf-8").replace(",forward,256,2,", ",forward,256,3,"), encoding="utf-8")
+        rc, text = run(out)
+        check("repeats 0, 1, 3 are incomplete", rc == 1 and "repeats ['0', '1', '3']" in text, text)
+        check("repeat gap: no verdict for that size", "256 (     2048 bytes): incomplete (no verdict)" in text, text)
+
+        out = base / "repeat-twice"
+        write_run(out)
+        path = out / "timing" / "bf-df0-complex-256.csv"
+        with path.open("a", newline="", encoding="utf-8") as stream:
+            csv.writer(stream).writerow(("df0", "float", "NEON-x4", "complex", "forward", 256, 1, 10, 0.1, 150.0, 0))
+        rc, text = run(out)
+        check("a repeat twice is incomplete", rc == 1 and "df0 has repeats ['0', '1', '1', '2']" in text, text)
+
+        out = base / "row-order"
+        write_run(out)
+        path = out / "timing" / "bf-df0-complex-256.csv"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        body = [line for line in lines[1:] if not line.startswith("bf,")] + [line for line in lines[1:]
+                                                                             if line.startswith("bf,")]
+        path.write_text("\n".join([lines[0]] + body) + "\n", encoding="utf-8")
+        rc, text = run(out)
+        check("the direction does not follow the row order", rc == 0 and text.count("bytes): faster") == 3 * len(PLANS)
+              and "df0 against bf" in text and "bf against df0" not in text, text)
+
+        out = base / "first-row-gone"
+        write_run(out)
+        edit_csv(out / "timing" / "bf-df0-complex-256.csv", lambda line: not line.startswith("bf,float,NEON-x4,complex,forward,256,0,"))
+        rc, text = run(out)
+        check("a first row lost: that case incomplete, the rest reported", rc == 1
+              and "bf has repeats ['1', '2']" in text and text.count("bytes): faster") == 3 * len(PLANS) - 1, text)
 
         out = base / "missing-file"
         write_run(out)

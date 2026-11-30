@@ -27,7 +27,12 @@
 #   BENCH_JOBS        parallel build jobs, 1 to 256 (default: the available CPUs, at most 256)
 # The breadth-first build ("bf") has the depth-first schedule compiled in
 # with a threshold above every buffer, so that it differs from the others
-# only in that constant. Every build has four lanes (the 8-lane x86
+# only in that constant. The Arm CPU class that the library finds and the
+# CPU lists and MIDRs of sysfs are recorded before the timing
+# (cpu-start.txt) and after it (cpu-end.txt), and the run fails if they
+# differ; a change between those points that is undone by the end, such as
+# a CPU going offline and back, is not seen: the CPUs are not checked per
+# sample. Every build has four lanes (the 8-lane x86
 # backend, with a threshold of its own, is left out), and the report
 # requires them in every case.
 set -euo pipefail
@@ -212,6 +217,19 @@ for label in "${labels[@]}"; do
     exit 1
   fi
 done
+# the CPUs as the library and sysfs see them
+cpu_state() {
+  "$work/bf/fft_accuracy" --sizes 16 --kinds complex --seeds 1 --hash-only --backends auto | grep '^# arm_class='
+  local f d
+  for f in possible present online; do
+    echo "$f: $(cat "/sys/devices/system/cpu/$f" 2> /dev/null || echo missing)"
+  done
+  for d in /sys/devices/system/cpu/cpu[0-9]*; do
+    echo "$(basename "$d"): $(cat "$d/regs/identification/midr_el1" 2> /dev/null || echo missing)"
+  done
+}
+at "cpus at the start"
+cpu_state > "$out/cpu-start.txt"
 at "smoke tests"
 ctest --test-dir "$work/bf" --output-on-failure --no-tests=error > "$out/smoke.txt"
 
@@ -271,6 +289,13 @@ if [ "$with_default" = 1 ]; then
   compare bf default bf default
 fi
 echo "timing: $(($(date +%s) - start)) s" >> "$out/machine.txt"
+at "cpus at the end"
+cpu_state > "$out/cpu-end.txt"
+if ! cmp -s "$out/cpu-start.txt" "$out/cpu-end.txt"; then
+  echo "arm_bench.sh: the CPUs changed during the run:" >&2
+  diff "$out/cpu-start.txt" "$out/cpu-end.txt" >&2 || true
+  exit 1
+fi
 
 at "report"
 python3 "$root/tools/arm_bench_report.py" "$out" > "$out/report.txt"

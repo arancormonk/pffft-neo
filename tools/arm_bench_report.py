@@ -16,8 +16,10 @@ of radix 4. A failed check makes the exit status 1.
 
 The run's settings come from OUTDIR/expected.txt: the comparisons, kinds, sizes, operations,
 thresholds and samples. Every comparison, kind, valid size and operation must have one pair per
-sample; a case with fewer is incomplete, has no verdict, and makes the exit status 1, as does an
-empty timing directory.
+sample: the repeats 0 .. samples - 1 of both builds, each once; a case without them (missing,
+repeated or other repeat ids) is incomplete, has no verdict, and makes the exit status 1, as does
+an empty timing directory. A comparison's direction comes from expected.txt and the file name
+BASE-CAND-KIND-N.csv, never from the order of the rows. A verdict names the modes it covers.
 
 Timings (OUTDIR/timing/BASE-CAND-KIND-N.csv, tools/bench_compare.py): per case the median of
 the paired ratios CAND/BASE (samples of the same repeat index ran next to each other), a 90%
@@ -45,6 +47,8 @@ MIN_SIZE, MAX_SIZE = 16, 1 << 22  # the sizes of bench_fft
 MIN_PAIRS = 3
 # the rows of one case in an fft_accuracy CSV, each exactly once
 ROW_IDS = sorted((d, o) for d in ("forward", "backward") for o in ("ordered", "unordered"))
+TRANSFORM_MODES = ("forward", "backward", "ordered-forward", "ordered-backward", "inplace-forward",
+                   "inplace-backward", "inplace-ordered-forward", "inplace-ordered-backward")
 OPERATIONS = ("forward", "backward", "ordered-forward", "ordered-backward", "inplace-forward",
               "inplace-backward", "inplace-ordered-forward", "inplace-ordered-backward", "reorder",
               "zconv", "pipeline")
@@ -136,20 +140,34 @@ def valid(m):
     return m == 1
 
 
-def paired(rows, base, cand):
-    """{(kind, operation, n): [ratios]} of matched repeats, and the backends seen"""
+def paired(rows, base, cand, samples):
+    """{(kind, operation, n): (ratios, problem)} of one comparison's rows, and the backends
+    seen: the ratios of the repeats 0 .. samples - 1, each exactly once per build, or None and
+    what is wrong with the case"""
     times, backends = {}, {}
     for row in rows:
         if not row["backend"].endswith("-x4"):
             raise ValueError(f"{row['build']}: {row['kind']} {row['n']} ran on {row['backend']}, the sweep needs 4 lanes")
+        if row["build"] not in (base, cand):
+            raise ValueError(f"{base}-{cand}: a row of build {row['build']!r}")
         key = (row["kind"], row["operation"], int(row["n"]))
-        times.setdefault(key, {}).setdefault(row["build"], {})[row["repeat"]] = float(row["ns_per_call"])
+        times.setdefault(key, {}).setdefault(row["build"], []).append((row["repeat"], float(row["ns_per_call"])))
         backends.setdefault(row["build"], set()).add(row["backend"])
-    ratios = {}
+    wanted = [str(r) for r in range(samples)]
+    cases = {}
     for key, by_build in times.items():
-        b, c = by_build.get(base, {}), by_build.get(cand, {})
-        ratios[key] = [c[r] / b[r] for r in b if r in c]
-    return ratios, backends
+        problem = None
+        for build in (base, cand):
+            ids = sorted((r for r, _ in by_build.get(build, [])), key=lambda r: (len(r), r))
+            if ids != wanted:
+                problem = f"{build} has repeats {ids or 'none'}, expected 0..{samples - 1} once each"
+                break
+        if problem:
+            cases[key] = (None, problem)
+        else:
+            b, c = dict(by_build[base]), dict(by_build[cand])
+            cases[key] = ([c[r] / b[r] for r in wanted], None)
+    return cases, backends
 
 
 def interval(rs, rng):
@@ -157,45 +175,63 @@ def interval(rs, rng):
     return boot[len(boot) // 20], boot[-1 - len(boot) // 20]
 
 
-def read_timings(out):
-    """{(base, cand): rows} of every timing CSV"""
-    groups = {}
+def read_timings(out, expected):
+    """{(base, cand): rows} of the timing CSVs, each named BASE-CAND-KIND-N.csv after a
+    comparison, kind and size of the run (which gives the direction, not the order of the rows);
+    a file of anything else fails"""
+    names = {}
+    for base, cand in expected["comparisons"]:
+        for kind in expected["kinds"]:
+            for n in expected["sizes"]:
+                names[f"{base}-{cand}-{kind}-{n}.csv"] = (base, cand, kind, n)
+    groups = {pair: [] for pair in expected["comparisons"]}
     for path in sorted((out / "timing").glob("*.csv")):
+        if path.name not in names:
+            raise ValueError(f"{path}: not a comparison, kind and size of this run")
+        base, cand, kind, n = names[path.name]
         with path.open(newline="", encoding="utf-8") as stream:
             rows = list(csv.DictReader(stream))
         if not rows or tuple(rows[0].keys()) != COLUMNS:
             raise ValueError(f"{path}: not a bench_compare CSV")
-        labels = list(dict.fromkeys(row["build"] for row in rows))
-        if len(labels) != 2:
-            raise ValueError(f"{path}: expected two builds, found {labels}")
-        groups.setdefault(tuple(labels), []).extend(rows)
+        if any(row["kind"] != kind or int(row["n"]) != n for row in rows):
+            raise ValueError(f"{path}: rows of another kind or size")
+        groups[(base, cand)].extend(rows)
     return groups
+
+
+def timed_modes(ops):
+    """the words for the modes a verdict covers"""
+    if set(TRANSFORM_MODES) <= set(ops) and len(ops) == len(TRANSFORM_MODES):
+        return "in all eight transform modes"
+    return f"in the {len(ops)} timed mode{'s' if len(ops) != 1 else ''}: {', '.join(ops)}"
 
 
 def report_timings(out, expected):
     """the report lines and the number of expected cases without all their samples: every
-    comparison, kind, valid size and operation of the run must have one pair per sample"""
-    groups = read_timings(out)
+    comparison, kind, valid size and operation of the run must have the repeats 0 .. samples - 1
+    of both builds, each once"""
+    groups = read_timings(out, expected)
     rng = random.Random(1)
     lines, incomplete = [], 0
+    modes = timed_modes(expected["operations"])
     for base, cand in expected["comparisons"]:
-        rows = groups.pop((base, cand), [])
-        ratios, backends = paired(rows, base, cand)
+        cases, backends = paired(groups[(base, cand)], base, cand, expected["samples"])
         lines.append(f"\n== {cand} against {base} (median of paired ratios - 1, 90% interval, pairs of "
                      f"{expected['samples']}); backends {sorted(backends.get(base, []))} / "
                      f"{sorted(backends.get(cand, []))}")
         by_size, medians = {}, []
         for kind in expected["kinds"]:
+            unit = 16 if kind == "complex" else 32
             for n in expected["sizes"]:
-                if not (n % (16 if kind == "complex" else 32) == 0 and valid(n // (16 if kind == "complex" else 32))):
+                if not (n % unit == 0 and valid(n // unit)):
                     continue
                 for op in expected["operations"]:
-                    rs = ratios.pop((kind, op, n), [])
+                    rs, problem = cases.pop((kind, op, n), (None, "no rows"))
                     cell = by_size.setdefault((kind, n), [])
-                    if len(rs) != expected["samples"]:
+                    if rs is None:
                         incomplete += 1
                         cell.append("incomplete")
-                        lines.append(f"{kind:7} {n:8} {op:25} incomplete: {len(rs)} of {expected['samples']} pairs")
+                        lines.append(f"{kind:7} {n:8} {op:25} incomplete: {problem}")
                         continue
                     r = median(rs)
                     medians.append(r)
@@ -207,8 +243,8 @@ def report_timings(out, expected):
                     cell.append((lo, hi))
                     lines.append(f"{kind:7} {n:8} {op:25} {100 * (r - 1):+7.1f}% "
                                  f"[{100 * (lo - 1):+6.1f}, {100 * (hi - 1):+6.1f}] n={len(rs)}")
-        if ratios:
-            raise ValueError(f"{cand} against {base}: cases the run did not ask for: {sorted(ratios)}")
+        if cases:
+            raise ValueError(f"{cand} against {base}: cases the run did not ask for: {sorted(cases)}")
         if medians:
             g = math.exp(sum(math.log(r) for r in medians) / len(medians))
             lines.append(f"geometric mean over {len(medians)} complete cases: {100 * (g - 1):+.1f}%")
@@ -216,21 +252,19 @@ def report_timings(out, expected):
             dev = sorted(abs(r - 1) for r in medians)
             floor = dev[min(len(dev) - 1, int(0.95 * len(dev)))]
             lines.append(f"A/A floor (95th percentile of |median - 1|): {100 * floor:.1f}%")
-        lines.append("per size: faster = every mode's interval below 0, slower = every mode's above 0")
+        lines.append(f"per size, {modes}: faster = every interval below 0, slower = every one above 0")
         for (kind, n), cells in sorted(by_size.items()):
             if "incomplete" in cells:
                 verdict = "incomplete (no verdict)"
             elif any(c is None for c in cells):
                 verdict = f"no verdict (fewer than {MIN_PAIRS} pairs in a mode)"
             elif all(hi < 1 for _, hi in cells):
-                verdict = "faster"
+                verdict = f"faster {modes}"
             elif all(lo > 1 for lo, _ in cells):
-                verdict = "slower"
+                verdict = f"slower {modes}"
             else:
-                verdict = "mixed or within noise"
+                verdict = f"mixed or within noise {modes}"
             lines.append(f"  {kind:7} {n:8} ({8 * n if kind == 'complex' else 4 * n:>9} bytes): {verdict}")
-    if groups:
-        raise ValueError(f"comparisons the run did not ask for: {sorted(groups)}")
     lines.append("\nExploratory: confirm a crossover near the boundary on other machines of the same MIDR "
                  "before using it as a threshold.")
     return lines, incomplete
