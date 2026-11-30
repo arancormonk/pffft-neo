@@ -68,10 +68,12 @@ trap finish EXIT
 all_ops="forward backward ordered-forward ordered-backward inplace-forward inplace-backward inplace-ordered-forward inplace-ordered-backward"
 default_sizes="2048 4096 8192 16384 24576 32768 48000 49152 65536 98304 131072 196608 262144 393216 524288 786432 1048576 1572864 2097152"
 compiler=${BENCH_COMPILER:-gcc}
-read -r -a kinds <<< "${BENCH_KINDS:-complex}"
-read -r -a ops <<< "${BENCH_OPERATIONS:-$all_ops}"
-read -r -a sizes <<< "${BENCH_SIZES:-$default_sizes}"
-read -r -a min_bytes <<< "${BENCH_MIN_BYTES:-0}"
+# each list whitespace-separated, over any number of lines (read -d '' reads
+# to the end and then returns 1)
+IFS=$' \t\n' read -r -d '' -a kinds <<< "${BENCH_KINDS:-complex}" || true
+IFS=$' \t\n' read -r -d '' -a ops <<< "${BENCH_OPERATIONS:-$all_ops}" || true
+IFS=$' \t\n' read -r -d '' -a sizes <<< "${BENCH_SIZES:-$default_sizes}" || true
+IFS=$' \t\n' read -r -d '' -a min_bytes <<< "${BENCH_MIN_BYTES:-0}" || true
 with_default=${BENCH_DEFAULT:-1}
 with_aa=${BENCH_AA:-1}
 samples=${BENCH_SAMPLES:-5}

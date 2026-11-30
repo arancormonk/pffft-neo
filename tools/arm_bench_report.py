@@ -6,8 +6,10 @@
 Schedules (OUTDIR/schedule/LABEL.csv, fft_accuracy --backends auto): every requested case
 must be there with four lanes; real transforms and plans that cannot run depth first never
 do; a build "bf" never, a build "dfV" exactly from V bytes per buffer on, and the default build
-from the threshold of the Arm CPU class it recorded (PFFFT_ARM_CLASS_*: the defaults of
-src/pffft_pass_config.h, as that build has no overrides; not checked without a class). A plan
+from the threshold of the Arm CPU class it recorded (PFFFT_ARM_CLASS_*, or -1 for a build without
+the probe, which takes the threshold of other CPUs: the defaults of src/pffft_pass_config.h, as
+that build has no overrides). A default build without that record, or with another value,
+fails. A plan
 can run depth first as cfft_df_top() decides with four lanes: at least three passes, the first
 of radix 4. A failed check makes the exit status 1.
 
@@ -32,7 +34,8 @@ COLUMNS = ("build", "precision", "backend", "kind", "operation", "n", "repeat",
            "iterations", "seconds", "ns_per_call", "checksum")
 NEVER = 1 << 40  # the threshold of the breadth-first build
 # the default thresholds of src/pffft_pass_config.h by Arm CPU class (other CPUs, A53/A55)
-DEFAULT_BY_CLASS = {0: 8 << 20, 1: 512 << 10}
+DEFAULT_BY_CLASS = {-1: 8 << 20, 0: 8 << 20, 1: 512 << 10}
+MIN_SIZE, MAX_SIZE = 16, 1 << 22  # the sizes of bench_fft
 MIN_PAIRS = 3
 
 
@@ -76,7 +79,11 @@ def check_schedules(out, labels, kinds, sizes):
         elif label.startswith("df"):
             threshold = int(label[2:])
         else:
-            threshold = DEFAULT_BY_CLASS.get(int(meta.get("arm_class", "-1")))
+            recorded = meta.get("arm_class")
+            if recorded not in ("-1", "0", "1"):
+                failures.append(f"{label}: Arm class {recorded!r} not one of {sorted(DEFAULT_BY_CLASS)}")
+                continue
+            threshold = DEFAULT_BY_CLASS[int(recorded)]
         depth_first = []
         for kind in kinds:
             for n in sizes:
@@ -96,7 +103,7 @@ def check_schedules(out, labels, kinds, sizes):
                         failures.append(f"{label}: {kind} {n} {row['direction']} {row['order']}: {row['checks']}")
                     if df and (kind == "real" or not eligible(row["factors"], lanes)):
                         failures.append(f"{label}: {kind} {n} ({row['factors']}) depth first")
-                    if threshold is not None and kind == "complex":
+                    if kind == "complex":
                         expected = eligible(row["factors"], lanes) and 8 * n >= threshold
                         if bool(df) != expected:
                             failures.append(f"{label}: complex {n} ({row['factors']}): df {df}, expected "
@@ -104,7 +111,7 @@ def check_schedules(out, labels, kinds, sizes):
                 if kind == "complex" and int(rows[0]["df"]):
                     depth_first.append(f"{n} (x{rows[0]['lanes']})")
         lines.append(f"{label}: Arm class {meta.get('arm_class', 'not recorded')}, "
-                     f"{'threshold not checked' if threshold is None else f'threshold {threshold} bytes'}, "
+                     f"threshold {threshold} bytes, "
                      f"{meta.get('simd_arch')}, complex sizes depth first (lanes): "
                      f"{' '.join(depth_first) or 'none'}")
     return failures, lines
@@ -205,6 +212,8 @@ def main():
     parser.add_argument("--kinds", nargs="+", choices=["complex", "real"], required=True)
     parser.add_argument("--sizes", nargs="+", type=int, required=True)
     args = parser.parse_args()
+    if any(not MIN_SIZE <= n <= MAX_SIZE for n in args.sizes) or any(v < 0 for v in args.min_bytes):
+        parser.error(f"sizes must lie in [{MIN_SIZE}, {MAX_SIZE}], thresholds must not be negative")
     labels = ["bf"] + [f"df{v}" for v in args.min_bytes]
     if (args.out / "schedule" / "default.csv").exists():
         labels.append("default")
