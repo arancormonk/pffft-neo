@@ -44,16 +44,12 @@ static const int t_depth_first = PFFFT_DEPTH_FIRST;
 static const int t_terminal_radix8 = PFFFT_TERMINAL_RADIX8;
 static const unsigned long long t_df_min_bytes_wide = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE);
 static const int t_split = PFFFT_SPLIT;
-/* the smallest real split limit of any CPU kind, the Arm class included
+/* the real split limits of every CPU kind, the Arm class included
    (pffft_pass_config.h; PFFFT_SPLIT_NEVER is none), for the check of the
-   default limits */
-#define T_LIMIT(x)  ((long long)(x) == (long long)PFFFT_SPLIT_NEVER ? ~0ull : (unsigned long long)(x))
-#define T_MIN(a, b) ((a) < (b) ? (a) : (b))
-static const unsigned long long t_split_min_real =
-    T_MIN(T_MIN(T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL), T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL)),
-          T_MIN(T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_AMD), T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53)));
-#undef T_LIMIT
-#undef T_MIN
+   default limits; their minimum is taken at run time (t_split_min_real) */
+static const long long t_split_real_limits[] = {
+    (long long)(PFFFT_SPLIT_MAX_BYTES_REAL), (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL),
+    (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_AMD), (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53)};
 #undef SIMD_SZ
 #include "test_size_arg.h"
 
@@ -927,6 +923,20 @@ check_split_rule(const char* what, int N, int cplx, int backend, int given, unsi
     pffft_destroy_setup(s);
 }
 
+/* the smallest real split limit of any CPU kind, ~0 when none splits */
+static unsigned long long
+t_split_min_real(void) {
+    unsigned long long min = ~0ull;
+    size_t i;
+    for (i = 0; i < sizeof(t_split_real_limits) / sizeof(t_split_real_limits[0]); ++i) {
+        const long long v = t_split_real_limits[i];
+        if (v != (long long)PFFFT_SPLIT_NEVER && (unsigned long long)v < min) {
+            min = (unsigned long long)v;
+        }
+    }
+    return min;
+}
+
 /* The rules that choose the split (pffft_internal.h): the flags in their
    order, the limit of pffft_internal_new_setup_split() with equality
    unsplit (also for the second level: a block of a quarter of the array),
@@ -946,7 +956,7 @@ test_split_rules(void) {
     check_split_rule("limit = block", 4096, 0, nat, 1, 4096, s4, 0);
     check_split_rule("limit = block - 1", 4096, 0, nat, 1, 4096 - 1, 2 * s4, 0);
     check_split_rule("no limit", 4096, 0, nat, 1, ~0ull, 0, 0);
-    if (t_split_min_real >= 4 * 4096) { /* (a build may set lower limits) */
+    if (t_split_min_real() >= 4 * 4096) { /* (a build may set lower limits) */
         check_split_rule("default limits", 4096, 0, nat, 0, 0, 0, 0);
     }
     check_split_rule("NO_SPLIT, limit 0", 4096, 0, nat | PFFFT_BACKEND_NO_SPLIT, 1, 0, 0, 0);
