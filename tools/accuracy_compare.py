@@ -8,7 +8,8 @@ the candidate library) run in parallel shards. A case is a backend, kind,
 size, direction and ordering. The comparison fails if
 
   * a check within one build fails (in place, zreorder, finite output,
-    the absolute error limit, the lane count, a missing setup);
+    the absolute error limit, the lane count, a split setup's bits against
+    the breadth-first ones, a missing setup);
   * the builds do not cover the same cases with the same inputs (cases only
     in the candidate are reported, not judged);
   * the candidate is less accurate: its pooled relative RMS error over the
@@ -38,8 +39,8 @@ COLUMNS = ("backend", "lanes", "kind", "n", "direction", "order", "factors", "df
 KEY = ("backend", "kind", "n", "direction", "order")
 MERGED = KEY + ("coverage", "lanes_a", "lanes_b", "factors_a", "factors_b", "rms_a", "rms_b", "ratio",
                 "max_a", "max_b", "identical")
-BACKENDS = ("native", "w8", "native-df", "w8-df", "native-bf", "w8-bf", "auto")
-SCHEDULED = ("native-df", "w8-df", "native-bf", "w8-bf")
+BACKENDS = ("native", "w8", "native-df", "w8-df", "native-bf", "w8-bf", "native-split", "w8-split", "auto")
+SCHEDULED = ("native-df", "w8-df", "native-bf", "w8-bf", "native-split", "w8-split")
 # Starting from upstream pffft's calibration (accuracy.py, b58f839) and
 # checked on this library: see README.md, "Compare FFT accuracy".
 CASE_TOL = 0.05
@@ -160,9 +161,9 @@ def compare(a_meta, a_rows, a_errors, b_meta, b_rows, b_errors, args):
     for keys, where in ((only_a, "baseline"), (only_b, "candidate")):
         if keys:
             print(f"{len(keys)} cases only in the {where}, e.g. " + "; ".join(describe(k) for k in keys[:5]))
-    # A -df or -bf row exists where the plan allows that schedule, which a new
-    # plan may change: noted, unless that backend was asked for. A case the
-    # candidate lost elsewhere fails.
+    # A -df, -bf or -split row exists where the plan allows that schedule,
+    # which a new plan may change: noted, unless that backend was asked for.
+    # A case the candidate lost elsewhere fails.
     requested = set(args.backends or ())
     lost = [k for k in only_a if k[0] not in SCHEDULED or k[0] in requested]
     if lost:

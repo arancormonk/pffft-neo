@@ -38,6 +38,8 @@
     limit      no input's error exceeds TOL_FFT * eps * log2(N), the limit
                of tests/test_pffft_accuracy.c
     lanes      the setup has the lanes of its backend
+    split      a split setup's results (-split backends) have the bits of
+               a breadth-first setup's on the same lanes
 
   Backends (pffft_internal_new_setup()):
     native     PFFFT_BACKEND_NATIVE, pffft_simd_size() lanes
@@ -48,8 +50,13 @@
                plan allows it (complex sizes with leading radix-4 passes)
     native-bf, w8-bf   forced breadth-first schedule; rows only where the
                backend's default schedule is depth first
+    native-split, w8-split   forced split schedule (PFFFT_SPLIT), without
+               the depth-first one; rows only where the plan allows it
+               (8 lanes: real sizes). A missing breadth-first setup to
+               compare it with is an error.
     auto       pffft_new_setup()'s choice
-  The -df and -bf backends need a library of 29493da or later.
+  The -df and -bf backends need a library of 29493da or later, the -split
+  ones one with PFFFT_BACKEND_SPLIT.
 
   usage: fft_accuracy [--max N] [--sizes N,...] [--kinds real,complex]
                       [--backends LIST] [--seeds K] [--seed-base S]
@@ -71,12 +78,12 @@
 /* accepted relative L2 error of one input, in units of eps * log2(N) */
 #define TOL_FFT         2.0
 #define DEFAULT_MAX_N   65536
-#define LARGEST_N       (1 << 22)
+#define LARGEST_N       (1 << 24) /* above the split limits (pffft_pass_config.h) */
 #define POINTS_PER_SEED 8192
 #define MAX_SEEDS       64
 #define TOKEN_SIZE      32
 
-enum { SCHED_DEFAULT, SCHED_DEPTH_FIRST, SCHED_BREADTH_FIRST };
+enum { SCHED_DEFAULT, SCHED_DEPTH_FIRST, SCHED_BREADTH_FIRST, SCHED_SPLIT };
 
 typedef struct {
     const char* name;
@@ -94,12 +101,16 @@ static const backend_def backends[] = {
     {"native-bf", PFFFT_BACKEND_NATIVE, SCHED_BREADTH_FIRST, 0},
     {"w8-bf", PFFFT_BACKEND_W8, SCHED_BREADTH_FIRST, 1},
 #endif
+#ifdef PFFFT_BACKEND_SPLIT
+    {"native-split", PFFFT_BACKEND_NATIVE, SCHED_SPLIT, 0},
+    {"w8-split", PFFFT_BACKEND_W8, SCHED_SPLIT, 1},
+#endif
     {"auto", PFFFT_BACKEND_AUTO, SCHED_DEFAULT, -1},
 };
 
 #define NUM_BACKENDS ((int)(sizeof(backends) / sizeof(backends[0])))
 
-enum { CHECK_REORDER = 1, CHECK_INPLACE = 2, CHECK_NONFINITE = 4, CHECK_LIMIT = 8, CHECK_LANES = 16 };
+enum { CHECK_REORDER = 1, CHECK_INPLACE = 2, CHECK_NONFINITE = 4, CHECK_LIMIT = 8, CHECK_LANES = 16, CHECK_SPLIT = 32 };
 
 /* one output row: a backend, direction and ordering of one case */
 typedef struct {
@@ -255,6 +266,19 @@ case_setup(const options* opt, const backend_def* b, int N, int cplx, int* error
         }
         return s;
     }
+#ifdef PFFFT_BACKEND_SPLIT
+    if (b->schedule == SCHED_SPLIT) {
+        s = pffft_internal_new_setup(N, tt, b->backend | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_BREADTH_FIRST);
+        if (!s && required) {
+            *error = 1;
+        }
+        if (s && !pffft_internal_split_levels(s)) {
+            pffft_destroy_setup(s);
+            s = NULL;
+        }
+        return s;
+    }
+#endif
 #ifdef PFFFT_BACKEND_DEPTH_FIRST
     if (!cplx) {
         return NULL;
@@ -287,6 +311,52 @@ case_setup(const options* opt, const backend_def* b, int N, int cplx, int* error
 #endif
 }
 
+/* For a -split backend's setup s: the breadth-first, unsplit setup of the
+   same lanes to compare it with, else NULL. Sets *error when it is
+   missing. */
+static PFFFT_Setup*
+reference_setup(const backend_def* b, const PFFFT_Setup* s, int N, int cplx, int* error) {
+#ifdef PFFFT_BACKEND_SPLIT
+    PFFFT_Setup* r;
+    if (!s || b->schedule != SCHED_SPLIT) {
+        return NULL;
+    }
+    r = pffft_internal_new_setup(N, cplx ? PFFFT_COMPLEX : PFFFT_REAL,
+                                 b->backend | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT);
+    if (!r || pffft_internal_split_levels(r) || pffft_internal_depth_first_levels(r)
+        || pffft_setup_simd_size(r) != pffft_setup_simd_size(s)) {
+        pffft_destroy_setup(r);
+        *error = 1;
+        return NULL;
+    }
+    return r;
+#else
+    (void)b;
+    (void)s;
+    (void)N;
+    (void)cplx;
+    (void)error;
+    return NULL;
+#endif
+}
+
+/* the hashes of the results of s in a row's two orderings for the input
+   x, as run_case() makes them: ordered, and unordered (backward from the
+   reordered input) */
+static void
+hash_results(const PFFFT_Setup* s, const float* x, int nf, pffft_direction_t direction, float* y, float* w, float* work,
+             unsigned long long* ordered, unsigned long long* unordered) {
+    pffft_transform_ordered(s, x, y, work, direction);
+    *ordered = hash_floats(*ordered, y, nf);
+    if (direction == PFFFT_FORWARD) {
+        pffft_transform(s, x, y, work, direction);
+    } else {
+        pffft_zreorder(s, x, w, PFFFT_BACKWARD);
+        pffft_transform(s, w, y, work, direction);
+    }
+    *unordered = hash_floats(*unordered, y, nf);
+}
+
 static void
 print_factors(const PFFFT_Setup* s) {
 #ifdef PFFFT_INTERNAL_HAS_PLAN
@@ -302,9 +372,9 @@ print_factors(const PFFFT_Setup* s) {
 
 static void
 print_checks(int checks) {
-    static const char* const names[] = {"reorder", "inplace", "nonfinite", "limit", "lanes"};
+    static const char* const names[] = {"reorder", "inplace", "nonfinite", "limit", "lanes", "split"};
     int k, first = 1;
-    for (k = 0; k < 5; ++k) {
+    for (k = 0; k < 6; ++k) {
         if (checks & (1 << k)) {
             (void)printf("%s%s", first ? "" : "+", names[k]);
             first = 0;
@@ -323,7 +393,9 @@ run_case(const options* opt, int cplx, int N) {
     const double limit = TOL_FFT * FLT_EPSILON * log2N(N);
     const int measure = !opt->hash_only;
     PFFFT_Setup* setups[NUM_BACKENDS];
+    PFFFT_Setup* refs[NUM_BACKENDS];  /* the breadth-first setups of the -split backends */
     row_acc rows[NUM_BACKENDS][2][2]; /* [backend][forward, backward][ordered, unordered] */
+    unsigned long long ref_hash[NUM_BACKENDS][2][2];
     float *x, *y, *z, *w, *t, *work;
     cld *xc = NULL, *F = NULL, *ref = NULL;
     int failures = 0, num_setups = 0, b, dir, ord, seed, index;
@@ -336,10 +408,18 @@ run_case(const options* opt, int cplx, int N) {
             (void)printf("# error: %s %s %d: no setup\n", backends[b].name, cplx ? "complex" : "real", N);
             ++failures;
         }
+        error = 0;
+        refs[b] = reference_setup(&backends[b], setups[b], N, cplx, &error);
+        if (error) {
+            (void)printf("# error: %s %s %d: no breadth-first setup to compare with\n", backends[b].name,
+                         cplx ? "complex" : "real", N);
+            ++failures;
+        }
         num_setups += setups[b] != NULL;
         for (dir = 0; dir < 2; ++dir) {
             for (ord = 0; ord < 2; ++ord) {
                 rows[b][dir][ord].hash = rows[b][dir][ord].in_hash = FNV_OFFSET;
+                ref_hash[b][dir][ord] = FNV_OFFSET;
             }
         }
         if (setups[b]) {
@@ -442,6 +522,9 @@ run_case(const options* opt, int cplx, int N) {
                     if (measure) {
                         add_error(ru, n_cmp, dir ? z : w, expected, cmp_cplx, limit);
                     }
+                    if (refs[b]) {
+                        hash_results(refs[b], x, nf, direction, t, w, work, &ref_hash[b][dir][0], &ref_hash[b][dir][1]);
+                    }
                 }
             }
         }
@@ -459,7 +542,10 @@ run_case(const options* opt, int cplx, int N) {
         }
         for (dir = 0; dir < 2; ++dir) {
             for (ord = 0; ord < 2; ++ord) {
-                const row_acc* r = &rows[b][dir][ord];
+                row_acc* r = &rows[b][dir][ord];
+                if (refs[b] && ref_hash[b][dir][ord] != r->hash) {
+                    r->checks |= CHECK_SPLIT;
+                }
                 (void)printf("%s,%d,%s,%d,%s,%s,", backends[b].name, pffft_setup_simd_size(setups[b]),
                              cplx ? "complex" : "real", N, dir ? "backward" : "forward", ord ? "unordered" : "ordered");
                 print_factors(setups[b]);
@@ -481,6 +567,7 @@ run_case(const options* opt, int cplx, int N) {
             }
         }
         pffft_destroy_setup(setups[b]);
+        pffft_destroy_setup(refs[b]);
     }
     (void)fflush(stdout);
 

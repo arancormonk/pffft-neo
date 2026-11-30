@@ -7,8 +7,12 @@ import argparse
 import contextlib
 import io
 import itertools
+import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -140,6 +144,71 @@ class Verdicts(unittest.TestCase):
         change(b, 64, lanes=8)
         failed, _ = verdict(rows(), b)
         self.assertTrue(any("lanes in the baseline" in f for f in failed))
+
+
+# A stand-in for fft_accuracy: it prints the rows of rows("native") and,
+# with FAKE_ACCURACY_FAULT set, the fault (a failed check or an error line)
+# with the exit status and footer of a build whose check failed.
+FAKE = textwrap.dedent("""\
+    import os, sys
+    sys.path.insert(0, {tools!r})
+    import test_accuracy_compare as t
+    fault = os.environ.get("FAKE_ACCURACY_FAULT", "")
+    shard, shards = map(int, sys.argv[sys.argv.index("--shard") + 1].split("/"))
+    for key, value in t.META.items():
+        print(f"# {{key}}={{value}}")
+    print(",".join(t.accuracy_compare.COLUMNS))
+    failures = 0
+    for i, row in enumerate(t.rows().values()):
+        if i % shards != shard:
+            continue
+        if fault == "check" and i == 0:
+            row = dict(row, checks="split")
+            failures += 1
+        print(",".join(str(row[c]) for c in t.accuracy_compare.COLUMNS))
+    if fault == "error" and shard == 0:
+        print("# error: native-split complex 64: no breadth-first setup to compare with")
+        failures += 1
+    print(f"# end cases={{len(t.SIZES)}} failures={{failures}}")
+    sys.exit(1 if failures else 0)
+    """)
+
+
+class TopLevel(unittest.TestCase):
+    """The command itself: a fault that fft_accuracy reports makes it fail."""
+
+    def run_compare(self, fault):
+        tools = str(Path(__file__).resolve().parent)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "fake_fft_accuracy.py"
+            fake.write_text(FAKE.format(tools=tools), encoding="utf-8")
+            # accuracy_compare.py runs the executables directly
+            wrapper = Path(tmp) / "run"
+            wrapper.write_text(f"#!/bin/sh\nexec {sys.executable!s} {fake!s} \"$@\"\n", encoding="utf-8")
+            wrapper.chmod(0o755)
+            command = [sys.executable, str(Path(tools) / "accuracy_compare.py"), str(wrapper), str(wrapper),
+                       "--jobs", "2"]
+            env = dict(os.environ, FAKE_ACCURACY_FAULT=fault)
+            return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                                  check=False)
+
+    @unittest.skipIf(os.name != "posix", "needs a POSIX shell for the stand-in executable")
+    def test_clean_run_passes(self):
+        result = self.run_compare("")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PASSED", result.stdout)
+
+    @unittest.skipIf(os.name != "posix", "needs a POSIX shell for the stand-in executable")
+    def test_split_check_fails(self):
+        result = self.run_compare("check")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("fail a check within a build", result.stdout)
+
+    @unittest.skipIf(os.name != "posix", "needs a POSIX shell for the stand-in executable")
+    def test_error_line_fails(self):
+        result = self.run_compare("error")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("errors in the baseline", result.stdout)
 
 
 if __name__ == "__main__":
