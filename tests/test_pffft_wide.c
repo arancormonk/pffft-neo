@@ -1201,21 +1201,6 @@ split_max_of(fake_cpu* f, pffft_transform_t t) {
 }
 
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
-/* 1 if the setup of N with these PFFFT_BACKEND_* flags is split, 0 if
-   not, -1 for a complex 8-lane setup (never split) */
-static int
-split_of(int N, pffft_transform_t t, int backend) {
-    PFFFT_Setup* s = pffft_internal_new_setup(N, t, backend);
-    int split;
-    if (!s) {
-        check(0, "split limit: setup", N, backend);
-        return 0;
-    }
-    split = t == PFFFT_COMPLEX && pffft_setup_simd_size(s) == 8 ? -1 : pffft_internal_split_levels(s) > 0;
-    pffft_destroy_setup(s);
-    return split;
-}
-
 /* whether the split may take the 4-lane plan of N: more than two passes
    and, complex, not depth first at any size */
 static int
@@ -1231,28 +1216,52 @@ split_plan(int N, pffft_transform_t t) {
     return ok;
 }
 
-/* the next valid size from N up (up) or down whose plan the split may
-   take and, with not_wide, that the 8-lane backend does not support; 0 if
-   none in (0, 2^24] */
+/* the next valid size from N up (up) or down whose 4-lane plan the split
+   may take and, with not_wide, that the 8-lane backend does not support;
+   0 if none in (0, 2^24]: the search stops at the smallest size */
 static int
 split_size_from(int N, pffft_transform_t t, int up, int not_wide) {
-    for (; N > 0 && N <= (1 << 24); N += up ? 1 : -1) {
+    for (;;) {
         N = pffft_nearest_transform_size(N, t, up);
+        if (N <= 0 || N > (1 << 24)) {
+            return 0;
+        }
         if (split_plan(N, t) && (!not_wide || !pffft_wide_supports(N, t))) {
             return N;
         }
+        if (!up && N <= pffft_min_fft_size(t)) {
+            return 0;
+        }
+        N += up ? 1 : -1;
     }
-    return 0;
+}
+
+/* the setup of N with these PFFFT_BACKEND_* flags must be split exactly
+   where its own plan allows it (more than two passes; complex: 4 lanes
+   and not depth first at any size) and its array is above the limit
+   ('above') */
+static void
+check_split_of(int N, pffft_transform_t t, int backend, int above, unsigned long long limit) {
+    PFFFT_Setup* s = pffft_internal_new_setup(N, t, backend);
+    int count = 0, expected;
+    if (!s) {
+        check(0, "split limit: setup", N, backend);
+        return;
+    }
+    (void)pffft_internal_plan(s, &count);
+    expected = above && count > 2 && (t == PFFFT_REAL || (pffft_setup_simd_size(s) == 4 && split_plan(N, t)));
+    check((pffft_internal_split_levels(s) > 0) == expected,
+          backend == PFFFT_BACKEND_AUTO ? "split limit: pffft_new_setup() setup" : "split limit: 4-lane setup", N,
+          (int)(limit >> 10));
+    pffft_destroy_setup(s);
 }
 
 /* the default split on either side of the limit: with the 4-lane backend
-   forced, and as pffft_new_setup() picks it (complex 8-lane setups are not
-   split) */
+   forced, and as pffft_new_setup() picks it, on its own lanes */
 static void
-check_split_side(int N, pffft_transform_t t, int split, unsigned long long limit) {
-    const int d = split_of(N, t, PFFFT_BACKEND_AUTO);
-    check(split_of(N, t, PFFFT_BACKEND_NATIVE) == split, "split limit: 4-lane setup", N, (int)(limit >> 10));
-    check(d < 0 || d == split, "split limit: pffft_new_setup() setup", N, (int)(limit >> 10));
+check_split_side(int N, pffft_transform_t t, int above, unsigned long long limit) {
+    check_split_of(N, t, PFFFT_BACKEND_NATIVE, above, limit);
+    check_split_of(N, t, PFFFT_BACKEND_AUTO, above, limit);
 }
 
 /* on this CPU, where the build splits: the largest size with an array not
@@ -1484,11 +1493,21 @@ static int alignment_cases;
    16- or 64-byte aligned address (offset 4 or 0 floats) and work = NULL
    or not, compared bitwise with the same op on separate 64-byte aligned
    buffers holding the same values. */
+static void test_alignment_size_levels(int N, pffft_transform_t t, int backend, int levels);
+
 static void
 test_alignment_size(int N, pffft_transform_t t, int backend) {
+    test_alignment_size_levels(N, t, backend, 0);
+}
+
+/* the same with a split setup of 'levels' levels (1 or 2: split limit 0),
+   where levels is not 0 */
+static void
+test_alignment_size_levels(int N, pffft_transform_t t, int backend, int levels) {
     const int real = t == PFFFT_REAL, nf = real ? N : 2 * N;
     const size_t nbytes = sizeof(float) * (size_t)nf;
-    PFFFT_Setup* s = pffft_internal_new_setup(N, t, backend);
+    PFFFT_Setup* s = levels == 2 ? pffft_internal_new_setup_split(N, t, backend, 0)
+                                 : pffft_internal_new_setup(N, t, backend | (levels ? PFFFT_BACKEND_SPLIT : 0));
     float *x = (float*)pffft_aligned_malloc(nbytes), *y = (float*)pffft_aligned_malloc(nbytes);
     float* z = (float*)pffft_aligned_malloc(nbytes);
     float *ra = (float*)pffft_aligned_malloc(nbytes), *rb = (float*)pffft_aligned_malloc(nbytes);
@@ -1500,6 +1519,9 @@ test_alignment_size(int N, pffft_transform_t t, int backend) {
     }
     if (backend & PFFFT_BACKEND_SPLIT) {
         check(pffft_internal_split_levels(s) == t_split, "alignment: split setup", N, (int)t);
+    }
+    if (levels) {
+        check(pffft_internal_split_levels(s) == levels * t_split, "alignment: split levels", N, levels);
     }
     fill(x, nf, 1u + (unsigned)N);
     fill(y, nf, 7u + (unsigned)N);
@@ -1602,6 +1624,18 @@ test_alignment(void) {
        8192) or an odd one (2048: 4, 4, 4, 4; 3072; 3840: 4, 3, 5, 8) */
     for (i = 1; i < sizeof real_sizes / sizeof real_sizes[0]; ++i) {
         test_alignment_size(real_sizes[i], PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_SPLIT);
+    }
+    /* split 4-lane setups, one level (forced) and two (split limit 0):
+       real 2048 (4, 4, 4, 8) and 3840 (4, 4, 4, 3, 5), complex 576 (3, 3,
+       4, 4) and 1920 (5, 4, 4, 6): each first factor followed by more
+       than two passes */
+    {
+        static const int split_sizes[][2] = {{2048, 0}, {3840, 0}, {576, 1}, {1920, 1}};
+        for (i = 0; i < sizeof split_sizes / sizeof split_sizes[0]; ++i) {
+            const pffft_transform_t t = split_sizes[i][1] ? PFFFT_COMPLEX : PFFFT_REAL;
+            test_alignment_size_levels(split_sizes[i][0], t, PFFFT_BACKEND_NATIVE, 1);
+            test_alignment_size_levels(split_sizes[i][0], t, PFFFT_BACKEND_NATIVE, 2);
+        }
     }
     printf("alignment: %d cases\n", alignment_cases);
 }

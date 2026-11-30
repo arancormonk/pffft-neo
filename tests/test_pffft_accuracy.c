@@ -44,13 +44,14 @@ static const int t_depth_first = PFFFT_DEPTH_FIRST;
 static const int t_terminal_radix8 = PFFFT_TERMINAL_RADIX8;
 static const unsigned long long t_df_min_bytes_wide = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE);
 static const int t_split = PFFFT_SPLIT;
-/* the smallest real split limit of any CPU kind (pffft_pass_config.h; -1
-   is none), for the check of the default limits */
-#define T_LIMIT(x)  ((long long)(x) < 0 ? -1ll >> 1 : (long long)(x))
+/* the smallest real split limit of any CPU kind, the Arm class included
+   (pffft_pass_config.h; PFFFT_SPLIT_NEVER is none), for the check of the
+   default limits */
+#define T_LIMIT(x)  ((long long)(x) < 0 ? ~0ull : (unsigned long long)(x))
 #define T_MIN(a, b) ((a) < (b) ? (a) : (b))
-static const long long t_split_min_real =
-    T_MIN(T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL),
-          T_MIN(T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL), T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_AMD)));
+static const unsigned long long t_split_min_real =
+    T_MIN(T_MIN(T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL), T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL)),
+          T_MIN(T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_AMD), T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53)));
 #undef T_LIMIT
 #undef T_MIN
 #undef SIMD_SZ

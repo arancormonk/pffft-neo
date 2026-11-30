@@ -9,6 +9,7 @@ import io
 import itertools
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -184,7 +185,8 @@ class TopLevel(unittest.TestCase):
             fake.write_text(FAKE.format(tools=tools), encoding="utf-8")
             # accuracy_compare.py runs the executables directly
             wrapper = Path(tmp) / "run"
-            wrapper.write_text(f"#!/bin/sh\nexec {sys.executable!s} {fake!s} \"$@\"\n", encoding="utf-8")
+            wrapper.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(fake))} \"$@\"\n",
+                               encoding="utf-8")
             wrapper.chmod(0o755)
             command = [sys.executable, str(Path(tools) / "accuracy_compare.py"), str(wrapper), str(wrapper),
                        "--jobs", "2"]
