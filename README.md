@@ -154,7 +154,7 @@ larger than `PFFFT_SPLIT_MAX_BYTES_REAL` or `..._COMPLEX` on Intel and AMD
 CPUs (`_INTEL`, `_AMD`: real about 19.5 and 17.2 MiB, complex about 17.6
 and 12.5 MiB, measured on Haswell and Zen 3), twice where a block is still
 larger; other CPUs, Arm ones included (their classes, below, have no
-limits yet), and builds without a CPU probe do not split unless the build
+limits), and builds without a CPU probe do not split unless the build
 defines a limit. On Haswell, transforms of 32
 MiB took 26% (real) and 23% (complex, 30 MiB) less time. The results are
 those of the breadth-first schedule, bit for bit. Scalar builds (no SIMD
@@ -196,11 +196,18 @@ other core types (big.LITTLE), CPUs that are offline or whose files are
 missing or unreadable (old kernels, containers, Android policies) keep the 8
 MiB.
 
-A build that sets split limits for the class
-(`-DPFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53=...`, `..._COMPLEX_ARM_A53`; none by
-default, until measured) also identifies them at the first setup whose split
-depends on them: an array between the class's limit and that of other CPUs,
-with a plan the split takes.
+The class has no split limits: on the Cortex-A53 of the Raspberry Pi 3B the
+split took 13 to 35% off real transforms of 320 KiB to 5.9 MiB per array and
+2 to 32% off complex ones of 288 KiB to 5.9 MiB (two levels; the sizes with
+complete results in every mode), but cost 4 to 13% from 8 MiB on, where the
+second level's blocks come close to the size of the L2 or exceed it,
+depending on the plan's factors, so no limit makes every larger size gain
+(`src/pffft_pass_config.h`). A build that sets split limits for the class
+(`-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53=...`,
+`..._COMPLEX_ARM_A53`) also identifies the CPUs at the first setup whose
+split depends on them: one with a plan the split takes for which the class's
+limits and those of other CPUs give different split depths, as when the
+array lies between the two limits, or only a first-level block does.
 
 `-DPFFFT_DISABLE_ARM_CPU_PROBE=ON` leaves the identification out. A build
 for a known board can set the threshold itself:

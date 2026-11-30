@@ -231,7 +231,7 @@
    PFFFT_DEPTH_FIRST). PFFFT_SPLIT_NEVER: none; 0: every one. With ..._INTEL
    and ..._AMD, the values for those CPU vendors, chosen as the depth-first
    thresholds are, with ..._ARM_A53 those of Cortex-A53 and A55 systems
-   (pffft_cpu_arm.h; none until measured); the ones without a suffix apply
+   (pffft_cpu_arm.h; none, see below); the ones without a suffix apply
    to other CPUs and to builds without a CPU probe, and a build that
    defines one sets it for every kind of CPU that it does not define a
    value of its own for. The same values apply to 4 and 8 lanes.
@@ -264,7 +264,24 @@
      first pass and an odd pass count: 1 to 10% more); complex arrays lose
      up to 4% to 11.25 MiB and gain 7% to 46% from 13.5 MiB. Limits: real
      the 17.2 MiB of 4500000 points, complex 12800 KiB.
-   - Other CPUs, the Arm classes included: none, until measured.
+   - Cortex-A53 (Raspberry Pi 3B: 32 KiB of L1d per core, 512 KiB of L2 for
+     the four, no L3), in user-space cycles, one setup timed with and
+     without the split in turn: with one level, real arrays took 5% to 33%
+     fewer cycles (geometric mean over the modes) from 320 KiB to 2 MiB and
+     complex ones (plans that do not start with radix 4) 4% to 30% fewer
+     from 288 KiB to 2 MiB, but real ones 2% to 7% more from 3 MiB and
+     complex ones 1% to 12% more from 2.25 MiB; with two levels, real
+     arrays took 13% to 35% fewer from 320 KiB to 5.9 MiB and complex ones
+     2% to 32% fewer from 288 KiB to 5.9 MiB (sizes with complete results
+     in every mode; complex 1 MiB has incomplete repeat coverage in three
+     modes), about the same at 6 and 7.8 MiB, and 4% to 13% more from 8 MiB
+     on (single modes up to 17%), where the second level's blocks come
+     close to the size of the L2 or exceed it, depending on the plan's
+     factors (complex 11.7 MiB, with blocks of 480 KiB, took 5.5% more).
+     Below 320 and 288 KiB single modes lost up to 18%. As no limit has
+     every larger size gaining, none, for the A53 and the A55, which shares
+     its class.
+   - Other CPUs: none, until measured.
    The second level, against one: real arrays of 128 MiB took 21% to 30%
    less time on both CPUs (one level alone 0 to 7% more than none), 256
    MiB 11% to 24% less (Haswell with 4 lanes and its prefetches: the same,

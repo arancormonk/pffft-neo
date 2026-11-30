@@ -475,38 +475,55 @@ static const t_thr_case* const t_thr_cases[] = {&t_thr_case_1, &t_thr_case_2, &t
                                                 &t_thr_case_4, &t_thr_case_5, &t_thr_case_6,
                                                 &t_thr_case_7, &t_thr_case_8, &t_thr_case_9};
 
+/* the split limits of the Cortex-A53 class by default (the measured values
+   of pffft_pass_config.h, written out here) */
+#define T_A53_REAL_DEFAULT    (-1)
+#define T_A53_COMPLEX_DEFAULT (-1)
+
 /* PFFFT_SPLIT: the default and an expression of value 0; the split
-   limits: the defaults, a build's value for every vendor, a vendor's own
-   value over it. */
+   limits: the defaults, a build's value for every kind of CPU (the x86
+   vendors and the Arm A53 class), a kind's own value over it. */
 typedef struct {
     const char* what;
     int split;                          /* the value the switch must have */
     const char* text;                   /* its expansion */
-    long long real[3], cplx[3];         /* the limits they must have: other, Intel, AMD */
-    long long got_real[3], got_cplx[3]; /* their values */
+    long long real[4], cplx[4];         /* the limits they must have: other, Intel, AMD, Arm A53 */
+    long long got_real[4], got_cplx[4]; /* their values */
     long long real_intel_twice;         /* 2 * X */
 } t_split_case;
 
-#define T_SPLIT_CAPTURE(what, split, r0, r1, r2, c0, c1, c2)                                                           \
+#define T_SPLIT_CAPTURE(what, split, r0, r1, r2, r3, c0, c1, c2, c3)                                                   \
     {what,                                                                                                             \
      split,                                                                                                            \
      T_STR(PFFFT_SPLIT),                                                                                               \
-     {r0, r1, r2},                                                                                                     \
-     {c0, c1, c2},                                                                                                     \
+     {r0, r1, r2, r3},                                                                                                 \
+     {c0, c1, c2, c3},                                                                                                 \
      {(long long)(PFFFT_SPLIT_MAX_BYTES_REAL), (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL),                          \
-      (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_AMD)},                                                                    \
+      (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_AMD), (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53)},                   \
      {(long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX), (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL),                    \
-      (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD)},                                                                 \
+      (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD), (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53)},             \
      2 * PFFFT_SPLIT_MAX_BYTES_REAL_INTEL}
 
 /* a build that defines PFFFT_SPLIT_MAX_BYTES_REAL, as an expression
    without parentheses too (-DPFFFT_SPLIT_MAX_BYTES_REAL=4096+4096), and
-   T_SPLIT_LIMIT_EXPECTED, its value: the header, included above, keeps
-   it for every vendor and groups it as one value */
+   T_SPLIT_LIMIT_EXPECTED, its value: the header keeps it for every kind of
+   CPU and groups it as one value. Every other split limit that the build
+   may also define (a vendor's or class's override with the expression
+   flags, a complex limit) is cleared first, so that every kind inherits
+   the real one here and the complex ones are the defaults. */
 #if defined(T_SPLIT_LIMIT_EXPECTED)
-static const t_split_case t_split_case_0 =
-    T_SPLIT_CAPTURE("split, the build's PFFFT_SPLIT_MAX_BYTES_REAL", 1, T_SPLIT_LIMIT_EXPECTED, T_SPLIT_LIMIT_EXPECTED,
-                    T_SPLIT_LIMIT_EXPECTED, -1, 18000LL * 1024, 12800LL * 1024);
+#undef PFFFT_PASS_CONFIG_H
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_INTEL
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53
+#include "pffft_pass_config.h"
+static const t_split_case t_split_case_0 = T_SPLIT_CAPTURE(
+    "split, the build's PFFFT_SPLIT_MAX_BYTES_REAL", 1, T_SPLIT_LIMIT_EXPECTED, T_SPLIT_LIMIT_EXPECTED,
+    T_SPLIT_LIMIT_EXPECTED, T_SPLIT_LIMIT_EXPECTED, -1, 18000LL * 1024, 12800LL * 1024, T_A53_COMPLEX_DEFAULT);
 #endif
 
 #undef PFFFT_PASS_CONFIG_H
@@ -514,27 +531,32 @@ static const t_split_case t_split_case_0 =
 #undef PFFFT_SPLIT_MAX_BYTES_REAL
 #undef PFFFT_SPLIT_MAX_BYTES_REAL_INTEL
 #undef PFFFT_SPLIT_MAX_BYTES_REAL_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53
 #undef PFFFT_SPLIT_MAX_BYTES_COMPLEX
 #undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL
 #undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53
 #include "pffft_pass_config.h"
 static const t_split_case t_split_case_1 =
-    T_SPLIT_CAPTURE("split, default", 1, -1, 20000LL * 1024, 18000000LL, -1, 18000LL * 1024, 12800LL * 1024);
+    T_SPLIT_CAPTURE("split, default", 1, -1, 20000LL * 1024, 18000000LL, T_A53_REAL_DEFAULT, -1, 18000LL * 1024,
+                    12800LL * 1024, T_A53_COMPLEX_DEFAULT);
 
 #undef PFFFT_PASS_CONFIG_H
 #undef PFFFT_SPLIT
 #undef PFFFT_SPLIT_MAX_BYTES_REAL
 #undef PFFFT_SPLIT_MAX_BYTES_REAL_INTEL
 #undef PFFFT_SPLIT_MAX_BYTES_REAL_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53
 #undef PFFFT_SPLIT_MAX_BYTES_COMPLEX
 #undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL
 #undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53
 #define PFFFT_SPLIT                       1 ? 0 : 1
 #define PFFFT_SPLIT_MAX_BYTES_REAL        8192
 #define PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD 0
 #include "pffft_pass_config.h"
-static const t_split_case t_split_case_2 =
-    T_SPLIT_CAPTURE("split 1 ? 0 : 1, real 8192, complex AMD 0", 0, 8192, 8192, 8192, -1, 18000LL * 1024, 0);
+static const t_split_case t_split_case_2 = T_SPLIT_CAPTURE("split 1 ? 0 : 1, real 8192, complex AMD 0", 0, 8192, 8192,
+                                                           8192, 8192, -1, 18000LL * 1024, 0, T_A53_COMPLEX_DEFAULT);
 
 #undef PFFFT_PASS_CONFIG_H
 #undef PFFFT_SPLIT
@@ -551,15 +573,52 @@ static const t_split_case t_split_case_2 =
 #define PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL 131072U
 #include "pffft_pass_config.h"
 static const t_split_case t_split_case_3 =
-    T_SPLIT_CAPTURE("split, real 65536ULL, complex Intel 131072U", 1, 65536, 65536, 65536, -1, 131072, 12800LL * 1024);
+    T_SPLIT_CAPTURE("split, real 65536ULL, complex Intel 131072U", 1, 65536, 65536, 65536, 65536, -1, 131072,
+                    12800LL * 1024, T_A53_COMPLEX_DEFAULT);
+
+/* the A53 class's own values over the build's, and a build's NEVER
+   for complex with the class's own 0 */
+#undef PFFFT_PASS_CONFIG_H
+#undef PFFFT_SPLIT
+#undef PFFFT_SPLIT_MAX_BYTES_REAL
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_INTEL
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53
+#define PFFFT_SPLIT_MAX_BYTES_REAL            4096
+#define PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53    131072
+#define PFFFT_SPLIT_MAX_BYTES_COMPLEX         PFFFT_SPLIT_NEVER
+#define PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53 0
+#include "pffft_pass_config.h"
+static const t_split_case t_split_case_4 = T_SPLIT_CAPTURE("split, real 4096 and A53 131072, complex NEVER and A53 0",
+                                                           1, 4096, 4096, 4096, 131072, -1, -1, -1, 0);
+
+/* a finite build-wide complex limit, no class value: the A53 class
+   inherits it as the vendors do */
+#undef PFFFT_PASS_CONFIG_H
+#undef PFFFT_SPLIT
+#undef PFFFT_SPLIT_MAX_BYTES_REAL
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_INTEL
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53
+#define PFFFT_SPLIT_MAX_BYTES_COMPLEX 262144
+#include "pffft_pass_config.h"
+static const t_split_case t_split_case_5 =
+    T_SPLIT_CAPTURE("split, complex 262144 for every kind", 1, -1, 20000LL * 1024, 18000000LL, T_A53_REAL_DEFAULT,
+                    262144, 262144, 262144, 262144);
 
 static const t_split_case* const t_split_cases[] = {
 #if defined(T_SPLIT_LIMIT_EXPECTED)
     &t_split_case_0,
 #endif
-    &t_split_case_1,
-    &t_split_case_2,
-    &t_split_case_3,
+    &t_split_case_1, &t_split_case_2, &t_split_case_3, &t_split_case_4, &t_split_case_5,
 };
 
 static const t_case* const t_cases[] = {
@@ -643,11 +702,11 @@ t_check_thr_case(const t_thr_case* c) {
 
 static int
 t_check_split_case(const t_split_case* c) {
-    static const char* const vendor[3] = {"", "_INTEL", "_AMD"};
+    static const char* const vendor[4] = {"", "_INTEL", "_AMD", "_ARM_A53"};
     char check[64];
     int fails = 0, k;
     fails += t_text(c->what, "PFFFT_SPLIT", c->text, c->split);
-    for (k = 0; k < 3; ++k) {
+    for (k = 0; k < 4; ++k) {
         (void)snprintf(check, sizeof check, "PFFFT_SPLIT_MAX_BYTES_REAL%s", vendor[k]);
         fails += t_ll(c->what, check, c->got_real[k], c->real[k]);
         (void)snprintf(check, sizeof check, "PFFFT_SPLIT_MAX_BYTES_COMPLEX%s", vendor[k]);
