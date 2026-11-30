@@ -114,11 +114,12 @@
    PFFFT_DEPTH_FIRST_MIN_BYTES, ..._INTEL, ..._AMD: the smallest buffer, 8
    N bytes of a complex transform, for the depth-first schedule with 4
    lanes. pffft_new_setup() takes ..._INTEL on Intel CPUs and ..._AMD on
-   AMD ones (CPUID vendor, pffft_cpu_x86.h), PFFFT_DEPTH_FIRST_MIN_BYTES on
-   other CPUs, on x86 CPUs whose CPUID stops below leaf 7, and in builds
-   without the 8-lane backend, which has the CPU probe. A build that
-   defines PFFFT_DEPTH_FIRST_MIN_BYTES sets it for every vendor that it
-   does not define a value of its own for: PFFFT_DEPTH_FIRST_MIN_BYTES=0
+   AMD ones (CPUID vendor, pffft_cpu_x86.h), ..._ARM_A53 (below) on the
+   Arm systems of that class, PFFFT_DEPTH_FIRST_MIN_BYTES on other CPUs,
+   on x86 CPUs whose CPUID stops below leaf 7, and in builds without a CPU
+   probe (x86 ones without the 8-lane backend, other Arm builds). A build that
+   defines PFFFT_DEPTH_FIRST_MIN_BYTES sets it for every vendor and class
+   that it does not define a value of its own for: PFFFT_DEPTH_FIRST_MIN_BYTES=0
    makes every complex 4-lane setup depth first where its plan allows. With
    4 lanes a slice is a quarter of the buffer (with 8 a sixteenth), and
    bringing the slices back into natural order costs more than the passes
@@ -135,6 +136,24 @@
      more), 6% less at 16 MiB and 28% less at 32 MiB; at 3 * 2^k, from
      1.5% less at 48 KiB to 7% more, and the same at 12 MiB.
    - Other CPUs: 8 MiB, the value first measured on Zen 3.
+
+   PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53: the same for Linux and Android
+   AArch64 systems whose CPUs are all Cortex-A53 or Cortex-A55
+   (pffft_cpu_arm.h); other Arm systems take PFFFT_DEPTH_FIRST_MIN_BYTES.
+   Measured on a Cortex-A53 (Raspberry Pi 3B: 32 KiB of L1d per core, 512
+   KiB of L2 for the four), in user-space cycles, against the other
+   schedule in the eight complex modes (forward and backward, ordered and
+   not, in place and not): from 512 KiB to 2 MiB depth first took 28 to
+   40% fewer cycles in every mode; at 256 KiB 4 to 25% fewer in six modes,
+   about the same in place ordered backward and 15% more in place ordered
+   forward; at 128 and 192 KiB up to 12% fewer in some modes out of place
+   and up to 9% more in others, and up to 25% more in place and ordered;
+   at 32 and 64 KiB up to 9% fewer in most modes, below that more. 512 KiB,
+   the L2 size of that system, is the smallest size from which every mode
+   gains. The L2 of the A53 is configurable (128 KiB to 2 MiB), and the
+   A55, grouped with it as an in-order core of the same family, has a
+   private L2 and a shared L3 instead; neither is measured,
+   so the value is an extrapolation for them.
 
    PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE: the same with 8 lanes, on every CPU
    that runs them (by default only measured AMD ones, pffft_wide_select.h).
@@ -159,12 +178,15 @@
    streams on the other. Tiles of 4 were fastest; of 16 and 64, up to 20%
    slower with 8 lanes at 2^20 points and several times slower with 4. */
 #if defined(PFFFT_DEPTH_FIRST_MIN_BYTES)
-/* the build's value, for every vendor that has none of its own */
+/* the build's value, for every vendor and class that has none of its own */
 #ifndef PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL
 #define PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL (PFFFT_DEPTH_FIRST_MIN_BYTES)
 #endif
 #ifndef PFFFT_DEPTH_FIRST_MIN_BYTES_AMD
 #define PFFFT_DEPTH_FIRST_MIN_BYTES_AMD (PFFFT_DEPTH_FIRST_MIN_BYTES)
+#endif
+#ifndef PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53
+#define PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53 (PFFFT_DEPTH_FIRST_MIN_BYTES)
 #endif
 #else
 #define PFFFT_DEPTH_FIRST_MIN_BYTES (8 * 1024 * 1024)
@@ -173,6 +195,9 @@
 #endif
 #ifndef PFFFT_DEPTH_FIRST_MIN_BYTES_AMD
 #define PFFFT_DEPTH_FIRST_MIN_BYTES_AMD (16 * 1024 * 1024)
+#endif
+#ifndef PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53
+#define PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53 (512 * 1024)
 #endif
 #endif
 #ifndef PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE
@@ -222,8 +247,9 @@
 #if (PFFFT_DEPTH_FIRST_MIN_BYTES) < 0 || (PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE) < 0 || (PFFFT_DEPTH_FIRST_LEAF_BYTES) < 0
 #error "PFFFT_DEPTH_FIRST_MIN_BYTES, ..._MIN_BYTES_WIDE and ..._LEAF_BYTES must not be negative"
 #endif
-#if (PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL) < 0 || (PFFFT_DEPTH_FIRST_MIN_BYTES_AMD) < 0
-#error "PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL and ..._MIN_BYTES_AMD must not be negative"
+#if (PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL) < 0 || (PFFFT_DEPTH_FIRST_MIN_BYTES_AMD) < 0                                   \
+    || (PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53) < 0
+#error "PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL, ..._MIN_BYTES_AMD and ..._MIN_BYTES_ARM_A53 must not be negative"
 #endif
 #if (PFFFT_REAL_RADIX6_MAX_BYTES) < 0 || (PFFFT_REAL_RADIX6_MAX_BYTES_WIDE) < 0
 #error "PFFFT_REAL_RADIX6_MAX_BYTES and ..._MAX_BYTES_WIDE must not be negative"

@@ -81,16 +81,118 @@ add_executable(test_pffft_pass_config test_pffft_pass_config.c)
 target_include_directories(test_pffft_pass_config PRIVATE ../src)
 add_test(NAME test_pffft_pass_config COMMAND test_pffft_pass_config)
 
+# Fixture systems for the Arm CPU class tests (src/pffft_cpu_arm.h): for
+# each, the 'possible' CPU list ("-" for none) and cpu:midr entries, the
+# midr_el1 file of each CPU ("none": its directory without the file,
+# "empty": an empty file). nul and full are written by test_pffft_cpu_arm.
+set(arm_fixtures "${CMAKE_CURRENT_BINARY_DIR}/arm_cpu_fixtures")
+set(a53 0x00000000410fd034)
+set(a55 0x00000000412fd050)
+set(a72 0x00000000410fd083)
+set(arm_fixture_a53
+    "0-3\n"
+    0:${a53}
+    1:${a53}
+    2:${a53}
+    3:${a53}
+)
+set(arm_fixture_a55
+    "0-3\n"
+    0:${a55}
+    1:${a55}
+    2:${a55}
+    3:${a55}
+)
+set(arm_fixture_mixed
+    "0-3\n"
+    0:${a53}
+    1:${a53}
+    2:${a72}
+    3:${a72}
+)
+set(arm_fixture_offline
+    "0-3\n"
+    0:${a53}
+    1:${a53}
+    2:${a53}
+    3:none
+)
+set(arm_fixture_sparse
+    "0-2,8\n"
+    0:${a53}
+    1:${a53}
+    2:${a53}
+    8:${a72}
+)
+set(arm_fixture_empty "0-1\n" 0:${a53} 1:empty)
+set(arm_fixture_garbage "0-1\nx" 0:${a53} 1:${a53})
+set(arm_fixture_nul - 0:none)
+set(arm_fixture_full - 0:none)
+foreach(
+    name
+    IN
+    ITEMS a53 a55 mixed offline sparse empty garbage nul full
+)
+    set(dir "${arm_fixtures}/${name}")
+    set(entries ${arm_fixture_${name}})
+    list(POP_FRONT entries possible)
+    file(REMOVE_RECURSE "${dir}")
+    file(MAKE_DIRECTORY "${dir}")
+    if(NOT possible STREQUAL "-")
+        file(WRITE "${dir}/possible" "${possible}")
+    endif()
+    foreach(entry IN LISTS entries)
+        string(REPLACE ":" ";" parts "${entry}")
+        list(GET parts 0 cpu)
+        list(GET parts 1 midr)
+        set(id "${dir}/cpu${cpu}/regs/identification")
+        file(MAKE_DIRECTORY "${id}")
+        if(midr STREQUAL "empty")
+            file(WRITE "${id}/midr_el1" "")
+        elseif(NOT midr STREQUAL "none")
+            file(WRITE "${id}/midr_el1" "${midr}\n")
+        endif()
+    endforeach()
+endforeach()
+
+add_executable(test_pffft_cpu_arm test_pffft_cpu_arm.c)
+target_link_libraries(test_pffft_cpu_arm PRIVATE PFFFT)
+target_include_directories(test_pffft_cpu_arm PRIVATE ../src)
+target_compile_definitions(
+    test_pffft_cpu_arm
+    PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
+)
+if(Threads_FOUND)
+    target_compile_definitions(test_pffft_cpu_arm PRIVATE PFFFT_TEST_THREADS)
+    target_link_libraries(test_pffft_cpu_arm PRIVATE Threads::Threads)
+endif()
+add_test(NAME test_pffft_cpu_arm COMMAND test_pffft_cpu_arm "${arm_fixtures}")
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_setup_alloc test_setup_alloc.c)
     target_link_libraries(test_setup_alloc PRIVATE PFFFT)
     target_include_directories(test_setup_alloc PRIVATE ../src)
     target_link_options(
         test_setup_alloc
-        PRIVATE -Wl,--wrap=malloc -Wl,--wrap=free
+        PRIVATE -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=fopen
     )
     target_compile_options(test_setup_alloc PRIVATE -UNDEBUG -fno-lto)
     add_test(NAME test_setup_alloc COMMAND test_setup_alloc)
+    # the setups' CPU class on fixture systems: the expected class (in
+    # builds with the Arm CPU probe)
+    foreach(
+        case
+        IN
+        ITEMS a53:1 a55:1 mixed:0 offline:0 sparse:0
+    )
+        string(REPLACE ":" ";" parts "${case}")
+        list(GET parts 0 name)
+        list(GET parts 1 cls)
+        add_test(
+            NAME test_setup_arm_${name}
+            COMMAND test_setup_alloc "${arm_fixtures}/${name}" ${cls}
+        )
+    endforeach()
 endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)

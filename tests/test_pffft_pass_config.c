@@ -8,7 +8,8 @@
   and PFFFT_INPLACE_FIRST_PASS for the defaults and for definitions made
   before it, among them expressions without parentheses such as 0 ? 0 : 1.
   PFFFT_DEPTH_FIRST, normalized the same way, has three cases of its own,
-  and the 4-lane depth-first thresholds by vendor five, at the end.
+  and the 4-lane depth-first thresholds by vendor and Arm class nine, at
+  the end.
 
   The header is included once per case, each time with the definitions of
   that case (the include guard, the two switches and SIMD_SZ undefined in
@@ -346,35 +347,41 @@ static const t_df_case t_df_case_3 = T_DF_CAPTURE("PFFFT_DEPTH_FIRST 1 - 1", 0);
 
 static const t_df_case* const t_df_cases[] = {&t_df_case_1, &t_df_case_2, &t_df_case_3};
 
-/* The 4-lane depth-first thresholds: the defaults by vendor, a build's
-   PFFFT_DEPTH_FIRST_MIN_BYTES for every vendor, a vendor's own value over
-   it, and a vendor's own value alone. 2 * X shows how the thresholds that
-   the header derives from a definition without parentheses group. */
+/* The 4-lane depth-first thresholds: the defaults by vendor and Arm
+   class, a build's PFFFT_DEPTH_FIRST_MIN_BYTES for every vendor and
+   class, a vendor's or class's own value over it (larger or smaller) or
+   equal to it, and one alone. 2 * X shows how the thresholds that the
+   header derives from a definition without parentheses group. */
 typedef struct {
     const char* what;
-    long long other, intel, amd;             /* the values they must have */
-    long long got_other, got_intel, got_amd; /* their values */
-    long long intel_twice, amd_twice;        /* 2 * X */
+    long long other, intel, amd, arm;                 /* the values they must have */
+    long long got_other, got_intel, got_amd, got_arm; /* their values */
+    long long intel_twice, amd_twice, arm_twice;      /* 2 * X */
 } t_thr_case;
 
-#define T_THR_CAPTURE(what, other, intel, amd)                                                                         \
+#define T_THR_CAPTURE(what, other, intel, amd, arm)                                                                    \
     {what,                                                                                                             \
      other,                                                                                                            \
      intel,                                                                                                            \
      amd,                                                                                                              \
+     arm,                                                                                                              \
      (long long)(PFFFT_DEPTH_FIRST_MIN_BYTES),                                                                         \
      (long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL),                                                                   \
      (long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_AMD),                                                                     \
+     (long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53),                                                                 \
      2 * PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL,                                                                            \
-     2 * PFFFT_DEPTH_FIRST_MIN_BYTES_AMD}
+     2 * PFFFT_DEPTH_FIRST_MIN_BYTES_AMD,                                                                              \
+     2 * PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53}
 
 #undef PFFFT_PASS_CONFIG_H
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_AMD
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE
 #include "pffft_pass_config.h"
-static const t_thr_case t_thr_case_1 = T_THR_CAPTURE("thresholds, default", 8LL << 20, 512LL << 10, 16LL << 20);
+static const t_thr_case t_thr_case_1 =
+    T_THR_CAPTURE("thresholds, default", 8LL << 20, 512LL << 10, 16LL << 20, 512LL << 10);
 /* and the 8-lane one */
 static const long long t_wide_default = (long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE);
 
@@ -382,41 +389,91 @@ static const long long t_wide_default = (long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_AMD
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53
 #define PFFFT_DEPTH_FIRST_MIN_BYTES 0
 #include "pffft_pass_config.h"
-static const t_thr_case t_thr_case_2 = T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES 0", 0, 0, 0);
+static const t_thr_case t_thr_case_2 = T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES 0", 0, 0, 0, 0);
 
 #undef PFFFT_PASS_CONFIG_H
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_AMD
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53
 // NOLINTNEXTLINE(bugprone-macro-parentheses) -- deliberately unparenthesized build definition.
 #define PFFFT_DEPTH_FIRST_MIN_BYTES 4096 + 4096
 #include "pffft_pass_config.h"
 static const t_thr_case t_thr_case_3 =
-    T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES 4096 + 4096", 8192, 8192, 8192);
+    T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES 4096 + 4096", 8192, 8192, 8192, 8192);
 
 #undef PFFFT_PASS_CONFIG_H
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_AMD
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53
 #define PFFFT_DEPTH_FIRST_MIN_BYTES       0
 #define PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL 2048
 #include "pffft_pass_config.h"
 static const t_thr_case t_thr_case_4 =
-    T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES 0, ..._INTEL 2048", 0, 2048, 0);
+    T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES 0, ..._INTEL 2048", 0, 2048, 0, 0);
 
 #undef PFFFT_PASS_CONFIG_H
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_AMD
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53
 #define PFFFT_DEPTH_FIRST_MIN_BYTES_AMD 4096
 #include "pffft_pass_config.h"
 static const t_thr_case t_thr_case_5 =
-    T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES_AMD 4096", 8LL << 20, 512LL << 10, 4096);
+    T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES_AMD 4096", 8LL << 20, 512LL << 10, 4096, 512LL << 10);
 
-static const t_thr_case* const t_thr_cases[] = {&t_thr_case_1, &t_thr_case_2, &t_thr_case_3, &t_thr_case_4,
-                                                &t_thr_case_5};
+/* the Arm class's own value: over the build's value, either way round,
+   equal to it, and alone */
+#undef PFFFT_PASS_CONFIG_H
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_AMD
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53
+#define PFFFT_DEPTH_FIRST_MIN_BYTES         4096
+#define PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53 (1 << 20)
+#include "pffft_pass_config.h"
+static const t_thr_case t_thr_case_6 =
+    T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES 4096, ..._ARM_A53 2^20", 4096, 4096, 4096, 1LL << 20);
+
+#undef PFFFT_PASS_CONFIG_H
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_AMD
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53
+#define PFFFT_DEPTH_FIRST_MIN_BYTES         (1 << 20)
+#define PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53 4096
+#include "pffft_pass_config.h"
+static const t_thr_case t_thr_case_7 = T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES 2^20, ..._ARM_A53 4096",
+                                                     1LL << 20, 1LL << 20, 1LL << 20, 4096);
+
+#undef PFFFT_PASS_CONFIG_H
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_AMD
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53
+#define PFFFT_DEPTH_FIRST_MIN_BYTES         65536
+#define PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53 65536
+#include "pffft_pass_config.h"
+static const t_thr_case t_thr_case_8 =
+    T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES and ..._ARM_A53 65536", 65536, 65536, 65536, 65536);
+
+#undef PFFFT_PASS_CONFIG_H
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_AMD
+#undef PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53
+#define PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53 (2 * 65536)
+#include "pffft_pass_config.h"
+static const t_thr_case t_thr_case_9 = T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53 (2 * 65536)",
+                                                     8LL << 20, 512LL << 10, 16LL << 20, 131072);
+
+static const t_thr_case* const t_thr_cases[] = {&t_thr_case_1, &t_thr_case_2, &t_thr_case_3,
+                                                &t_thr_case_4, &t_thr_case_5, &t_thr_case_6,
+                                                &t_thr_case_7, &t_thr_case_8, &t_thr_case_9};
 
 static const t_case* const t_cases[] = {
     &t_case_1, &t_case_2, &t_case_3, &t_case_4, &t_case_5, &t_case_6, &t_case_7, &t_case_8, &t_case_9, &t_case_10,
@@ -492,6 +549,8 @@ t_check_thr_case(const t_thr_case* c) {
     fails += t_ll(c->what, "PFFFT_DEPTH_FIRST_MIN_BYTES_AMD", c->got_amd, c->amd);
     fails += t_ll(c->what, "2 * PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL", c->intel_twice, 2 * c->intel);
     fails += t_ll(c->what, "2 * PFFFT_DEPTH_FIRST_MIN_BYTES_AMD", c->amd_twice, 2 * c->amd);
+    fails += t_ll(c->what, "PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53", c->got_arm, c->arm);
+    fails += t_ll(c->what, "2 * PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53", c->arm_twice, 2 * c->arm);
     return fails;
 }
 

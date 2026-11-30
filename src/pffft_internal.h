@@ -69,6 +69,14 @@ PFFFT_EXPORT int pffft_internal_prefetch_passes(const PFFFT_Setup* setup);
 #define PFFFT_INTERNAL_HAS_PLAN 1
 PFFFT_EXPORT const int* pffft_internal_plan(const PFFFT_Setup* setup, int* count);
 
+/* the PFFFT_ARM_CLASS_* (pffft_cpu_arm.h) that the setups of this build
+   take their thresholds from, scanning the system if no setup has; -1 in
+   builds without the Arm CPU probe (all but Linux and Android AArch64
+   with the NEON backend, GCC or Clang). PFFFT_INTERNAL_HAS_ARM_CLASS
+   tells a tool built against several revisions that it is there. */
+#define PFFFT_INTERNAL_HAS_ARM_CLASS 1
+PFFFT_EXPORT int pffft_internal_arm_class(void);
+
 #ifdef __cplusplus
 }
 #endif

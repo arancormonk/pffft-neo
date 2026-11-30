@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/*
+  Identification of Arm CPUs for the per-CPU tuning of the 4-lane NEON
+  backend on Linux and Android.
+
+  A system is of class PFFFT_ARM_CLASS_A53 when every CPU that
+  /sys/devices/system/cpu/possible lists has a MIDR_EL1
+  (cpuN/regs/identification/midr_el1, which Linux 4.8 and later provide
+  for every online CPU) of an Arm Cortex-A53 or Cortex-A55, any variant or
+  revision; otherwise it is PFFFT_ARM_CLASS_OTHER, which keeps the
+  generic values. Anything unexpected also gives OTHER: a file that is
+  missing (an offline CPU, an old kernel, a container or an Android policy
+  that hides sysfs), unreadable, empty, longer than expected or not of the
+  kernel's format, a CPU of another part, a mix of classes (big.LITTLE:
+  a setup made on one core runs on any), or no CPU at all. Reading files
+  executes no instruction that could trap, unlike reading MIDR_EL1 with
+  MRS, which reports only the core the thread runs on.
+
+  The files are read through a small table of function pointers, so that
+  tests can replace them with fakes, or point the sysfs readers at
+  fixture directories. pffft_arm_cached_class() keeps the result of the
+  first scan in an integer of the caller (one per library), published
+  with a compare-and-swap: concurrent first callers may each scan, and all
+  of them use the result that was published first. A CPU brought online
+  later does not change it.
+
+  The class decides the values of pffft_arm_row(): the depth-first
+  threshold (PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53, pffft_pass_config.h).
+  The Cortex-A55 is not measured: it is grouped with the A53, its
+  predecessor in the same family of in-order, dual-issue cores, on which
+  the threshold was measured (a Raspberry Pi 3B). Its caches differ (a
+  private L2 of up to 256 KiB and a shared L3 of 256 KiB to 4 MiB, or
+  none, where the A53 has a shared L2), so the value is an extrapolation
+  there.
+
+  Everything is static and plain C99 with stdio, except
+  pffft_arm_cached_class(), which needs the GCC/Clang __atomic builtins;
+  pffft.c uses it only on Linux AArch64 with the NEON backend (see
+  PFFFT_ARM_CPU_PROBE in pffft_impl.h), tests include it everywhere.
+*/
+
+#ifndef PFFFT_CPU_ARM_H
+#define PFFFT_CPU_ARM_H
+
+#include <stdio.h>
+#include <string.h>
+
+#include "pffft.h"
+#include "pffft_setup.h"
+
+#define PFFFT_ARM_CLASS_UNKNOWN (-1) /* the cache before the first scan */
+#define PFFFT_ARM_CLASS_OTHER   0
+#define PFFFT_ARM_CLASS_A53     1 /* Cortex-A53 and Cortex-A55 */
+
+#define PFFFT_ARM_MIDR_ARM      0x41u  /* implementer: Arm */
+#define PFFFT_ARM_PART_A53      0xd03u /* part numbers */
+#define PFFFT_ARM_PART_A55      0xd05u
+
+#define PFFFT_ARM_MAX_CPUS      4096 /* larger CPU numbers fail the scan */
+#define PFFFT_ARM_LIST_BYTES    512  /* buffer for the 'possible' list */
+#define PFFFT_ARM_MIDR_BYTES    32   /* buffer for one midr_el1 file: "0x" + 16 digits + newline */
+#define PFFFT_ARM_PATH_BYTES    512
+
+/* where the sysfs readers look when ctx is NULL */
+#define PFFFT_ARM_SYSFS_CPU     "/sys/devices/system/cpu"
+
+typedef struct {
+    /* the text of the 'possible' CPU list into buf, NUL-terminated;
+       returns its length, or -1 if it could not be read whole */
+    int (*read_cpu_list)(void* ctx, char* buf, int size);
+    /* the text of the midr_el1 file of CPU cpu, likewise */
+    int (*read_cpu_midr)(void* ctx, int cpu, char* buf, int size);
+    void* ctx;
+} pffft_arm_cpu_ops;
+
+/* the whole file at path into buf, NUL-terminated: its length, or -1 if
+   it cannot be opened or read, is not shorter than size, or contains a
+   NUL */
+static int
+pffft_arm_read_file(const char* path, char* buf, int size) {
+    FILE* f;
+    size_t got;
+    int complete;
+    if (size < 2) {
+        return -1;
+    }
+    f = fopen(path, "rb");
+    if (!f) {
+        return -1;
+    }
+    got = fread(buf, 1, (size_t)size, f);
+    complete = got < (size_t)size && !ferror(f) && feof(f);
+    if (fclose(f) != 0 || !complete || memchr(buf, 0, got) != NULL) {
+        return -1;
+    }
+    buf[got] = '\0';
+    return (int)got;
+}
+
+/* ctx: the directory of the cpuN entries (char*), PFFFT_ARM_SYSFS_CPU
+   if NULL */
+static const char*
+pffft_arm_sysfs_root(void* ctx) {
+    return ctx ? (const char*)ctx : PFFFT_ARM_SYSFS_CPU;
+}
+
+static int
+pffft_arm_sysfs_cpu_list(void* ctx, char* buf, int size) {
+    char path[PFFFT_ARM_PATH_BYTES];
+    const int len = snprintf(path, sizeof(path), "%s/possible", pffft_arm_sysfs_root(ctx));
+    if (len < 0 || len >= (int)sizeof(path)) {
+        return -1;
+    }
+    return pffft_arm_read_file(path, buf, size);
+}
+
+static int
+pffft_arm_sysfs_midr(void* ctx, int cpu, char* buf, int size) {
+    char path[PFFFT_ARM_PATH_BYTES];
+    const int len =
+        snprintf(path, sizeof(path), "%s/cpu%d/regs/identification/midr_el1", pffft_arm_sysfs_root(ctx), cpu);
+    if (len < 0 || len >= (int)sizeof(path)) {
+        return -1;
+    }
+    return pffft_arm_read_file(path, buf, size);
+}
+
+/* a decimal CPU number below PFFFT_ARM_MAX_CPUS at *p, which then points
+   past it: 1, or 0 if there is none or it is too large */
+static int
+pffft_arm_parse_cpu(const char** p, int* cpu) {
+    const char* s = *p;
+    int v = 0;
+    if (*s < '0' || *s > '9') {
+        return 0;
+    }
+    while (*s >= '0' && *s <= '9') {
+        v = 10 * v + (*s - '0');
+        if (v >= PFFFT_ARM_MAX_CPUS) {
+            return 0;
+        }
+        ++s;
+    }
+    *cpu = v;
+    *p = s;
+    return 1;
+}
+
+/* the next range of a CPU list ("0-3,8", one newline at most at the end)
+   at *p: 1 and the range in *lo..*hi, 0 at the end of a valid list, -1
+   if the text is not a valid list */
+static int
+pffft_arm_next_range(const char** p, int* lo, int* hi) {
+    const char* s = *p;
+    if (*s == '\0' || (s[0] == '\n' && s[1] == '\0')) {
+        return 0;
+    }
+    if (!pffft_arm_parse_cpu(&s, lo)) {
+        return -1;
+    }
+    *hi = *lo;
+    if (*s == '-') {
+        ++s;
+        if (!pffft_arm_parse_cpu(&s, hi) || *hi < *lo) {
+            return -1;
+        }
+    }
+    /* a range ends the list, or a comma and another range follow */
+    if (s[0] == ',' && s[1] >= '0' && s[1] <= '9') {
+        ++s;
+    } else if (!(*s == '\0' || (s[0] == '\n' && s[1] == '\0'))) {
+        return -1;
+    }
+    *p = s;
+    return 1;
+}
+
+/* the MIDR in text as the kernel writes it ("0x" and 1 to 16 hex digits,
+   one newline at most): 1 and *midr, or 0 */
+static int
+pffft_arm_parse_midr(const char* text, unsigned long long* midr) {
+    const char* s = text;
+    unsigned long long v = 0;
+    int digits = 0;
+    if (s[0] != '0' || s[1] != 'x') {
+        return 0;
+    }
+    for (s += 2;; ++s) {
+        unsigned d;
+        if (*s >= '0' && *s <= '9') {
+            d = (unsigned)(*s - '0');
+        } else if (*s >= 'a' && *s <= 'f') {
+            d = (unsigned)(*s - 'a') + 10u;
+        } else if (*s >= 'A' && *s <= 'F') {
+            d = (unsigned)(*s - 'A') + 10u;
+        } else {
+            break;
+        }
+        if (++digits > 16) {
+            return 0;
+        }
+        v = (v << 4) | d;
+    }
+    if (digits == 0 || !(*s == '\0' || (s[0] == '\n' && s[1] == '\0'))) {
+        return 0;
+    }
+    *midr = v;
+    return 1;
+}
+
+/* the class of one CPU by its MIDR_EL1: implementer and part number;
+   variant and revision do not matter, the reserved upper half must be 0 */
+static int
+pffft_arm_midr_class(unsigned long long midr) {
+    const unsigned implementer = (unsigned)(midr >> 24) & 0xffu, part = (unsigned)(midr >> 4) & 0xfffu;
+    if ((midr >> 32) != 0 || implementer != PFFFT_ARM_MIDR_ARM) {
+        return PFFFT_ARM_CLASS_OTHER;
+    }
+    return part == PFFFT_ARM_PART_A53 || part == PFFFT_ARM_PART_A55 ? PFFFT_ARM_CLASS_A53 : PFFFT_ARM_CLASS_OTHER;
+}
+
+/* the class of the system: every CPU of the list of the same class, else
+   PFFFT_ARM_CLASS_OTHER. Stops at the first CPU that decides it. */
+static int
+pffft_arm_scan(const pffft_arm_cpu_ops* ops) {
+    char list[PFFFT_ARM_LIST_BYTES];
+    const char* p = list;
+    int cls = PFFFT_ARM_CLASS_UNKNOWN, lo, hi, more;
+    if (ops->read_cpu_list(ops->ctx, list, (int)sizeof(list)) < 0) {
+        return PFFFT_ARM_CLASS_OTHER;
+    }
+    while ((more = pffft_arm_next_range(&p, &lo, &hi)) > 0) {
+        int cpu;
+        for (cpu = lo; cpu <= hi; ++cpu) {
+            char text[PFFFT_ARM_MIDR_BYTES];
+            unsigned long long midr;
+            int c;
+            if (ops->read_cpu_midr(ops->ctx, cpu, text, (int)sizeof(text)) < 0 || !pffft_arm_parse_midr(text, &midr)) {
+                return PFFFT_ARM_CLASS_OTHER;
+            }
+            c = pffft_arm_midr_class(midr);
+            if (c == PFFFT_ARM_CLASS_OTHER || (cls != PFFFT_ARM_CLASS_UNKNOWN && c != cls)) {
+                return PFFFT_ARM_CLASS_OTHER;
+            }
+            cls = c;
+        }
+    }
+    return more == 0 && cls != PFFFT_ARM_CLASS_UNKNOWN ? cls : PFFFT_ARM_CLASS_OTHER;
+}
+
+#ifdef __GNUC__
+/* the class of the system, scanned once: *cache holds
+   PFFFT_ARM_CLASS_UNKNOWN until the first caller publishes its result;
+   a caller that loses the race takes the published one */
+static int
+pffft_arm_cached_class(int* cache, const pffft_arm_cpu_ops* ops) {
+    int* const published = cache; /* written by the exchange */
+    int cls = __atomic_load_n(published, __ATOMIC_RELAXED);
+    if (cls == PFFFT_ARM_CLASS_UNKNOWN) {
+        int expected = PFFFT_ARM_CLASS_UNKNOWN;
+        cls = pffft_arm_scan(ops);
+        if (!__atomic_compare_exchange_n(published, &expected, cls, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            cls = expected;
+        }
+    }
+    return cls;
+}
+#endif
+
+/*
+  The values of a class, one row per PFFFT_ARM_CLASS_*. Measured values
+  for a class are columns of this row: the depth-first threshold now; the
+  thresholds of the split transforms belong here too, once measured per
+  class (PFFFT_ARM_CLASS_OTHER keeps the generic values).
+*/
+typedef struct {
+    /* the smallest buffer, 8 N bytes, of a 4-lane complex setup for the
+       depth-first schedule */
+    unsigned long long df_min_bytes;
+} pffft_arm_class_row;
+
+#ifndef PFFFT_PASS_CONFIG_H
+#error "pffft_cpu_arm.h needs pffft_pass_config.h"
+#endif
+
+static const pffft_arm_class_row pffft_arm_rows[] = {
+    /* PFFFT_ARM_CLASS_OTHER */
+    {(unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES)},
+    /* PFFFT_ARM_CLASS_A53 */
+    {(unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53)},
+};
+#define PFFFT_ARM_CLASS_COUNT ((int)(sizeof(pffft_arm_rows) / sizeof(pffft_arm_rows[0])))
+
+/* the row of class cls; that of PFFFT_ARM_CLASS_OTHER for any other value */
+static const pffft_arm_class_row*
+pffft_arm_row(int cls) {
+    return &pffft_arm_rows[cls > 0 && cls < PFFFT_ARM_CLASS_COUNT ? cls : PFFFT_ARM_CLASS_OTHER];
+}
+
+/* nonzero when the schedule of a setup depends on the class: the default
+   schedule (depth_first PFFFT_DF_AUTO) of a complex setup whose buffer, 8
+   N bytes, is at least the smallest class threshold and below the
+   largest. The other setups need no scan. */
+static int
+pffft_arm_class_needed(int N, pffft_transform_t transform, int depth_first) {
+    unsigned long long bytes, lo, hi;
+    int k;
+    if (!PFFFT_DEPTH_FIRST || depth_first != PFFFT_DF_AUTO || transform != PFFFT_COMPLEX || N <= 0) {
+        return 0;
+    }
+    bytes = (unsigned long long)N * 8;
+    lo = hi = pffft_arm_rows[0].df_min_bytes;
+    for (k = 1; k < PFFFT_ARM_CLASS_COUNT; ++k) {
+        const unsigned long long v = pffft_arm_rows[k].df_min_bytes;
+        lo = v < lo ? v : lo;
+        hi = v > hi ? v : hi;
+    }
+    return bytes >= lo && bytes < hi;
+}
+
+#endif /* PFFFT_CPU_ARM_H */

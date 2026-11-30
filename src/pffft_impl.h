@@ -310,6 +310,38 @@ pffft_df_by_size(int N, pffft_transform_t transform, int depth_first, unsigned l
     return depth_first;
 }
 
+/* The Arm CPU probe (pffft_cpu_arm.h): Linux and Android AArch64 with the
+   NEON backend, GCC or Clang; -DPFFFT_DISABLE_ARM_CPU_PROBE leaves it
+   out, and the setups take the thresholds of other CPUs. */
+#if defined(__aarch64__) && defined(__linux__) && defined(__GNUC__) && defined(PFFFT_SIMD_NEON)                        \
+    && !defined(PFFFT_DISABLE_ARM_CPU_PROBE)
+#define PFFFT_ARM_CPU_PROBE 1
+#include "pffft_cpu_arm.h"
+
+/* the class of this system, scanned at the first call */
+static int pffft_arm_class_cache = PFFFT_ARM_CLASS_UNKNOWN;
+
+static int
+pffft_arm_this_class(void) {
+    pffft_arm_cpu_ops ops;
+    ops.read_cpu_list = pffft_arm_sysfs_cpu_list;
+    ops.read_cpu_midr = pffft_arm_sysfs_midr;
+    ops.ctx = NULL; /* PFFFT_ARM_SYSFS_CPU */
+    return pffft_arm_cached_class(&pffft_arm_class_cache, &ops);
+}
+#else
+#define PFFFT_ARM_CPU_PROBE 0
+#endif
+
+int
+pffft_internal_arm_class(void) {
+#if PFFFT_ARM_CPU_PROBE
+    return pffft_arm_this_class();
+#else
+    return -1;
+#endif
+}
+
 #if PFFFT_WIDE
 
 #include "pffft_wide_select.h"
@@ -627,13 +659,18 @@ pffft_native_setup(int N, pffft_transform_t transform, int depth_first, int pref
 PFFFT_Setup*
 pffft_internal_new_setup(int N, pffft_transform_t transform, int backend) {
     const int depth_first = pffft_backend_depth_first(backend), prefetch = pffft_backend_prefetch(backend);
+    unsigned long long df_min_bytes = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES); /* other CPUs */
     backend &= ~PFFFT_BACKEND_MODIFIERS;
     if (backend == PFFFT_BACKEND_W8) {
         return NULL;
     }
-    /* no CPU probe: the threshold of other vendors */
-    return pffft_native_setup(N, transform, pffft_df_by_size(N, transform, depth_first, PFFFT_DEPTH_FIRST_MIN_BYTES),
-                              prefetch);
+#if PFFFT_ARM_CPU_PROBE
+    /* the threshold of the system's class, where it matters */
+    if (pffft_arm_class_needed(N, transform, depth_first)) {
+        df_min_bytes = pffft_arm_row(pffft_arm_this_class())->df_min_bytes;
+    }
+#endif
+    return pffft_native_setup(N, transform, pffft_df_by_size(N, transform, depth_first, df_min_bytes), prefetch);
 }
 
 #endif /* PFFFT_WIDE */

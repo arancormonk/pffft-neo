@@ -138,6 +138,30 @@ lacks them on Intel) and builds that compile `pffft.c` without
 same bits for finite input (the payload of a NaN may differ, as between any
 two compilations).
 
+## Arm CPUs
+
+On Linux and Android AArch64, builds with the NEON backend made by GCC or
+Clang identify the CPUs once per process, at the first complex setup whose
+schedule depends on them: from 512 KiB to below 8 MiB per buffer (8 N
+bytes). They read the MIDR of every CPU that
+`/sys/devices/system/cpu/possible` lists
+(`cpuN/regs/identification/midr_el1`). If every one is a Cortex-A53 or a
+Cortex-A55, complex transforms from 512 KiB per buffer run the depth-first
+schedule (`src/pffft_pass_config.h`), otherwise from 8 MiB, as on other
+CPUs. On the Cortex-A53 of a Raspberry Pi 3B (512 KiB of L2 for the four
+cores) that took 28 to 40% off every complex transform mode from 512 KiB
+to 2 MiB per buffer. The Cortex-A55 is not measured. It shares the
+setting because it is an in-order core of the same family; its caches
+differ (a private L2 and a shared L3), so the value is an extrapolation
+there. Systems that mix core types (big.LITTLE), CPUs that are offline or
+whose files are missing or unreadable (old kernels, containers, Android
+policies) keep the 8 MiB.
+
+`-DPFFFT_DISABLE_ARM_CPU_PROBE=ON` leaves the identification out. A build
+for a known board can set the threshold itself:
+`-DCMAKE_C_FLAGS=-DPFFFT_DEPTH_FIRST_MIN_BYTES=524288` for every CPU, or
+`-DPFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53=...` for the A53 and A55 alone.
+
 ## Compare FFT accuracy
 
 `benchmarks/` also builds `fft_accuracy`, which measures every transform

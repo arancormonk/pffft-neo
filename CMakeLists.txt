@@ -44,6 +44,11 @@ option(
     "Leave out the prefetching passes that x86-64 builds use on Intel CPUs"
     OFF
 )
+option(
+    PFFFT_DISABLE_ARM_CPU_PROBE
+    "Leave out the Arm CPU identification of Linux AArch64 builds"
+    OFF
+)
 
 if(MSVC)
     add_compile_options(/W4 /wd4244 /wd4305)
@@ -93,6 +98,9 @@ if(NOT PFFFT_ENABLE_WIDE_DISPATCH)
 endif()
 if(PFFFT_DISABLE_PREFETCH)
     target_compile_definitions(PFFFT PRIVATE PFFFT_DISABLE_PREFETCH=1)
+endif()
+if(PFFFT_DISABLE_ARM_CPU_PROBE)
+    target_compile_definitions(PFFFT PRIVATE PFFFT_DISABLE_ARM_CPU_PROBE=1)
 endif()
 if(PFFFT_DISABLE_FMA)
     target_compile_definitions(PFFFT PRIVATE PFFFT_DISABLE_FMA=1)
