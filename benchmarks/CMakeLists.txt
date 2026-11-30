@@ -67,59 +67,66 @@ else()
             "generator and the executables in the build directory"
         )
     endif()
-    # Assemble the pad with the C compiler, its target and the C flags of the
-    # active configuration, so that it is built for the same machine and
-    # options such as -fcf-protection or -mbranch-protection give it the same
-    # GNU property notes as the rest.
-    foreach(setting COMPILER COMPILER_TARGET COMPILER_EXTERNAL_TOOLCHAIN)
+    # Assemble the pad with the C compiler (with its arguments, such as the
+    # -m32 of CC="gcc -m32") and target, and with the machine, ABI and
+    # protection options of the C flags (-m..., -fcf-protection, --target), so
+    # that it is built for the same machine and gets the same GNU property
+    # notes as the rest. Other C flags, such as -include, are not for it.
+    if(NOT CMAKE_ASM_COMPILER)
+        set(CMAKE_ASM_COMPILER "${CMAKE_C_COMPILER}")
+        set(CMAKE_ASM_COMPILER_ARG1 "${CMAKE_C_COMPILER_ARG1}")
+    endif()
+    foreach(setting COMPILER_TARGET COMPILER_EXTERNAL_TOOLCHAIN)
         if(NOT CMAKE_ASM_${setting} AND CMAKE_C_${setting})
             set(CMAKE_ASM_${setting} "${CMAKE_C_${setting}}")
         endif()
     endforeach()
     enable_language(ASM)
     string(TOUPPER "${CMAKE_BUILD_TYPE}" config)
-    string(APPEND CMAKE_ASM_FLAGS " ${CMAKE_C_FLAGS}")
-    if(config)
-        string(APPEND CMAKE_ASM_FLAGS_${config} " ${CMAKE_C_FLAGS_${config}}")
-    endif()
-    # Every setting that shapes how the family is compiled or linked, in one
-    # file that changes only when one of them does. Each executable relinks
-    # when it changes, and the check rejects an executable older than it, so
-    # a family member left from an earlier configuration cannot be timed.
-    get_cmake_property(variables VARIABLES)
-    list(REMOVE_DUPLICATES variables)
-    list(SORT variables)
-    set(recipe "")
-    foreach(variable IN LISTS variables)
-        if(
-            variable
-                MATCHES
-                "^CMAKE_(C|CXX|ASM)_(COMPILER(_ID|_VERSION|_TARGET|_EXTERNAL_TOOLCHAIN|_LAUNCHER)?|FLAGS(_.*)?|STANDARD_LIBRARIES|LINKER_LAUNCHER|LINK_.*)$"
-            OR variable
-                MATCHES
-                "^CMAKE_(EXE_LINKER_FLAGS(_.*)?|LINKER(_TYPE)?|AR|RANLIB|SYSROOT(_.*)?|BUILD_TYPE|GENERATOR|INTERPROCEDURAL_OPTIMIZATION(_.*)?|POSITION_INDEPENDENT_CODE)$"
-            OR variable MATCHES "^PFFFT_"
-        )
-            string(APPEND recipe "${variable}=${${variable}}\n")
+    separate_arguments(
+        c_flags
+        UNIX_COMMAND
+        "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${config}}"
+    )
+    set(pad_flags "")
+    set(take_next FALSE)
+    foreach(flag IN LISTS c_flags)
+        if(take_next OR flag MATCHES "^(-m|-fcf-protection|--target=)")
+            list(APPEND pad_flags "${flag}")
+            set(take_next FALSE)
+        elseif(flag STREQUAL "-target")
+            list(APPEND pad_flags "${flag}")
+            set(take_next TRUE)
         endif()
     endforeach()
-    set(recipe_file "${CMAKE_BINARY_DIR}/bench_fft-pads-recipe.txt")
-    set(old_recipe "")
-    if(EXISTS "${recipe_file}")
-        file(READ "${recipe_file}" old_recipe)
-    endif()
-    if(NOT old_recipe STREQUAL recipe)
-        file(WRITE "${recipe_file}" "${recipe}")
-    endif()
+    # A new stamp at every configure, compiled into the shared driver: every
+    # reconfigure rebuilds the driver and relinks the whole family, and the
+    # check refuses an executable without the manifest's stamp.
+    string(TIMESTAMP stamp "%Y%m%dT%H%M%SZ" UTC)
+    string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef random)
+    string(APPEND stamp "-${random}")
+    file(
+        WRITE "${CMAKE_BINARY_DIR}/bench_fft_stamp.c"
+        "/* Generated at configure time by benchmarks/CMakeLists.txt. */\n"
+        "extern const char pffft_bench_layout_stamp[];\n"
+        "__attribute__((used)) const char pffft_bench_layout_stamp[] = \"${stamp}\";\n"
+    )
     # Links run in the C locale: GNU ld translates the headings of its map.
     get_property(launch GLOBAL PROPERTY RULE_LAUNCH_LINK)
-    set(launch "${CMAKE_COMMAND} -E env --unset=LANGUAGE LC_ALL=C ${launch}")
+    set(launch
+        "\"${CMAKE_COMMAND}\" -E env --unset=LANGUAGE LC_ALL=C ${launch}"
+    )
     # One compiled driver for the whole family: every pad times the same code.
-    add_library(bench_fft_driver OBJECT bench_fft.cpp)
+    add_library(
+        bench_fft_driver
+        OBJECT
+        bench_fft.cpp
+        "${CMAKE_BINARY_DIR}/bench_fft_stamp.c"
+    )
     target_compile_features(bench_fft_driver PRIVATE cxx_std_11)
     target_link_libraries(bench_fft_driver PRIVATE PFFFT::PFFFT)
     set(manifest
-        "archive\t$<TARGET_FILE:PFFFT>\nlinkdir\t${CMAKE_BINARY_DIR}\nrecipe\t${recipe_file}\n"
+        "archive\t$<TARGET_FILE:PFFFT>\nlinkdir\t${CMAKE_BINARY_DIR}\nstamp\t${stamp}\n"
     )
     # Pad 0 is bench_fft itself. Over the eight pads, bits 4-6 take every value,
     # and each of bits 4-10 is set in four pads and balanced against the others.
@@ -143,16 +150,14 @@ else()
                 bench_fft_pad${pad}
                 PRIVATE PFFFT_BENCH_PAD=${pad}
             )
+            target_compile_options(bench_fft_pad${pad} PRIVATE ${pad_flags})
             # The driver first, then the pad, then the library.
             list(APPEND objects "$<TARGET_OBJECTS:bench_fft_pad${pad}>")
         endif()
         add_executable(${target} ${objects})
         set_target_properties(
             ${target}
-            PROPERTIES
-                LINKER_LANGUAGE CXX
-                LINK_DEPENDS "${recipe_file}"
-                RULE_LAUNCH_LINK "${launch}"
+            PROPERTIES LINKER_LANGUAGE CXX RULE_LAUNCH_LINK "${launch}"
         )
         if(pad)
             # Building bench_fft builds the whole family.
