@@ -26,7 +26,9 @@
     || defined(__VAES__) || defined(__VPCLMULQDQ__) || defined(__GFNI__) || defined(__AVXVNNI__)                       \
     || defined(__AVXIFMA__) || defined(__AVXNECONVERT__) || defined(__AVXVNNIINT8__) || defined(__AVXVNNIINT16__)      \
     || defined(__SHA512__) || defined(__SM3__) || defined(__SM4__) || defined(__AMX_TILE__) || defined(__APX_F__)      \
-    || defined(__CMPCCXADD__) || defined(__USER_MSR__) || defined(__USERMSR__)
+    || defined(__CMPCCXADD__) || defined(__USER_MSR__) || defined(__USERMSR__) || defined(__EGPR__)                    \
+    || defined(__PUSH2POP2__) || defined(__PPX__) || defined(__NDD__) || defined(__CCMP__) || defined(__NF__)          \
+    || defined(__CF__) || defined(__ZU__)
 #define PFFFT_ISA_MARKER "pffft-isa-x86-64:above-baseline"
 #else
 #define PFFFT_ISA_MARKER "pffft-isa-x86-64:baseline"
