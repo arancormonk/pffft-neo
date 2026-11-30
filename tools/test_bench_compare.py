@@ -33,7 +33,7 @@ def elf(sections, symbols=()):
     """bytes of an ELF file with these (name, flags, address, size[, contents[, group]]) sections
     and symbols; sections without contents have none in the file, and a section with a group
     signature is put in a COMDAT group of that name."""
-    signatures = list(dict.fromkeys(sec[5] for sec in sections if len(sec) > 5 and sec[5]))
+    signatures = list(dict.fromkeys(sec[5] for sec in sections if len(sec) > 5 and sec[5] is not None))
     symbols = list(symbols) + [(name, 0) for name in signatures]
     names = b"\0" + b"".join(n.encode() + b"\0" for n in [sec[0] for sec in sections]
                              + [".group", ".symtab", ".strtab", ".shstrtab"])
@@ -45,7 +45,8 @@ def elf(sections, symbols=()):
         position += len(name) + 1
     body = 64
     offsets = {"shstrtab": body, "strtab": body + len(names), "symtab": body + len(names) + len(strings)}
-    groups = {name: [i + 1 for i, sec in enumerate(sections) if len(sec) > 5 and sec[5] == name]
+    groups = {name: [i + 1 for i, sec in enumerate(sections) if len(sec) > 5 and sec[5] is not None
+                     and sec[5] == name]
               for name in signatures}
     contents = b""
     placed = []
@@ -526,6 +527,20 @@ class LayoutCheck(unittest.TestCase):
                 "pffft_common.c.o")).plain)), len(PADS))
             # Both copies discarded (folded away): refused.
             self.fails("not all code of", reorder=drop("pffft_common.c.o", "driver"))
+        finally:
+            LIBRARY, DRIVER = saved_library, saved_driver
+
+    def test_empty_group_signature_is_no_excuse(self):
+        global LIBRARY, DRIVER
+        saved_library, saved_driver = LIBRARY, DRIVER
+        # Signatures given by section symbols read as "": two unrelated groups.
+        DRIVER = saved_driver + [(".text.bar", CODE | 0x200, 0x10, "")]
+        LIBRARY = {**saved_library, "pffft_common.c.o": saved_library["pffft_common.c.o"]
+                   + [(".text.baz", CODE | 0x200, 0x10, "")]}
+        try:
+            def reorder(pad, order):
+                return [e for e in order if e.section != ".text.baz"]
+            self.fails("not all code of", reorder=reorder)
         finally:
             LIBRARY, DRIVER = saved_library, saved_driver
 

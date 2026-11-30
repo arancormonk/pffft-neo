@@ -380,7 +380,8 @@ def check_executable(family, executable, driver, pad, names):
 
     def excused(key, k):
         # A discarded COMDAT copy, whose group the link keeps from another input.
-        return k[2] is not None and bool(kept[k[2]] - {key})
+        # An empty signature (a section symbol) names no group: no excuse.
+        return bool(k[2]) and bool(kept[k[2]] - {key})
     for key, code in expected.items():
         missing = {k for k, n in code.items() if found[key][k] < n and not excused(key, k)}
         if missing or any(n > code[k] for k, n in found[key].items()):

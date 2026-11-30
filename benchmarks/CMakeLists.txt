@@ -56,19 +56,37 @@ else()
     # Identical-code folding moves code between objects, which the layout
     # check cannot follow: any --icf option (even --icf=none) is refused.
     string(TOUPPER "${CMAKE_BUILD_TYPE}" config)
-    set(link_flags
-        "${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_EXE_LINKER_FLAGS_${config}} ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${config}}"
+    # The check reads these CMake variables only; options that reach the link
+    # another way (response files, inherited link options) are not seen.
+    separate_arguments(
+        link_flags
+        UNIX_COMMAND
+        "${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_EXE_LINKER_FLAGS_${config}} ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${config}} ${CMAKE_CXX_STANDARD_LIBRARIES} ${CMAKE_CXX_COMPILER_ARG1}"
     )
-    if(link_flags MATCHES "(^|[ ,:])--?icf([=, ]|$)")
+    foreach(flag IN LISTS link_flags)
+        if(flag MATCHES "(^|[,:])--?icf([=,]|$)")
+            set(pads_supported FALSE)
+        endif()
+    endforeach()
+    # The compiler's target, whatever CMAKE_SYSTEM_PROCESSOR says: x86 or AArch64.
+    include(CheckCSourceCompiles)
+    unset(PFFFT_BENCH_PADS_TARGET CACHE)
+    check_c_source_compiles(
+        "
+  #if !(defined(__i386__) || defined(__x86_64__) || defined(__aarch64__))
+  #error the pads support x86 and AArch64 targets
+  #endif
+  int main(void) { return 0; }
+"
+        PFFFT_BENCH_PADS_TARGET
+    )
+    if(NOT PFFFT_BENCH_PADS_TARGET)
         set(pads_supported FALSE)
     endif()
     if(
         NOT pads_supported
         OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
         OR NOT CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF"
-        OR NOT CMAKE_SYSTEM_PROCESSOR
-            MATCHES
-            "^(x86_64|AMD64|amd64|i[3-6]86|x86|aarch64|arm64|ARM64)$"
         OR NOT CMAKE_CURRENT_BINARY_DIR STREQUAL CMAKE_BINARY_DIR
         OR multi_config
     )
