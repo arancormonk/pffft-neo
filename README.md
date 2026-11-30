@@ -160,7 +160,10 @@ channels (a parent project's `add_compile_options()`, a compiler default
 such as GCC's for the `gnu` dialects, generator expressions) is not
 inspected, and there split and depth-first results can differ from
 breadth-first ones in the last bits, as any two compilations under fast
-contraction can. To measure a
+contraction can. The same holds for targets that evaluate floating point
+in excess precision (x87, `FLT_EVAL_METHOD` not 0, as with
+`-m32 -mno-sse`): they are outside the bit-for-bit guarantee between
+schedules. To measure a
 limit, `pffft_internal_new_setup_split()` (`src/pffft_internal.h`) takes it
 as an argument, and the internal flags `PFFFT_BACKEND_SPLIT` and
 `PFFFT_BACKEND_NO_SPLIT` force the schedule either way.
