@@ -151,7 +151,16 @@ larger; other CPUs, Arm ones included (their classes, below, have no
 limits yet), and builds without a CPU probe do not split unless the build
 defines a limit. On Haswell, transforms of 32
 MiB took 26% (real) and 23% (complex, 30 MiB) less time. The results are
-those of the breadth-first schedule, bit for bit. To measure a
+those of the breadth-first schedule, bit for bit. Scalar builds (no SIMD
+backend) on CPUs with FMA are the exception where the compiler contracts
+multiply-adds across expressions: CMake compiles them with
+`-ffp-contract=on` when the last `-ffp-contract=` in `CMAKE_C_FLAGS` and
+`CMAKE_C_FLAGS_<CONFIG>` is `fast`, but fast contraction from other
+channels (a parent project's `add_compile_options()`, a compiler default
+such as GCC's for the `gnu` dialects, generator expressions) is not
+inspected, and there split and depth-first results can differ from
+breadth-first ones in the last bits, as any two compilations under fast
+contraction can. To measure a
 limit, `pffft_internal_new_setup_split()` (`src/pffft_internal.h`) takes it
 as an argument, and the internal flags `PFFFT_BACKEND_SPLIT` and
 `PFFFT_BACKEND_NO_SPLIT` force the schedule either way.

@@ -139,7 +139,13 @@ endif()
 # (-ffp-contract=on), which fuses the same products everywhere; other
 # modes (on, off, or the compiler's default for ISO C) already do, and
 # stay as they are. SIMD backends fuse explicitly. Decided per build
-# configuration, from its flags (CMAKE_C_FLAGS and CMAKE_C_FLAGS_<CONFIG>).
+# configuration, from its flags (CMAKE_C_FLAGS and CMAKE_C_FLAGS_<CONFIG>)
+# only. Fast contraction, or a scalar backend, given through other
+# channels (a parent's add_compile_options() or add_compile_definitions(),
+# a compiler default such as GCC's for the gnu dialects, generator
+# expressions) is not inspected; on scalar FMA builds such contraction can
+# give the split and depth-first schedules last bits that differ from
+# breadth first (README).
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT PFFFT_DISABLE_FMA)
     include(CheckCSourceCompiles)
     if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
