@@ -22,10 +22,13 @@
 
   The files are read through a small table of function pointers, so that
   tests can replace them with fakes, or point the sysfs readers at
-  fixture directories. pffft_arm_cached_class() keeps the result of the
-  first scan in an integer of the caller (one per library), published
-  with a compare-and-swap: concurrent first callers may each scan, and all
-  of them use the result that was published first. A CPU brought online
+  fixture directories. The sysfs readers read with open() and read()
+  into the caller's bounded buffers, so a scan allocates nothing (on
+  systems without them, which only run the tests, with stdio).
+  pffft_arm_cached_class() keeps the result of the first scan in an
+  integer of the caller (one per library), published with a
+  compare-and-swap: concurrent first callers may each scan, and all of
+  them use the result that was published first. A CPU brought online
   later does not change it.
 
   The class decides the values of pffft_arm_row(): the depth-first
@@ -37,10 +40,12 @@
   none, where the A53 has a shared L2), so the value is an extrapolation
   there.
 
-  Everything is static and plain C99 with stdio, except
-  pffft_arm_cached_class(), which needs the GCC/Clang __atomic builtins;
-  pffft.c uses it only on Linux AArch64 with the NEON backend (see
-  PFFFT_ARM_CPU_PROBE in pffft_impl.h), tests include it everywhere.
+  Everything is static and plain C99 with POSIX open/read/close (stdio
+  elsewhere), except pffft_arm_cached_class(), which needs the GCC/Clang
+  __atomic builtins; pffft.c uses it only on Linux AArch64 with the NEON
+  backend (see PFFFT_ARM_CPU_PROBE in pffft_impl.h), and asks for the
+  class only for setups whose schedule it decides; tests include it
+  everywhere.
 */
 
 #ifndef PFFFT_CPU_ARM_H
@@ -48,6 +53,19 @@
 
 #include <stdio.h>
 #include <string.h>
+#if defined(__unix__) || defined(__APPLE__)
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#define PFFFT_ARM_POSIX_READ 1
+#ifdef O_CLOEXEC
+#define PFFFT_ARM_O_CLOEXEC O_CLOEXEC
+#else
+#define PFFFT_ARM_O_CLOEXEC 0 /* strict C99 headers: the descriptor lives only for the read */
+#endif
+#else
+#define PFFFT_ARM_POSIX_READ 0
+#endif
 
 #include "pffft.h"
 #include "pffft_setup.h"
@@ -82,19 +100,54 @@ typedef struct {
    NUL */
 static int
 pffft_arm_read_file(const char* path, char* buf, int size) {
-    FILE* f;
-    size_t got;
-    int complete;
+    size_t got = 0;
+    int complete = 1;
     if (size < 2) {
         return -1;
     }
-    f = fopen(path, "rb");
-    if (!f) {
-        return -1;
+#if PFFFT_ARM_POSIX_READ
+    {
+        int fd;
+        do {
+            fd = open(path, O_RDONLY | PFFFT_ARM_O_CLOEXEC);
+        } while (fd < 0 && errno == EINTR);
+        if (fd < 0) {
+            return -1;
+        }
+        /* to the end of the file, which must come before the buffer is full */
+        for (;;) {
+            const ssize_t n = read(fd, buf + got, (size_t)size - got);
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            if (n <= 0) {
+                complete = n == 0;
+                break;
+            }
+            got += (size_t)n;
+            if (got == (size_t)size) {
+                complete = 0;
+                break;
+            }
+        }
+        if (close(fd) != 0) {
+            complete = 0;
+        }
     }
-    got = fread(buf, 1, (size_t)size, f);
-    complete = got < (size_t)size && !ferror(f) && feof(f);
-    if (fclose(f) != 0 || !complete || memchr(buf, 0, got) != NULL) {
+#else
+    {
+        FILE* f = fopen(path, "rb");
+        if (!f) {
+            return -1;
+        }
+        got = fread(buf, 1, (size_t)size, f);
+        complete = got < (size_t)size && !ferror(f) && feof(f);
+        if (fclose(f) != 0) {
+            complete = 0;
+        }
+    }
+#endif
+    if (!complete || memchr(buf, 0, got) != NULL) {
         return -1;
     }
     buf[got] = '\0';
@@ -301,10 +354,12 @@ pffft_arm_row(int cls) {
     return &pffft_arm_rows[cls > 0 && cls < PFFFT_ARM_CLASS_COUNT ? cls : PFFFT_ARM_CLASS_OTHER];
 }
 
-/* nonzero when the schedule of a setup depends on the class: the default
-   schedule (depth_first PFFFT_DF_AUTO) of a complex setup whose buffer, 8
-   N bytes, is at least the smallest class threshold and below the
-   largest. The other setups need no scan. */
+/* nonzero when the schedule of a setup may depend on the class: the
+   default schedule (depth_first PFFFT_DF_AUTO) of a complex setup whose
+   buffer, 8 N bytes, is at least the smallest class threshold and below
+   the largest. pffft.c also requires a valid size whose plan can run depth
+   first (pffft_df_levels()) before it asks for the class; the other setups
+   need no scan. */
 static int
 pffft_arm_class_needed(int N, pffft_transform_t transform, int depth_first) {
     unsigned long long bytes, lo, hi;

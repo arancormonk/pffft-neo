@@ -138,8 +138,15 @@ foreach(
     list(POP_FRONT entries possible)
     file(REMOVE_RECURSE "${dir}")
     file(MAKE_DIRECTORY "${dir}")
+    # file(CONFIGURE) writes the LF line ends of sysfs on every platform
+    # (file(WRITE) writes CRLF on Windows)
     if(NOT possible STREQUAL "-")
-        file(WRITE "${dir}/possible" "${possible}")
+        file(
+            CONFIGURE
+            OUTPUT "${dir}/possible"
+            CONTENT "${possible}"
+            NEWLINE_STYLE UNIX
+        )
     endif()
     foreach(entry IN LISTS entries)
         string(REPLACE ":" ";" parts "${entry}")
@@ -150,7 +157,12 @@ foreach(
         if(midr STREQUAL "empty")
             file(WRITE "${id}/midr_el1" "")
         elseif(NOT midr STREQUAL "none")
-            file(WRITE "${id}/midr_el1" "${midr}\n")
+            file(
+                CONFIGURE
+                OUTPUT "${id}/midr_el1"
+                CONTENT "${midr}\n"
+                NEWLINE_STYLE UNIX
+            )
         endif()
     endforeach()
 endforeach()
@@ -172,10 +184,26 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_setup_alloc test_setup_alloc.c)
     target_link_libraries(test_setup_alloc PRIVATE PFFFT)
     target_include_directories(test_setup_alloc PRIVATE ../src)
+    # the library's definitions tell the test whether the build has the
+    # Arm CPU probe
+    target_compile_definitions(
+        test_setup_alloc
+        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
+    )
     target_link_options(
         test_setup_alloc
-        PRIVATE -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=fopen
+        PRIVATE -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=open
     )
+    # builds with -D_FILE_OFFSET_BITS=64 call open64
+    include(CheckFunctionExists)
+    check_function_exists(open64 PFFFT_HAVE_OPEN64)
+    if(PFFFT_HAVE_OPEN64)
+        target_compile_definitions(
+            test_setup_alloc
+            PRIVATE PFFFT_TEST_WRAP_OPEN64
+        )
+        target_link_options(test_setup_alloc PRIVATE -Wl,--wrap=open64)
+    endif()
     target_compile_options(test_setup_alloc PRIVATE -UNDEBUG -fno-lto)
     add_test(NAME test_setup_alloc COMMAND test_setup_alloc)
     # the setups' CPU class on fixture systems: the expected class (in

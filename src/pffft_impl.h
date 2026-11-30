@@ -664,9 +664,12 @@ pffft_internal_new_setup(int N, pffft_transform_t transform, int backend) {
     if (backend == PFFFT_BACKEND_W8) {
         return NULL;
     }
-#if PFFFT_ARM_CPU_PROBE
-    /* the threshold of the system's class, where it matters */
-    if (pffft_arm_class_needed(N, transform, depth_first)) {
+#if PFFFT_ARM_CPU_PROBE && PFFFT_DEPTH_FIRST
+    /* the threshold of the system's class, where it decides the schedule:
+       a valid size between the thresholds whose plan can run depth first
+       (no scan for, say, 96000 points, whose plan starts with radix 5) */
+    if (pffft_arm_class_needed(N, transform, depth_first) && pffft_is_valid_size(N, transform)
+        && pffft_df_levels(N, PFFFT_DF_AUTO) > 0) {
         df_min_bytes = pffft_arm_row(pffft_arm_this_class())->df_min_bytes;
     }
 #endif

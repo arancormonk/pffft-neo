@@ -22,6 +22,7 @@
   any check failed.
 */
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -280,15 +281,24 @@ test_rows(void) {
         T_CHECK(!pffft_arm_class_needed(n, PFFFT_COMPLEX, PFFFT_DF_ON));
         T_CHECK(!pffft_arm_class_needed(n, PFFFT_COMPLEX, PFFFT_DF_OFF));
     }
-    if (lo >= 16 && lo < hi) {
-        const int n_lo = (int)(lo / 8);
-        T_CHECK(pffft_arm_class_needed(n_lo, PFFFT_COMPLEX, PFFFT_DF_AUTO) == PFFFT_DEPTH_FIRST);
-        T_CHECK(!pffft_arm_class_needed(n_lo - 1, PFFFT_COMPLEX, PFFFT_DF_AUTO));
-    }
-    if (hi / 8 <= (1 << 26) && lo < hi) {
-        const int n_hi = (int)(hi / 8);
-        T_CHECK(pffft_arm_class_needed(n_hi - 1, PFFFT_COMPLEX, PFFFT_DF_AUTO) == PFFFT_DEPTH_FIRST);
-        T_CHECK(!pffft_arm_class_needed(n_hi, PFFFT_COMPLEX, PFFFT_DF_AUTO));
+    /* the sizes next to both ends of the interval of 8 N bytes, where
+       they are sizes an int holds (thresholds need not be multiples of 8) */
+    {
+        const unsigned long long ends[2] = {lo, hi};
+        int e;
+        for (e = 0; e < 2; ++e) {
+            const unsigned long long first = (ends[e] + 7) / 8; /* the smallest N with 8 N >= the end */
+            unsigned long long m;
+            for (m = first > 2 ? first - 2 : 1; m <= first + 1; ++m) {
+                if (m <= (unsigned long long)INT_MAX) {
+                    const int needed = PFFFT_DEPTH_FIRST && 8 * m >= lo && 8 * m < hi;
+                    if (pffft_arm_class_needed((int)m, PFFFT_COMPLEX, PFFFT_DF_AUTO) != needed) {
+                        printf("  (complex %llu next to %llu bytes: needed %d)\n", m, ends[e], !needed);
+                        t_fail("pffft_arm_class_needed at a threshold", __LINE__);
+                    }
+                }
+            }
+        }
     }
     T_CHECK(!pffft_arm_class_needed(0, PFFFT_COMPLEX, PFFFT_DF_AUTO));
     T_CHECK(!pffft_arm_class_needed(-65536, PFFFT_COMPLEX, PFFFT_DF_AUTO));
