@@ -247,5 +247,11 @@ if(Python3_Interpreter_FOUND)
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/../tools/wide_size_table.py --self-test
     )
+    add_test(
+        NAME arm_bench_report_selftest
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_arm_bench_report.py
+    )
     include(isa_audit.cmake)
 endif()

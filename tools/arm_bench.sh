@@ -22,9 +22,9 @@
 #   BENCH_DEFAULT     1: also time the default build (default 1)
 #   BENCH_AA          1: also time breadth first against itself (default 1)
 #   BENCH_SAMPLES     paired samples per case, 1 to 20 (default 5)
-#   BENCH_SECONDS     seconds per sample, above 0 up to 1 (default 0.05)
+#   BENCH_SECONDS     seconds per sample, a decimal above 0 up to 1 (default 0.05)
 #   BENCH_CPU         the CPU to run the timings on (taskset), or empty
-#   BENCH_JOBS        parallel build jobs (default: the available CPUs)
+#   BENCH_JOBS        parallel build jobs, 1 to 256 (default: the available CPUs, at most 256)
 # The breadth-first build ("bf") has the depth-first schedule compiled in
 # with a threshold above every buffer, so that it differs from the others
 # only in that constant. Every build has four lanes (the 8-lane x86
@@ -52,11 +52,13 @@ at() {
   echo "stopped in step: $step" > "$out/status.txt"
 }
 at settings
+# status.txt says "complete" only once the report is written (the last
+# step does that); any other exit, a signal included, leaves the step it
+# stopped in, and a failed build's log is kept
+finished=0
 finish() {
   local rc=$?
-  if [ $rc -eq 0 ]; then
-    echo complete > "$out/status.txt"
-  else
+  if [ "$finished" != 1 ]; then
     echo "failed in step: $step (exit status $rc)" > "$out/status.txt"
   fi
   if [ -n "$work" ]; then
@@ -64,6 +66,8 @@ finish() {
   fi
 }
 trap finish EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 all_ops="forward backward ordered-forward ordered-backward inplace-forward inplace-backward inplace-ordered-forward inplace-ordered-backward"
 default_sizes="2048 4096 8192 16384 24576 32768 48000 49152 65536 98304 131072 196608 262144 393216 524288 786432 1048576 1572864 2097152"
@@ -79,7 +83,7 @@ with_aa=${BENCH_AA:-1}
 samples=${BENCH_SAMPLES:-5}
 seconds=${BENCH_SECONDS:-0.05}
 cpu=${BENCH_CPU:-}
-jobs=${BENCH_JOBS:-$(nproc)}
+jobs=${BENCH_JOBS:-$(n=$(nproc) && echo $((n > 256 ? 256 : n)))}
 
 # the settings, checked before anything runs
 case $compiler in
@@ -108,7 +112,7 @@ done
 flag "$with_default" || die "BENCH_DEFAULT must be 0 or 1"
 flag "$with_aa" || die "BENCH_AA must be 0 or 1"
 uint "$samples" && [ "$samples" -ge 1 ] && [ "$samples" -le 20 ] || die "BENCH_SAMPLES: 1 to 20"
-[[ $seconds =~ ^(0\.[0-9]{1,3}|1|1\.0{1,3})$ ]] && [[ ! $seconds =~ ^0\.0{1,3}$ ]] ||
+[[ ${#seconds} -le 20 && $seconds =~ ^(0?\.[0-9]+|1|1\.0+)$ && ! $seconds =~ ^0?\.0+$ ]] ||
   die "BENCH_SECONDS: a decimal above 0 up to 1"
 [ -z "$cpu" ] || uint "$cpu" || die "BENCH_CPU: a CPU number"
 [ -z "$cpu" ] || command -v taskset > /dev/null || die "BENCH_CPU needs taskset"
@@ -199,10 +203,14 @@ if [ "$with_default" = 1 ]; then
 fi
 for label in "${labels[@]}"; do
   at "build $label"
-  cmake -S "$root/benchmarks" -B "$work/$label" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$cc" \
+  if ! cmake -S "$root/benchmarks" -B "$work/$label" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$cc" \
     -DPFFFT_ENABLE_WIDE_DISPATCH=OFF \
-    -DCMAKE_CXX_COMPILER="$cxx" "-DCMAKE_C_FLAGS=${cflags[$label]}" > "$work/$label.log"
-  cmake --build "$work/$label" --parallel "$jobs" >> "$work/$label.log"
+    -DCMAKE_CXX_COMPILER="$cxx" "-DCMAKE_C_FLAGS=${cflags[$label]}" > "$work/$label.log" 2>&1 ||
+    ! cmake --build "$work/$label" --parallel "$jobs" >> "$work/$label.log" 2>&1; then
+    cp "$work/$label.log" "$out/build-$label.log"
+    cat "$out/build-$label.log" >&2
+    exit 1
+  fi
 done
 at "smoke tests"
 ctest --test-dir "$work/bf" --output-on-failure --no-tests=error > "$out/smoke.txt"
@@ -236,6 +244,22 @@ compare() {
     done
   done
 }
+# what the timing must hold, for the report: the comparisons, cases and
+# samples
+comparisons=()
+for v in "${min_bytes[@]}"; do comparisons+=("bf df$v"); done
+if [ "$with_aa" = 1 ]; then comparisons+=("bf bf2"); fi
+if [ "$with_default" = 1 ]; then comparisons+=("bf default"); fi
+{
+  echo "min_bytes ${min_bytes[*]}"
+  echo "kinds ${kinds[*]}"
+  echo "sizes ${sizes[*]}"
+  echo "operations ${ops[*]}"
+  echo "samples $samples"
+  echo "default $with_default"
+  for c in "${comparisons[@]}"; do echo "comparison $c"; done
+} > "$out/expected.txt"
+
 start=$(date +%s)
 for v in "${min_bytes[@]}"; do
   compare bf "df$v" bf "df$v"
@@ -249,6 +273,7 @@ fi
 echo "timing: $(($(date +%s) - start)) s" >> "$out/machine.txt"
 
 at "report"
-python3 "$root/tools/arm_bench_report.py" "$out" --min-bytes "${min_bytes[@]}" --kinds "${kinds[@]}" \
-  --sizes "${sizes[@]}" > "$out/report.txt"
+python3 "$root/tools/arm_bench_report.py" "$out" > "$out/report.txt"
 cat "$out/report.txt"
+finished=1
+echo complete > "$out/status.txt"

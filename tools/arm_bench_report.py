@@ -4,7 +4,8 @@
 """Report of a tools/arm_bench.sh run: the schedule checks and the paired timings.
 
 Schedules (OUTDIR/schedule/LABEL.csv, fft_accuracy --backends auto): every requested case
-must be there with four lanes; real transforms and plans that cannot run depth first never
+must be there with four lanes, each of its four rows (forward and backward, ordered and not)
+exactly once; real transforms and plans that cannot run depth first never
 do; a build "bf" never, a build "dfV" exactly from V bytes per buffer on, and the default build
 from the threshold of the Arm CPU class it recorded (PFFFT_ARM_CLASS_*, or -1 for a build without
 the probe, which takes the threshold of other CPUs: the defaults of src/pffft_pass_config.h, as
@@ -12,6 +13,11 @@ that build has no overrides). A default build without that record, or with anoth
 fails. A plan
 can run depth first as cfft_df_top() decides with four lanes: at least three passes, the first
 of radix 4. A failed check makes the exit status 1.
+
+The run's settings come from OUTDIR/expected.txt: the comparisons, kinds, sizes, operations,
+thresholds and samples. Every comparison, kind, valid size and operation must have one pair per
+sample; a case with fewer is incomplete, has no verdict, and makes the exit status 1, as does an
+empty timing directory.
 
 Timings (OUTDIR/timing/BASE-CAND-KIND-N.csv, tools/bench_compare.py): per case the median of
 the paired ratios CAND/BASE (samples of the same repeat index ran next to each other), a 90%
@@ -37,6 +43,11 @@ NEVER = 1 << 40  # the threshold of the breadth-first build
 DEFAULT_BY_CLASS = {-1: 8 << 20, 0: 8 << 20, 1: 512 << 10}
 MIN_SIZE, MAX_SIZE = 16, 1 << 22  # the sizes of bench_fft
 MIN_PAIRS = 3
+# the rows of one case in an fft_accuracy CSV, each exactly once
+ROW_IDS = sorted((d, o) for d in ("forward", "backward") for o in ("ordered", "unordered"))
+OPERATIONS = ("forward", "backward", "ordered-forward", "ordered-backward", "inplace-forward",
+              "inplace-backward", "inplace-ordered-forward", "inplace-ordered-backward", "reorder",
+              "zconv", "pipeline")
 
 
 def read_schedule(path):
@@ -93,8 +104,9 @@ def check_schedules(out, labels, kinds, sizes):
                     if n % unit == 0 and valid(n // unit):
                         failures.append(f"{label}: {kind} {n} missing")
                     continue
-                if len(rows) != 4:
-                    failures.append(f"{label}: {kind} {n}: {len(rows)} rows, expected 4")
+                seen = sorted((row["direction"], row["order"]) for row in rows)
+                if seen != ROW_IDS:
+                    failures.append(f"{label}: {kind} {n}: rows {seen}, expected each of {ROW_IDS} once")
                 for row in rows:
                     df, lanes = int(row["df"]), int(row["lanes"])
                     if lanes != 4:
@@ -145,7 +157,8 @@ def interval(rs, rng):
     return boot[len(boot) // 20], boot[-1 - len(boot) // 20]
 
 
-def report_timings(out):
+def read_timings(out):
+    """{(base, cand): rows} of every timing CSV"""
     groups = {}
     for path in sorted((out / "timing").glob("*.csv")):
         with path.open(newline="", encoding="utf-8") as stream:
@@ -156,42 +169,58 @@ def report_timings(out):
         if len(labels) != 2:
             raise ValueError(f"{path}: expected two builds, found {labels}")
         groups.setdefault(tuple(labels), []).extend(rows)
+    return groups
+
+
+def report_timings(out, expected):
+    """the report lines and the number of expected cases without all their samples: every
+    comparison, kind, valid size and operation of the run must have one pair per sample"""
+    groups = read_timings(out)
     rng = random.Random(1)
-    floor = None
-    lines = []
-    for (base, cand), rows in groups.items():
+    lines, incomplete = [], 0
+    for base, cand in expected["comparisons"]:
+        rows = groups.pop((base, cand), [])
         ratios, backends = paired(rows, base, cand)
-        lines.append(f"\n== {cand} against {base} (median of paired ratios - 1, 90% interval, pairs); "
-                     f"backends {sorted(backends.get(base, []))} / {sorted(backends.get(cand, []))}")
-        by_size = {}
-        medians = []
-        for key in sorted(ratios, key=lambda k: (k[0], k[2], k[1])):
-            rs = ratios[key]
-            if not rs:
-                lines.append(f"{key[0]:7} {key[2]:8} {key[1]:25} no pairs")
-                by_size.setdefault(key[::2], []).append(None)
-                continue
-            r = median(rs)
-            medians.append(r)
-            if len(rs) < MIN_PAIRS:
-                by_size.setdefault(key[::2], []).append(None)
-                lines.append(f"{key[0]:7} {key[2]:8} {key[1]:25} {100 * (r - 1):+7.1f}% "
-                             f"(no interval: {len(rs)} pairs) n={len(rs)}")
-                continue
-            lo, hi = interval(rs, rng)
-            by_size.setdefault(key[::2], []).append((lo, hi))
-            lines.append(f"{key[0]:7} {key[2]:8} {key[1]:25} {100 * (r - 1):+7.1f}% "
-                         f"[{100 * (lo - 1):+6.1f}, {100 * (hi - 1):+6.1f}] n={len(rs)}")
+        lines.append(f"\n== {cand} against {base} (median of paired ratios - 1, 90% interval, pairs of "
+                     f"{expected['samples']}); backends {sorted(backends.get(base, []))} / "
+                     f"{sorted(backends.get(cand, []))}")
+        by_size, medians = {}, []
+        for kind in expected["kinds"]:
+            for n in expected["sizes"]:
+                if not (n % (16 if kind == "complex" else 32) == 0 and valid(n // (16 if kind == "complex" else 32))):
+                    continue
+                for op in expected["operations"]:
+                    rs = ratios.pop((kind, op, n), [])
+                    cell = by_size.setdefault((kind, n), [])
+                    if len(rs) != expected["samples"]:
+                        incomplete += 1
+                        cell.append("incomplete")
+                        lines.append(f"{kind:7} {n:8} {op:25} incomplete: {len(rs)} of {expected['samples']} pairs")
+                        continue
+                    r = median(rs)
+                    medians.append(r)
+                    if len(rs) < MIN_PAIRS:
+                        cell.append(None)
+                        lines.append(f"{kind:7} {n:8} {op:25} {100 * (r - 1):+7.1f}% (no interval: {len(rs)} pairs)")
+                        continue
+                    lo, hi = interval(rs, rng)
+                    cell.append((lo, hi))
+                    lines.append(f"{kind:7} {n:8} {op:25} {100 * (r - 1):+7.1f}% "
+                                 f"[{100 * (lo - 1):+6.1f}, {100 * (hi - 1):+6.1f}] n={len(rs)}")
+        if ratios:
+            raise ValueError(f"{cand} against {base}: cases the run did not ask for: {sorted(ratios)}")
         if medians:
             g = math.exp(sum(math.log(r) for r in medians) / len(medians))
-            lines.append(f"geometric mean over {len(medians)} cases: {100 * (g - 1):+.1f}%")
+            lines.append(f"geometric mean over {len(medians)} complete cases: {100 * (g - 1):+.1f}%")
         if (base, cand) == ("bf", "bf2") and medians:
             dev = sorted(abs(r - 1) for r in medians)
             floor = dev[min(len(dev) - 1, int(0.95 * len(dev)))]
             lines.append(f"A/A floor (95th percentile of |median - 1|): {100 * floor:.1f}%")
         lines.append("per size: faster = every mode's interval below 0, slower = every mode's above 0")
         for (kind, n), cells in sorted(by_size.items()):
-            if any(c is None for c in cells):
+            if "incomplete" in cells:
+                verdict = "incomplete (no verdict)"
+            elif any(c is None for c in cells):
                 verdict = f"no verdict (fewer than {MIN_PAIRS} pairs in a mode)"
             elif all(hi < 1 for _, hi in cells):
                 verdict = "faster"
@@ -200,29 +229,65 @@ def report_timings(out):
             else:
                 verdict = "mixed or within noise"
             lines.append(f"  {kind:7} {n:8} ({8 * n if kind == 'complex' else 4 * n:>9} bytes): {verdict}")
+    if groups:
+        raise ValueError(f"comparisons the run did not ask for: {sorted(groups)}")
     lines.append("\nExploratory: confirm a crossover near the boundary on other machines of the same MIDR "
                  "before using it as a threshold.")
-    return lines
+    return lines, incomplete
+
+
+def read_expected(out):
+    """the run's settings that tools/arm_bench.sh wrote to OUTDIR/expected.txt"""
+    fields, comparisons = {}, []
+    for line in (out / "expected.txt").read_text(encoding="utf-8").splitlines():
+        key, _, value = line.partition(" ")
+        if key == "comparison":
+            pair = tuple(value.split())
+            if len(pair) != 2 or pair in comparisons:
+                raise ValueError(f"expected.txt: bad comparison {value!r}")
+            comparisons.append(pair)
+        elif key in fields or key not in ("min_bytes", "kinds", "sizes", "operations", "samples", "default"):
+            raise ValueError(f"expected.txt: unexpected line {line!r}")
+        else:
+            fields[key] = value.split()
+    if set(fields) != {"min_bytes", "kinds", "sizes", "operations", "samples", "default"} or not comparisons:
+        raise ValueError("expected.txt: incomplete")
+    expected = {
+        "min_bytes": [int(v) for v in fields["min_bytes"]],
+        "kinds": fields["kinds"],
+        "sizes": [int(v) for v in fields["sizes"]],
+        "operations": fields["operations"],
+        "samples": int(fields["samples"][0]),
+        "default": fields["default"] == ["1"],
+        "comparisons": comparisons,
+    }
+    if (any(not MIN_SIZE <= n <= MAX_SIZE for n in expected["sizes"]) or any(v < 0 for v in expected["min_bytes"])
+            or not set(expected["kinds"]) <= {"complex", "real"} or not set(expected["operations"]) <= set(OPERATIONS)
+            or not 1 <= expected["samples"] <= 20 or not expected["kinds"] or not expected["operations"]):
+        raise ValueError("expected.txt: values out of range")
+    return expected
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("out", type=Path)
-    parser.add_argument("--min-bytes", nargs="+", type=int, required=True)
-    parser.add_argument("--kinds", nargs="+", choices=["complex", "real"], required=True)
-    parser.add_argument("--sizes", nargs="+", type=int, required=True)
+    parser.add_argument("out", type=Path, help="the output directory of tools/arm_bench.sh")
     args = parser.parse_args()
-    if any(not MIN_SIZE <= n <= MAX_SIZE for n in args.sizes) or any(v < 0 for v in args.min_bytes):
-        parser.error(f"sizes must lie in [{MIN_SIZE}, {MAX_SIZE}], thresholds must not be negative")
-    labels = ["bf"] + [f"df{v}" for v in args.min_bytes]
-    if (args.out / "schedule" / "default.csv").exists():
-        labels.append("default")
-    failures, lines = check_schedules(args.out, labels, args.kinds, args.sizes)
+    expected = read_expected(args.out)
+    labels = ["bf"] + [f"df{v}" for v in expected["min_bytes"]] + (["default"] if expected["default"] else [])
+    failures, lines = check_schedules(args.out, labels, expected["kinds"], expected["sizes"])
     print("== schedules")
     print("\n".join(lines))
     for failure in failures:
         print(f"FAIL {failure}")
-    print("\n".join(report_timings(args.out)))
+    if not any((args.out / "timing").glob("*.csv")):
+        failures.append("no timing files")
+        print("FAIL no timing files")
+    else:
+        timing_lines, incomplete = report_timings(args.out, expected)
+        print("\n".join(timing_lines))
+        if incomplete:
+            failures.append(f"{incomplete} incomplete cases")
+            print(f"FAIL {incomplete} cases have fewer pairs than samples asked for")
     return 1 if failures else 0
 
 
