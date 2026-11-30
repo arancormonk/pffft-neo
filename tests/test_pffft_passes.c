@@ -38,6 +38,11 @@
   any check failed.
 */
 
+/* as pffft.c: the Arm CPU probe of Linux AArch64 builds needs it */
+#if defined(__linux__) && defined(__aarch64__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+
 #include <fenv.h>
 #include <float.h>
 #include <math.h>

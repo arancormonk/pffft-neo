@@ -17,14 +17,19 @@
  * Whether the build has the probe is derived here from the target and the
  * library's definitions, not asked of the library.
  */
+/* the system calls of pffft_cpu_arm.h's Linux readers (see pffft.c) */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+
 #include <assert.h>
-#include <fcntl.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#include <sys/syscall.h>
 #include <pffft/pffft.h>
 #include "pffft_internal.h"
 
@@ -43,7 +48,10 @@
 #endif
 
 static int calls, fail_at, live;
-static int opens, cpu_opens;    /* open calls, those of CPU files */
+/* openat system calls, those of CPU files; volatile, since the C library
+   declares syscall() a leaf function (one that calls nothing of this
+   file), and the wrapping makes it one that does */
+static volatile int opens, cpu_opens;
 static const char* cpu_fixture; /* where CPU files are read from instead, or NULL */
 
 /* path, counted, or where the fixture has it: NULL if that is too long */
@@ -67,42 +75,39 @@ void* __real_malloc(size_t size);
 void __real_free(void* ptr);
 void* __wrap_malloc(size_t size);
 void __wrap_free(void* ptr);
-int __real_open(const char* path, int flags, ...);
-int __wrap_open(const char* path, int flags, ...);
+long __real_syscall(long number, ...);
+long __wrap_syscall(long number, ...);
 
-int
-__wrap_open(const char* path, int flags, ...) {
-    char moved[PFFFT_ARM_PATH_BYTES];
-    int mode = 0;
-    if (flags & O_CREAT) {
-        va_list ap;
-        va_start(ap, flags);
-        mode = va_arg(ap, int);
+/* the probe's system calls (PFFFT_ARM_READ_SYSCALL): openat (dirfd, path,
+   flags, mode) counted and, for a fixture, redirected; the others passed
+   on with six arguments, as syscall(2) itself reads them */
+long
+__wrap_syscall(long number, ...) {
+    va_list ap;
+    va_start(ap, number);
+    if (number == SYS_openat) {
+        char moved[PFFFT_ARM_PATH_BYTES];
+        const long dirfd = va_arg(ap, long);
+        const char* path = va_arg(ap, const char*);
+        const long flags = va_arg(ap, long), mode = va_arg(ap, long);
         va_end(ap);
+        path = t_path(path, moved, sizeof(moved));
+        if (!path) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        return __real_syscall(number, dirfd, path, flags, mode);
     }
-    path = t_path(path, moved, sizeof(moved));
-    return path ? __real_open(path, flags, mode) : -1;
-}
-
-/* builds with large-file offsets (-D_FILE_OFFSET_BITS=64) call open64 */
-#ifdef PFFFT_TEST_WRAP_OPEN64
-int __real_open64(const char* path, int flags, ...);
-int __wrap_open64(const char* path, int flags, ...);
-
-int
-__wrap_open64(const char* path, int flags, ...) {
-    char moved[PFFFT_ARM_PATH_BYTES];
-    int mode = 0;
-    if (flags & O_CREAT) {
-        va_list ap;
-        va_start(ap, flags);
-        mode = va_arg(ap, int);
+    {
+        long a[6];
+        int k;
+        for (k = 0; k < 6; ++k) {
+            a[k] = va_arg(ap, long);
+        }
         va_end(ap);
+        return __real_syscall(number, a[0], a[1], a[2], a[3], a[4], a[5]);
     }
-    path = t_path(path, moved, sizeof(moved));
-    return path ? __real_open64(path, flags, mode) : -1;
 }
-#endif
 
 void*
 __wrap_malloc(size_t size) {
@@ -238,15 +243,15 @@ check_setups(int cls) {
     assert(cpu_opens == before && pffft_internal_arm_class() == cls);
 }
 
-/* the open() calls of this file are counted too: the wrapping works */
+/* the readers of pffft_cpu_arm.h, which the library uses, are counted
+   when this file calls them too: the wrapping works */
 static void
 check_interception(void) {
+    char buf[PFFFT_ARM_MIDR_BYTES];
     const int before = opens;
-    const int fd = open("/dev/null", O_RDONLY);
+    assert(PFFFT_ARM_READ_SYSCALL);
+    assert(pffft_arm_read_file("/dev/null", buf, (int)sizeof(buf)) == 0);
     assert(opens == before + 1);
-    if (fd >= 0) {
-        (void)close(fd);
-    }
 }
 
 static int
@@ -291,8 +296,12 @@ int
 main(int argc, char** argv) {
     int n, point;
     if (argc == 3) {
-        /* a fixture system */
+        /* a fixture system: only builds with the probe read it (77: skipped) */
         char* end = NULL;
+        if (!T_PROBE) {
+            printf("no Arm CPU probe in this build: fixture %s not read\n", argv[1]);
+            return 77;
+        }
         const long expected = strtol(argv[2], &end, 10);
         assert(end && *end == '\0');
         return check_cpu_files(argv[1], (int)expected);

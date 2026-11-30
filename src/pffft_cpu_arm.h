@@ -22,9 +22,9 @@
 
   The files are read through a small table of function pointers, so that
   tests can replace them with fakes, or point the sysfs readers at
-  fixture directories. The sysfs readers read with open() and read()
-  into the caller's bounded buffers, so a scan allocates nothing (on
-  systems without them, which only run the tests, with stdio).
+  fixture directories. The sysfs readers read with system calls into the
+  caller's bounded buffers (see PFFFT_ARM_READ_SYSCALL), so a scan
+  allocates nothing.
   pffft_arm_cached_class() keeps the result of the first scan in an
   integer of the caller (one per library), published with a
   compare-and-swap: concurrent first callers may each scan, and all of
@@ -40,8 +40,8 @@
   none, where the A53 has a shared L2), so the value is an extrapolation
   there.
 
-  Everything is static and plain C99 with POSIX open/read/close (stdio
-  elsewhere), except pffft_arm_cached_class(), which needs the GCC/Clang
+  Everything is static and plain C99 with system calls (stdio where there
+  are none), except pffft_arm_cached_class(), which needs the GCC/Clang
   __atomic builtins; pffft.c uses it only on Linux AArch64 with the NEON
   backend (see PFFFT_ARM_CPU_PROBE in pffft_impl.h), and asks for the
   class only for setups whose schedule it decides; tests include it
@@ -53,18 +53,43 @@
 
 #include <stdio.h>
 #include <string.h>
-#if defined(__unix__) || defined(__APPLE__)
+/* How the files are read: PFFFT_ARM_READ_SYSCALL on Linux, with the
+   system calls themselves (syscall(2), which glibc and musl declare with
+   _GNU_SOURCE, defined by pffft.c before any system header): openat with
+   O_CLOEXEC, so that a program another thread starts meanwhile does not
+   inherit the descriptor, and no thread cancellation point between open
+   and close (the libc wrappers of open and read are such points). Other
+   POSIX systems, which only run the tests, use open/read/close, and the
+   rest stdio. */
+#if defined(__linux__) && (defined(_GNU_SOURCE) || defined(__BIONIC__))
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#define PFFFT_ARM_READ_SYSCALL 1
+#define PFFFT_ARM_READ_POSIX   0
+#elif defined(__unix__) || defined(__APPLE__)
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
-#define PFFFT_ARM_POSIX_READ 1
+#define PFFFT_ARM_READ_SYSCALL 0
+#define PFFFT_ARM_READ_POSIX   1
 #ifdef O_CLOEXEC
 #define PFFFT_ARM_O_CLOEXEC O_CLOEXEC
 #else
-#define PFFFT_ARM_O_CLOEXEC 0 /* strict C99 headers: the descriptor lives only for the read */
+#define PFFFT_ARM_O_CLOEXEC 0
 #endif
 #else
-#define PFFFT_ARM_POSIX_READ 0
+#define PFFFT_ARM_READ_SYSCALL 0
+#define PFFFT_ARM_READ_POSIX   0
+#endif
+
+/* for the policy functions, which builds without PFFFT_DEPTH_FIRST do not
+   call */
+#if defined(_MSC_VER) && !defined(__clang__)
+#define PFFFT_ARM_INLINE __inline
+#else
+#define PFFFT_ARM_INLINE inline
 #endif
 
 #include "pffft.h"
@@ -105,18 +130,26 @@ pffft_arm_read_file(const char* path, char* buf, int size) {
     if (size < 2) {
         return -1;
     }
-#if PFFFT_ARM_POSIX_READ
+#if PFFFT_ARM_READ_SYSCALL || PFFFT_ARM_READ_POSIX
     {
-        int fd;
+        long fd;
         do {
+#if PFFFT_ARM_READ_SYSCALL
+            fd = syscall(SYS_openat, (long)AT_FDCWD, path, (long)(O_RDONLY | O_CLOEXEC));
+#else
             fd = open(path, O_RDONLY | PFFFT_ARM_O_CLOEXEC);
+#endif
         } while (fd < 0 && errno == EINTR);
         if (fd < 0) {
             return -1;
         }
         /* to the end of the file, which must come before the buffer is full */
         for (;;) {
-            const ssize_t n = read(fd, buf + got, (size_t)size - got);
+#if PFFFT_ARM_READ_SYSCALL
+            const long n = syscall(SYS_read, fd, buf + got, (unsigned long)((size_t)size - got));
+#else
+            const long n = (long)read((int)fd, buf + got, (size_t)size - got);
+#endif
             if (n < 0 && errno == EINTR) {
                 continue;
             }
@@ -130,7 +163,11 @@ pffft_arm_read_file(const char* path, char* buf, int size) {
                 break;
             }
         }
-        if (close(fd) != 0) {
+#if PFFFT_ARM_READ_SYSCALL
+        if (syscall(SYS_close, fd) != 0) {
+#else
+        if (close((int)fd) != 0) {
+#endif
             complete = 0;
         }
     }
@@ -147,8 +184,18 @@ pffft_arm_read_file(const char* path, char* buf, int size) {
         }
     }
 #endif
-    if (!complete || memchr(buf, 0, got) != NULL) {
+    if (!complete) {
         return -1;
+    }
+    /* no NUL in the text (a loop: newer glibc headers make memchr a C11
+       type-generic macro with _GNU_SOURCE) */
+    {
+        size_t k;
+        for (k = 0; k < got; ++k) {
+            if (buf[k] == '\0') {
+                return -1;
+            }
+        }
     }
     buf[got] = '\0';
     return (int)got;
@@ -349,7 +396,7 @@ static const pffft_arm_class_row pffft_arm_rows[] = {
 #define PFFFT_ARM_CLASS_COUNT ((int)(sizeof(pffft_arm_rows) / sizeof(pffft_arm_rows[0])))
 
 /* the row of class cls; that of PFFFT_ARM_CLASS_OTHER for any other value */
-static const pffft_arm_class_row*
+static PFFFT_ARM_INLINE const pffft_arm_class_row*
 pffft_arm_row(int cls) {
     return &pffft_arm_rows[cls > 0 && cls < PFFFT_ARM_CLASS_COUNT ? cls : PFFFT_ARM_CLASS_OTHER];
 }
@@ -360,7 +407,7 @@ pffft_arm_row(int cls) {
    the largest. pffft.c also requires a valid size whose plan can run depth
    first (pffft_df_levels()) before it asks for the class; the other setups
    need no scan. */
-static int
+static PFFFT_ARM_INLINE int
 pffft_arm_class_needed(int N, pffft_transform_t transform, int depth_first) {
     unsigned long long bytes, lo, hi;
     int k;

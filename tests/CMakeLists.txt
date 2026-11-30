@@ -192,18 +192,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     target_link_options(
         test_setup_alloc
-        PRIVATE -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=open
+        PRIVATE -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=syscall
     )
-    # builds with -D_FILE_OFFSET_BITS=64 call open64
-    include(CheckFunctionExists)
-    check_function_exists(open64 PFFFT_HAVE_OPEN64)
-    if(PFFFT_HAVE_OPEN64)
-        target_compile_definitions(
-            test_setup_alloc
-            PRIVATE PFFFT_TEST_WRAP_OPEN64
-        )
-        target_link_options(test_setup_alloc PRIVATE -Wl,--wrap=open64)
-    endif()
     target_compile_options(test_setup_alloc PRIVATE -UNDEBUG -fno-lto)
     add_test(NAME test_setup_alloc COMMAND test_setup_alloc)
     # the setups' CPU class on fixture systems: the expected class (in
@@ -219,6 +209,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(
             NAME test_setup_arm_${name}
             COMMAND test_setup_alloc "${arm_fixtures}/${name}" ${cls}
+        )
+        # skipped where the build has no Arm CPU probe
+        set_tests_properties(
+            test_setup_arm_${name}
+            PROPERTIES SKIP_RETURN_CODE 77
         )
     endforeach()
 endif()

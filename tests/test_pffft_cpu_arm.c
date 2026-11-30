@@ -22,6 +22,11 @@
   any check failed.
 */
 
+/* the system calls of pffft_cpu_arm.h's Linux readers (see pffft.c) */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -404,6 +409,46 @@ test_concurrent_first_calls(void) {
 }
 #endif
 
+#if T_THREADS && PFFFT_ARM_READ_SYSCALL && !defined(__BIONIC__)
+/* a reader in a thread with a cancellation request pending: it must
+   finish (no cancellation point between open and close, so no descriptor
+   left open), and the thread then ends at the next cancellation point */
+typedef struct {
+    const char* path;
+    int got, reached;
+} t_cancel;
+
+static void*
+t_cancelled_read(void* arg) {
+    t_cancel* c = (t_cancel*)arg;
+    char buf[PFFFT_ARM_LIST_BYTES];
+    (void)pthread_cancel(pthread_self());
+    c->got = pffft_arm_read_file(c->path, buf, (int)sizeof(buf));
+    c->reached = 1;
+    pthread_testcancel();
+    return NULL;
+}
+
+static void
+test_cancellation(const char* base) {
+    char path[PFFFT_ARM_PATH_BYTES];
+    t_cancel c;
+    pthread_t th;
+    void* res = NULL;
+    T_CHECK(snprintf(path, sizeof(path), "%s/a53/possible", base) < (int)sizeof(path));
+    c.path = path;
+    c.got = -2;
+    c.reached = 0;
+    if (pthread_create(&th, NULL, t_cancelled_read, &c) != 0) {
+        t_fail("pthread_create", __LINE__);
+        return;
+    }
+    (void)pthread_join(th, &res);
+    T_CHECK(c.reached == 1 && c.got == 4); /* "0-3\n" */
+    T_CHECK(res == PTHREAD_CANCELED);
+}
+#endif
+
 /* text into dir/name, written whole (len bytes, NULs included) */
 static int
 t_write(const char* dir, const char* name, const char* text, size_t len) {
@@ -496,6 +541,13 @@ main(int argc, char** argv) {
     test_concurrent_first_calls();
 #endif
     test_fixtures(argv[1]);
+#if defined(__linux__)
+    /* the Linux readers make the system calls themselves */
+    T_CHECK(PFFFT_ARM_READ_SYSCALL);
+#endif
+#if T_THREADS && PFFFT_ARM_READ_SYSCALL && !defined(__BIONIC__)
+    test_cancellation(argv[1]);
+#endif
     if (fails) {
         printf("%d check(s) failed\n", fails);
         return 1;
