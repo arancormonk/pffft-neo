@@ -86,7 +86,9 @@ timing, the run checks each tree's executables against their maps, objects and
 library: all code of the driver before the pad, all code of the library after
 it and moved by one amount, a different amount for each pad, the driver's code
 not moved, and the same GNU property notes (such as those of
-`-fcf-protection`) as `bench_fft`. It stops with an error otherwise. The check
+`-fcf-protection`) as `bench_fft`. It stops with an error otherwise, also for an executable older than the
+tree's configuration (building `bench_fft` builds and relinks the whole
+family). The check
 trusts that the executables and maps are the ones the build wrote; it does not
 detect files copied or edited by hand. It prints each build's shifts (with GCC 16 on x86-64 they are
 multiples of 64 bytes, as GCC aligns small loops to 64 bytes) and the static
