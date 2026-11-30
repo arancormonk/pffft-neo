@@ -250,7 +250,8 @@ t_twiddle_ld(int m, int n, float* c, float* s) {
 }
 
 /* a backend's twiddle_cos_sin() against t_twiddle_ld(), bit for bit, in
-   every rounding mode the C library has (the default first), at angles
+   the default rounding mode and, in the T_STRICT_FP build, every other
+   one the C library has, at angles
    where a shortcut would show: plain double differs from long double at
    the first case (m = 3504925, n = 56687040 = 2^6 3^11 5), the axes and
    pi/4 have exact or symmetric values, the long double values of the
@@ -294,6 +295,10 @@ t_test_twiddles(void (*fn)(int, int, float*, float*)) {
     };
     static const int modes[] = {
         -1, /* the default */
+    /* the directed modes only in the build with strict floating-point
+       semantics (T_STRICT_FP: -frounding-math, /fp:strict), where the
+       compiler keeps the rounding mode of run time */
+#if defined(T_STRICT_FP)
 #ifdef FE_UPWARD
         FE_UPWARD,
 #endif
@@ -305,6 +310,7 @@ t_test_twiddles(void (*fn)(int, int, float*, float*)) {
 #endif
 #ifdef FE_TONEAREST
         FE_TONEAREST,
+#endif
 #endif
     };
     const int saved = fegetround();
@@ -518,9 +524,34 @@ test_public_inplace_misaligned(void) {
 }
 #endif
 
+/* --twiddles: only twiddle_cos_sin() against the long double evaluation
+   of every backend here (all rounding modes in the T_STRICT_FP build) */
+static int
+test_twiddles_only(void) {
+    int fails = t_test_twiddles(twiddle_cos_sin);
+#if T_TEST_W8
+    {
+        unsigned long long l2;
+        int vendor;
+        if (pffft_wide_cpu_class(&l2, &vendor) >= 0) {
+            fails += t_test_twiddles(pffft_w8_twiddle_cos_sin);
+        }
+    }
+#endif
+    printf("%s\n", fails ? "twiddle check(s) failed" : "all twiddle checks passed");
+    return fails ? 1 : 0;
+}
+
 int
-main(void) {
+main(int argc, char** argv) {
     int fails = 0;
+    if (argc == 2 && strcmp(argv[1], "--twiddles") == 0) {
+        return test_twiddles_only();
+    }
+    if (argc != 1) {
+        printf("usage: %s [--twiddles]\n", argv[0]);
+        return 2;
+    }
     printf("terminal radix 8: %d, in-place first pass: %d, backend %s x%d\n", PFFFT_TERMINAL_RADIX8,
            PFFFT_INPLACE_FIRST_PASS, VARCH, SIMD_SZ);
     fails += test_tolerance();

@@ -77,6 +77,54 @@ if(TARGET pffft_wide_object)
 endif()
 add_test(NAME test_pffft_passes_float COMMAND test_pffft_passes_float)
 
+# twiddle_cos_sin() in every rounding mode (test_pffft_passes.c --twiddles):
+# the same source with floating-point semantics that keep the rounding mode
+# set at run time
+add_executable(
+    test_pffft_twiddles_strict
+    test_pffft_passes.c
+    ../src/pffft_common.c
+)
+target_include_directories(
+    test_pffft_twiddles_strict
+    PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+)
+target_compile_definitions(
+    test_pffft_twiddles_strict
+    PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS> T_STRICT_FP=1
+)
+target_compile_options(
+    test_pffft_twiddles_strict
+    PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>
+)
+if(MSVC)
+    target_compile_options(test_pffft_twiddles_strict PRIVATE /fp:strict)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(
+        test_pffft_twiddles_strict
+        PRIVATE -frounding-math -fno-fast-math
+    )
+endif()
+if(UNIX AND NOT APPLE)
+    target_link_libraries(test_pffft_twiddles_strict PRIVATE m)
+endif()
+if(TARGET pffft_prefetch_object)
+    target_sources(
+        test_pffft_twiddles_strict
+        PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>
+    )
+endif()
+if(TARGET pffft_wide_object)
+    target_sources(
+        test_pffft_twiddles_strict
+        PRIVATE $<TARGET_OBJECTS:pffft_wide_object>
+    )
+endif()
+add_test(
+    NAME test_pffft_twiddles_strict
+    COMMAND test_pffft_twiddles_strict --twiddles
+)
+
 add_executable(test_pffft_pass_config test_pffft_pass_config.c)
 target_include_directories(test_pffft_pass_config PRIVATE ../src)
 add_test(NAME test_pffft_pass_config COMMAND test_pffft_pass_config)
