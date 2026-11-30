@@ -163,7 +163,8 @@ MiB.
 `-DPFFFT_DISABLE_ARM_CPU_PROBE=ON` leaves the identification out. A build
 for a known board can set the threshold itself:
 `-DCMAKE_C_FLAGS=-DPFFFT_DEPTH_FIRST_MIN_BYTES=524288` for every CPU, or
-`-DPFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53=...` for the A53 and A55 alone.
+`-DCMAKE_C_FLAGS=-DPFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53=...` for the A53 and
+A55 alone.
 
 ### Measure on Arm runners
 
