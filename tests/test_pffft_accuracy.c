@@ -1084,6 +1084,24 @@ main(int argc, char** argv) {
     N = test_split(PFFFT_BACKEND_NATIVE, pffft_min_fft_size(PFFFT_REAL), pffft_min_fft_size(PFFFT_COMPLEX),
                    max_n < 2048 ? max_n : 2048, PFFFT_BACKEND_PREFETCH, 1);
     printf("split schedule, prefetching passes forced: tested %d sizes\n", N);
+    /* two levels with the prefetching passes forced, which run the second
+       level's code of pffft_prefetch_tu.c: real 2048 (4, 4, 4, 8),
+       complex 1920 (5, 4, 4, 6) and 576 (3, 3, 4, 4); test_split_size()
+       checks the levels and that the split setup prefetches where the
+       breadth-first one does */
+    {
+        static const int two_levels[][2] = {{2048, 0}, {1920, 1}, {576, 1}};
+        size_t i;
+        N = 0;
+        for (i = 0; i < sizeof two_levels / sizeof two_levels[0]; ++i) {
+            const int n = two_levels[i][0], c = two_levels[i][1];
+            if (pffft_simd_size() == 4 && split_plan(PFFFT_BACKEND_NATIVE, n, c, 2) != 2 * t_split) {
+                report_failure("split: no two-level plan", n, c, 2);
+            }
+            N += test_split_size(PFFFT_BACKEND_NATIVE, n, c, PFFFT_BACKEND_PREFETCH, 2);
+        }
+        printf("split schedule, two levels, prefetching passes forced: tested %d sizes\n", N);
+    }
 
     /* the 8-lane backend, where the build and the CPU have it: N must be a
      multiple of 64 (complex) or 128 (real) with N/8 = 2^a 3^b 5^c */

@@ -1625,19 +1625,29 @@ test_alignment(void) {
     for (i = 1; i < sizeof real_sizes / sizeof real_sizes[0]; ++i) {
         test_alignment_size(real_sizes[i], PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_SPLIT);
     }
-    /* split 4-lane setups, one level (forced) and two (split limit 0):
-       real 2048 (4, 4, 4, 8) and 3840 (4, 4, 4, 3, 5), complex 576 (3, 3,
-       4, 4) and 1920 (5, 4, 4, 6): each first factor followed by more
-       than two passes */
-    {
-        static const int split_sizes[][2] = {{2048, 0}, {3840, 0}, {576, 1}, {1920, 1}};
-        for (i = 0; i < sizeof split_sizes / sizeof split_sizes[0]; ++i) {
-            const pffft_transform_t t = split_sizes[i][1] ? PFFFT_COMPLEX : PFFFT_REAL;
-            test_alignment_size_levels(split_sizes[i][0], t, PFFFT_BACKEND_NATIVE, 1);
-            test_alignment_size_levels(split_sizes[i][0], t, PFFFT_BACKEND_NATIVE, 2);
-        }
-    }
+    /* two levels (split limit 0): 2048 (4, 4, 4, 4) and 8192 (4, 4, 4, 4,
+       4), whose second-level blocks have an even and an odd number of
+       passes */
+    test_alignment_size_levels(2048, PFFFT_REAL, PFFFT_BACKEND_W8, 2);
+    test_alignment_size_levels(8192, PFFFT_REAL, PFFFT_BACKEND_W8, 2);
     printf("alignment: %d cases\n", alignment_cases);
+}
+
+/* split 4-lane setups (native lanes: SSE, NEON, four scalar lanes), one
+   level (forced) and two (split limit 0): real 2048 (4, 4, 4, 8) and 3840
+   (4, 4, 4, 3, 5), complex 576 (3, 3, 4, 4) and 1920 (5, 4, 4, 6): each
+   first factor followed by more than two passes */
+static void
+test_alignment_native_split(void) {
+    static const int split_sizes[][2] = {{2048, 0}, {3840, 0}, {576, 1}, {1920, 1}};
+    const int before = alignment_cases;
+    size_t i;
+    for (i = 0; i < sizeof split_sizes / sizeof split_sizes[0]; ++i) {
+        const pffft_transform_t t = split_sizes[i][1] ? PFFFT_COMPLEX : PFFFT_REAL;
+        test_alignment_size_levels(split_sizes[i][0], t, PFFFT_BACKEND_NATIVE, 1);
+        test_alignment_size_levels(split_sizes[i][0], t, PFFFT_BACKEND_NATIVE, 2);
+    }
+    printf("alignment of native split setups: %d cases\n", alignment_cases - before);
 }
 
 /* ---------------- concurrency ---------------- */
@@ -1752,6 +1762,9 @@ main(void) {
     if (have_wide) {
         test_wide_plan();
         test_alignment();
+    }
+    if (pffft_simd_size() == 4) {
+        test_alignment_native_split();
     }
 #ifdef PFFFT_TEST_THREADS
     test_threads();
