@@ -134,14 +134,31 @@ endif()
 # A compiler that contracts across expressions (-ffp-contract=fast) fuses
 # them differently in each inlined copy of a pass, so copies of the same
 # pass, and transforms that run the same arithmetic through other code,
-# round differently. These builds contract within an expression only
-# (Clang's default, and what GCC does for ISO C where it implements it),
-# which fuses the same products everywhere. SIMD backends fuse explicitly.
+# round differently. A configuration whose flags ask for that contraction
+# and whose backend is scalar contracts within an expression only
+# (-ffp-contract=on), which fuses the same products everywhere; other
+# modes (on, off, or the compiler's default for ISO C) already do, and
+# stay as they are. SIMD backends fuse explicitly. Decided per build
+# configuration, from its flags (CMAKE_C_FLAGS and CMAKE_C_FLAGS_<CONFIG>).
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT PFFFT_DISABLE_FMA)
     include(CheckCSourceCompiles)
+    if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        set(pffft_contract_on /clang:-ffp-contract=on) # clang-cl
+    else()
+        set(pffft_contract_on -ffp-contract=on)
+    endif()
+    if(CMAKE_CONFIGURATION_TYPES)
+        set(pffft_configs ${CMAKE_CONFIGURATION_TYPES})
+    else()
+        set(pffft_configs "${CMAKE_BUILD_TYPE}")
+    endif()
+    if(NOT pffft_configs)
+        set(pffft_configs "-") # no build type: CMAKE_C_FLAGS alone
+    endif()
     set(pffft_saved_required_definitions "${CMAKE_REQUIRED_DEFINITIONS}")
     set(pffft_saved_required_includes "${CMAKE_REQUIRED_INCLUDES}")
     set(pffft_saved_required_quiet "${CMAKE_REQUIRED_QUIET}")
+    set(pffft_saved_try_configuration "${CMAKE_TRY_COMPILE_CONFIGURATION}")
     set(CMAKE_REQUIRED_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src")
     set(CMAKE_REQUIRED_DEFINITIONS "")
     if(NOT PFFFT_USE_SIMD)
@@ -151,14 +168,39 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT PFFFT_DISABLE_FMA)
         list(APPEND CMAKE_REQUIRED_DEFINITIONS -DPFFFT_SCALVEC_ENABLED=1)
     endif()
     set(CMAKE_REQUIRED_QUIET ON)
-    # the result depends on these; one cached result per combination
-    string(
-        MD5 pffft_backend_key
-        "${CMAKE_C_FLAGS};${PFFFT_USE_SIMD};${PFFFT_USE_SCALAR_VECT}"
-    )
-    set(pffft_simd_backend_var "PFFFT_HAVE_SIMD_BACKEND_${pffft_backend_key}")
-    check_c_source_compiles(
-        "
+    foreach(pffft_config IN LISTS pffft_configs)
+        string(TOUPPER "${pffft_config}" pffft_upper)
+        if(pffft_config STREQUAL "-")
+            set(pffft_config "")
+            set(pffft_flags "${CMAKE_C_FLAGS}")
+        else()
+            set(pffft_flags "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${pffft_upper}}")
+        endif()
+        # the mode the compiler takes: the last one given
+        string(
+            REGEX MATCHALL "-ffp-contract=[a-z-]+"
+            pffft_modes
+            "${pffft_flags}"
+        )
+        set(pffft_mode "")
+        if(NOT pffft_modes STREQUAL "")
+            list(GET pffft_modes -1 pffft_mode)
+        endif()
+        if(NOT pffft_mode MATCHES "fast")
+            continue()
+        endif()
+        # whether the backend is scalar with this configuration's flags;
+        # one cached result per combination of them
+        set(CMAKE_TRY_COMPILE_CONFIGURATION "${pffft_config}")
+        string(
+            MD5 pffft_backend_key
+            "${pffft_flags};${PFFFT_USE_SIMD};${PFFFT_USE_SCALAR_VECT}"
+        )
+        set(pffft_simd_backend_var
+            "PFFFT_HAVE_SIMD_BACKEND_${pffft_backend_key}"
+        )
+        check_c_source_compiles(
+            "
     #define ALWAYS_INLINE(return_type) inline return_type
     #include \"simd/pf_float.h\"
     #if defined(PFFFT_SIMD_DISABLE)
@@ -166,14 +208,23 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT PFFFT_DISABLE_FMA)
     #endif
     int main(void) { return 0; }
   "
-        ${pffft_simd_backend_var}
-    )
+            ${pffft_simd_backend_var}
+        )
+        if(NOT ${pffft_simd_backend_var})
+            if(pffft_config STREQUAL "")
+                target_compile_options(PFFFT PRIVATE ${pffft_contract_on})
+            else()
+                target_compile_options(
+                    PFFFT
+                    PRIVATE $<$<CONFIG:${pffft_config}>:${pffft_contract_on}>
+                )
+            endif()
+        endif()
+    endforeach()
     set(CMAKE_REQUIRED_DEFINITIONS "${pffft_saved_required_definitions}")
     set(CMAKE_REQUIRED_INCLUDES "${pffft_saved_required_includes}")
     set(CMAKE_REQUIRED_QUIET "${pffft_saved_required_quiet}")
-    if(NOT ${pffft_simd_backend_var})
-        target_compile_options(PFFFT PRIVATE -ffp-contract=on)
-    endif()
+    set(CMAKE_TRY_COMPILE_CONFIGURATION "${pffft_saved_try_configuration}")
 endif()
 
 # MSVC needs a separate AVX2 object. Keep /GL off for that object so IPO
