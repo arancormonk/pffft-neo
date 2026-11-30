@@ -78,35 +78,42 @@ void __wrap_free(void* ptr);
 long __real_syscall(long number, ...);
 long __wrap_syscall(long number, ...);
 
-/* the probe's system calls (PFFFT_ARM_READ_SYSCALL): openat (dirfd, path,
-   flags, mode) counted and, for a fixture, redirected; the others passed
-   on with six arguments, as syscall(2) itself reads them */
+/* the probe's system calls (PFFFT_ARM_READ_SYSCALL), each with the
+   arguments pffft_arm_read_file() passes: openat (dirfd, path, flags),
+   counted and, for a fixture, redirected; read (fd, buffer, count); close
+   (fd). Nothing else of this program makes system calls through
+   syscall(). */
 long
 __wrap_syscall(long number, ...) {
+    long result;
     va_list ap;
     va_start(ap, number);
     if (number == SYS_openat) {
         char moved[PFFFT_ARM_PATH_BYTES];
         const long dirfd = va_arg(ap, long);
         const char* path = va_arg(ap, const char*);
-        const long flags = va_arg(ap, long), mode = va_arg(ap, long);
-        va_end(ap);
+        const long flags = va_arg(ap, long);
         path = t_path(path, moved, sizeof(moved));
-        if (!path) {
+        if (path) {
+            result = __real_syscall(number, dirfd, path, flags);
+        } else {
             errno = ENAMETOOLONG;
-            return -1;
+            result = -1;
         }
-        return __real_syscall(number, dirfd, path, flags, mode);
+    } else if (number == SYS_read) {
+        const long fd = va_arg(ap, long);
+        char* buf = va_arg(ap, char*);
+        const unsigned long count = va_arg(ap, unsigned long);
+        result = __real_syscall(number, fd, buf, count);
+    } else if (number == SYS_close) {
+        const long fd = va_arg(ap, long);
+        result = __real_syscall(number, fd);
+    } else {
+        printf("FAIL: unexpected system call %ld\n", number);
+        abort();
     }
-    {
-        long a[6];
-        int k;
-        for (k = 0; k < 6; ++k) {
-            a[k] = va_arg(ap, long);
-        }
-        va_end(ap);
-        return __real_syscall(number, a[0], a[1], a[2], a[3], a[4], a[5]);
-    }
+    va_end(ap);
+    return result;
 }
 
 void*
@@ -257,9 +264,12 @@ check_interception(void) {
 static int
 check_cpu_files(const char* fixture, int expected) {
     int cls;
+    /* no CPU file since the process started, not even in the allocation
+       checks of a run without arguments (the control does not count) */
+    assert(cpu_opens == 0);
     check_interception();
+    assert(cpu_opens == 0);
     cpu_fixture = fixture;
-    cpu_opens = 0;
     check_no_scan();
     cls = check_first_scan();
     check_setups(cls);
