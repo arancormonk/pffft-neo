@@ -140,17 +140,23 @@ endif()
 # modes (on, off, or the compiler's default for ISO C) already do, and
 # stay as they are. SIMD backends fuse explicitly. Decided per build
 # configuration, from its flags (CMAKE_C_FLAGS and CMAKE_C_FLAGS_<CONFIG>)
-# only, and placed right after them, before the target's other options:
-# a mode a parent project gives with add_compile_options() comes later on
-# the command line and wins, an explicit off included. Fast contraction,
-# or a scalar backend, given through other channels (a parent's
-# add_compile_options() or add_compile_definitions(), a compiler default
-# such as GCC's for the gnu dialects, generator expressions) is not
-# inspected; on scalar FMA builds such contraction can give the split and
-# depth-first schedules last bits that differ from breadth first
-# (README). So can targets that evaluate in excess precision (x87,
-# FLT_EVAL_METHOD != 0, as -m32 -mno-sse), which no flag here changes.
-if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT PFFFT_DISABLE_FMA)
+# only. Where the options the library inherits from a parent project
+# (add_compile_options()) name any -ffp-contract mode, the parent controls
+# the mode and nothing is added (so the targets that copy the library's
+# options, such as test_pffft_passes_float, compile with the same mode).
+# Fast contraction, or a scalar backend, given through other channels
+# (add_compile_definitions(), a compiler default such as GCC's for the
+# gnu dialects) is not inspected; on scalar FMA builds such contraction
+# can give the split and depth-first schedules last bits that differ from
+# breadth first (README). So can targets that evaluate in excess precision
+# (x87, FLT_EVAL_METHOD != 0, as -m32 -mno-sse), which no flag here
+# changes.
+get_property(pffft_inherited_options DIRECTORY PROPERTY COMPILE_OPTIONS)
+if(
+    CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
+    AND NOT PFFFT_DISABLE_FMA
+    AND NOT pffft_inherited_options MATCHES "-ffp-contract"
+)
     include(CheckCSourceCompiles)
     if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
         set(pffft_contract_on /clang:-ffp-contract=on) # clang-cl
@@ -222,15 +228,10 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT PFFFT_DISABLE_FMA)
         )
         if(NOT ${pffft_simd_backend_var})
             if(pffft_config STREQUAL "")
-                target_compile_options(
-                    PFFFT
-                    BEFORE
-                    PRIVATE ${pffft_contract_on}
-                )
+                target_compile_options(PFFFT PRIVATE ${pffft_contract_on})
             else()
                 target_compile_options(
                     PFFFT
-                    BEFORE
                     PRIVATE $<$<CONFIG:${pffft_config}>:${pffft_contract_on}>
                 )
             endif()
