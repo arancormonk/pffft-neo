@@ -86,13 +86,14 @@ timing, the run checks each tree's executables against their maps, objects and
 library: all code of the driver before the pad, all code of the library after
 it and moved by one amount, a different amount for each pad, the driver's code
 not moved, and the same GNU property notes (such as those of
-`-fcf-protection`) as `bench_fft`. It stops with an error otherwise, also for an executable older than the
-tree's configuration (building `bench_fft` builds and relinks the whole
-family). The check
-trusts that the executables and maps are the ones the build wrote; it does not
-detect files copied or edited by hand. It prints each build's shifts (with GCC 16 on x86-64 they are
-multiples of 64 bytes, as GCC aligns small loops to 64 bytes) and the static
-data sections that moved with them. It times every pad of both builds in a
+`-fcf-protection`) as `bench_fft`. Each configure also compiles a new stamp
+into the driver, and every executable must carry the current one, so after a
+reconfigure the whole tree must be rebuilt (building `bench_fft` builds the
+whole family). The run stops with an error otherwise. The check trusts that the
+executables and maps are the ones the build wrote; it does not detect files
+copied or edited by hand. It prints each build's shifts (with GCC 16 on x86-64
+they are multiples of 64 bytes, as GCC aligns small loops to 64 bytes) and the
+static data sections that moved with them. It times every pad of both builds in a
 shuffled order in which each build runs first equally often, and reports per
 case the medians over the pads, each build's band (how far its speed moves
 over its own pads) and a verdict: `slower` or `faster` when the candidate is
@@ -107,7 +108,8 @@ difference beyond the bands can still come from those. The CSV gets each
 sample's pad and the library's code shift; `wide_size_table.py` does not take
 padded runs. The pads need Linux with GCC or Clang, Ninja or Makefiles, and GNU
 ld, gold, lld or mold without link-time optimisation; configuring stops on
-other platforms, and a link that folds or drops code fails the check.
+other platforms, and a link that folds code (identical-code folding) or drops
+part of a linked object fails the check.
 
 For dispatch-table research, build the same revision twice, with
 `-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` for the baseline and
