@@ -16,7 +16,7 @@
   directory per fixture system (its 'possible' list and cpuN/regs/
   identification/midr_el1 files); this test writes the fixtures that
   CMake cannot (a NUL byte, a list of exactly the buffer size) into the
-  directories 'nul' and 'full' there.
+  directories 'nulbyte' and 'full' there.
 
   Prints one line per failing check and exits with a non-zero status if
   any check failed.
@@ -502,12 +502,12 @@ test_fixtures(const char* base) {
     }
     /* a NUL in the list: the text before it alone would be a valid list
        of one A53 */
-    T_CHECK(snprintf(dir, sizeof(dir), "%s/nul", base) < (int)sizeof(dir));
+    T_CHECK(snprintf(dir, sizeof(dir), "%s/nulbyte", base) < (int)sizeof(dir));
     T_CHECK(t_write(dir, "cpu0/regs/identification/midr_el1", T_A53, strlen(T_A53)));
     T_CHECK(t_write(dir, "possible", "0\n", 2));
-    T_CHECK(t_fixture(base, "nul") == PFFFT_ARM_CLASS_A53); /* the control */
+    T_CHECK(t_fixture(base, "nulbyte") == PFFFT_ARM_CLASS_A53); /* the control */
     T_CHECK(t_write(dir, "possible", "0\0-1\n", 5));
-    T_CHECK(t_fixture(base, "nul") == PFFFT_ARM_CLASS_OTHER);
+    T_CHECK(t_fixture(base, "nulbyte") == PFFFT_ARM_CLASS_OTHER);
     /* lists of one A53 repeated, "0,0,...,0": one byte shorter than the
        reader's buffer is read, one that fills it ("0,...,0\n") is not */
     T_CHECK(snprintf(dir, sizeof(dir), "%s/full", base) < (int)sizeof(dir));

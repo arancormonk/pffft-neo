@@ -164,7 +164,7 @@ add_test(NAME test_pffft_pass_config COMMAND test_pffft_pass_config)
 # Fixture systems for the Arm CPU class tests (src/pffft_cpu_arm.h): for
 # each, the 'possible' CPU list ("-" for none) and cpu:midr entries, the
 # midr_el1 file of each CPU ("none": its directory without the file,
-# "empty": an empty file). nul and full are written by test_pffft_cpu_arm.
+# "empty": an empty file). nulbyte and full are written by test_pffft_cpu_arm.
 set(arm_fixtures "${CMAKE_CURRENT_BINARY_DIR}/arm_cpu_fixtures")
 set(a53 0x00000000410fd034)
 set(a55 0x00000000412fd050)
@@ -206,12 +206,12 @@ set(arm_fixture_sparse
 )
 set(arm_fixture_empty "0-1\n" 0:${a53} 1:empty)
 set(arm_fixture_garbage "0-1\nx" 0:${a53} 1:${a53})
-set(arm_fixture_nul - 0:none)
+set(arm_fixture_nulbyte - 0:none)
 set(arm_fixture_full - 0:none)
 foreach(
     name
     IN
-    ITEMS a53 a55 mixed offline sparse empty garbage nul full
+    ITEMS a53 a55 mixed offline sparse empty garbage nulbyte full
 )
     set(dir "${arm_fixtures}/${name}")
     set(entries ${arm_fixture_${name}})
