@@ -252,13 +252,15 @@ target_link_libraries(test_pffft_cpu_arm PRIVATE PFFFT)
 target_include_directories(test_pffft_cpu_arm PRIVATE ../src)
 target_compile_definitions(
     test_pffft_cpu_arm
-    PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
+    PRIVATE
+        $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
+        "T_ARM_FIXTURES=\"${arm_fixtures}\""
 )
 if(Threads_FOUND)
     target_compile_definitions(test_pffft_cpu_arm PRIVATE PFFFT_TEST_THREADS)
     target_link_libraries(test_pffft_cpu_arm PRIVATE Threads::Threads)
 endif()
-add_test(NAME test_pffft_cpu_arm COMMAND test_pffft_cpu_arm "${arm_fixtures}")
+add_test(NAME test_pffft_cpu_arm COMMAND test_pffft_cpu_arm)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_setup_alloc test_setup_alloc.c)

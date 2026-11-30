@@ -28,6 +28,10 @@
 #endif
 
 #include <limits.h>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -453,17 +457,38 @@ test_cancellation(const char* base) {
 static int
 t_write(const char* dir, const char* name, const char* text, size_t len) {
     char path[PFFFT_ARM_PATH_BYTES];
-    FILE* f;
-    int ok;
     if (snprintf(path, sizeof(path), "%s/%s", dir, name) >= (int)sizeof(path)) {
         return 0;
     }
-    f = fopen(path, "wb");
-    if (!f) {
-        return 0;
+#if defined(_WIN32)
+    {
+        FILE* f = fopen(path, "wb");
+        int ok;
+        if (!f) {
+            return 0;
+        }
+        ok = fwrite(text, 1, len, f) == len;
+        return fclose(f) == 0 && ok;
     }
-    ok = fwrite(text, 1, len, f) == len;
-    return fclose(f) == 0 && ok;
+#else
+    {
+        /* readable and writable by the owner only */
+        const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        size_t done = 0;
+        int ok = fd >= 0;
+        while (ok && done < len) {
+            const ssize_t n = write(fd, text + done, len - done);
+            ok = n > 0;
+            if (ok) {
+                done += (size_t)n;
+            }
+        }
+        if (fd >= 0 && close(fd) != 0) {
+            ok = 0;
+        }
+        return ok;
+    }
+#endif
 }
 
 /* the class of fixture name under base, through the sysfs readers */
@@ -524,12 +549,13 @@ test_fixtures(const char* base) {
     T_CHECK(t_fixture(base, "full") == PFFFT_ARM_CLASS_OTHER);
 }
 
+/* the fixture directory, which tests/CMakeLists.txt writes at configure time */
+#ifndef T_ARM_FIXTURES
+#error "test_pffft_cpu_arm.c needs T_ARM_FIXTURES"
+#endif
+
 int
-main(int argc, char** argv) {
-    if (argc != 2) {
-        printf("usage: %s FIXTURES\n", argv[0]);
-        return 2;
-    }
+main(void) {
     test_parsers();
     test_midr_class();
     test_scan();
@@ -540,13 +566,13 @@ main(int argc, char** argv) {
 #if T_THREADS
     test_concurrent_first_calls();
 #endif
-    test_fixtures(argv[1]);
+    test_fixtures(T_ARM_FIXTURES);
 #if defined(__linux__)
     /* the Linux readers make the system calls themselves */
     T_CHECK(PFFFT_ARM_READ_SYSCALL);
 #endif
 #if T_THREADS && PFFFT_ARM_READ_SYSCALL && !defined(__BIONIC__)
-    test_cancellation(argv[1]);
+    test_cancellation(T_ARM_FIXTURES);
 #endif
     if (fails) {
         printf("%d check(s) failed\n", fails);
