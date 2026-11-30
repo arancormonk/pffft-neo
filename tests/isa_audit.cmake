@@ -1,20 +1,23 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The instruction audit understands ELF and PE/COFF for baseline x86-64.
+# The instruction audit understands ELF and PE/COFF for x86-64. Whether
+# the library was built for baseline x86-64 is the audit's to read from
+# the library's marker (src/pffft_common.c), per build configuration.
 if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32))
     return()
 endif()
 include(CheckCSourceCompiles)
 unset(PFFFT_BASELINE_X64 CACHE)
+unset(PFFFT_TARGET_X64 CACHE)
 check_c_source_compiles(
     "
-  #if !(defined(__x86_64__) || defined(_M_X64)) || defined(_M_ARM64EC) || defined(__SSE3__) || defined(__AVX__)
-  #error requires a baseline x86-64 compiler target
+  #if !(defined(__x86_64__) || defined(_M_X64)) || defined(_M_ARM64EC)
+  #error requires an x86-64 compiler target
   #endif
   int main(void) { return 0; }
 "
-    PFFFT_BASELINE_X64
+    PFFFT_TARGET_X64
 )
-if(NOT PFFFT_BASELINE_X64)
+if(NOT PFFFT_TARGET_X64)
     return()
 endif()
 
@@ -130,6 +133,42 @@ if(MSVC)
         check_isa_baseline_image
         PROPERTIES SKIP_RETURN_CODE 77
     )
+endif()
+# the marker of pffft_common.c compiled with one extension each, which the
+# compiler predefines a macro for without the instruction sets around it
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+    include(CheckCCompilerFlag)
+    foreach(flag IN ITEMS -mcrc32 -maes -madx)
+        string(REPLACE "-m" "" name "${flag}")
+        check_c_compiler_flag(${flag} PFFFT_HAVE_FLAG_${name})
+        if(PFFFT_HAVE_FLAG_${name})
+            add_library(pffft_isa_marker_${name} OBJECT ../src/pffft_common.c)
+            pffft_target_options(pffft_isa_marker_${name})
+            target_include_directories(
+                pffft_isa_marker_${name}
+                PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+            )
+            target_compile_definitions(
+                pffft_isa_marker_${name}
+                PRIVATE PFFFT_STATIC_DEFINE
+            )
+            # machine code, not LTO bitcode, whose strings are not raw
+            set_target_properties(
+                pffft_isa_marker_${name}
+                PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF
+            )
+            target_compile_options(
+                pffft_isa_marker_${name}
+                PRIVATE ${flag} -fno-lto
+            )
+            add_test(
+                NAME check_isa_marker_${name}
+                COMMAND
+                    ${audit} --objdump "${objdump}" --expect-marker
+                    above-baseline $<TARGET_OBJECTS:pffft_isa_marker_${name}>
+            )
+        endif()
+    endforeach()
 endif()
 if(assembler)
     add_test(

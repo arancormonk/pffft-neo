@@ -64,7 +64,10 @@ the string "pffft-isa-x86-64:baseline" or "pffft-isa-x86-64:above-baseline"
 in its data. The audit exits 77 (skipped) where the files carry the second,
 a build for a later instruction set, and fails where they carry neither,
 unless one of them is an object without machine code (/GL, LLVM bitcode):
-then the audit of the linked image checks the marker.
+then the audit of the linked image checks the marker. With the environment
+variable PFFFT_REQUIRE_ISA_AUDIT=1 (the CI jobs that build for baseline
+x86-64) the second fails too. --expect-marker VALUE only checks that the
+files carry that marker (baseline or above-baseline).
 --no-transitions skips the third rule, a performance rule, for unoptimized
 builds (MSVC /Od compiles scalar code with legacy SSE encodings).
 
@@ -984,9 +987,14 @@ def isa_markers(files):
     return found
 
 
-def marker_status(markers, without_code):
+def marker_status(markers, without_code, required=False):
     """77 to skip the audit (built above baseline), 1 to fail (no marker,
-    or both), None to audit; without_code: a file holds no machine code"""
+    or both, or above baseline where the audit is required), None to
+    audit; without_code: a file holds no machine code"""
+    if markers == {"above-baseline"} and required:
+        print("the library's ISA marker says its baseline code was compiled for more than baseline "
+              "x86-64, but this build must be audited (PFFFT_REQUIRE_ISA_AUDIT=1)")
+        return 1
     if markers == {"above-baseline"}:
         print("the library's ISA marker says its baseline code was compiled for more than baseline "
               "x86-64 (the build's flags name a later instruction set): audit skipped")
@@ -1840,13 +1848,17 @@ def self_test(objdump, cc, cc_args, allowed, linker=None):
             entries = [l.split()[1] for l in lines if l.strip().startswith(".globl")]
             status |= compare(name, expected(prefixes), check_file(objdump, obj, allowed), entries)
             # "expect-marker:" lines: the result of the ISA marker check
+            # (where the audit is required, a skip fails)
             for want in (l.split(":", 1)[1].strip() for l in lines if l.startswith("// expect-marker:")):
-                got = marker_status(isa_markers([obj]), False)
-                got = {77: "skip", 1: "fail", None: "audit"}[got]
-                if got != want:
-                    print(f"FAIL {name} marker: expected {want}, got {got}"); status = 1
-                else:
-                    print(f"ok   {name} marker: {got}")
+                for required in (False, True):
+                    got = marker_status(isa_markers([obj]), False, required)
+                    got = {77: "skip", 1: "fail", None: "audit"}[got]
+                    expect = "fail" if required and want == "skip" else want
+                    label = f"{name} marker{' (audit required)' if required else ''}"
+                    if got != expect:
+                        print(f"FAIL {label}: expected {expect}, got {got}"); status = 1
+                    else:
+                        print(f"ok   {label}: {got}")
             if linker and coff and not any(l.startswith("// no-image:") for l in lines):
                 dll, mp = os.path.join(tmp, name[:-2] + ".dll"), os.path.join(tmp, name[:-2] + ".map")
                 subprocess.run([linker, "/nologo", "/dll", "/noentry", "/nodefaultlib", "/opt:noref",
@@ -1883,6 +1895,7 @@ def main():
     map_file, map_objects, required = None, ".", []
     required_unless_ltcg, ltcg_objects, all_il_ok, linker = [], [], False, None
     require_wide = False
+    expect_marker = None
     header = CPU_HEADER
     while args:
         a = args.pop(0)
@@ -1914,6 +1927,8 @@ def main():
             linker = args.pop(0)
         elif a == "--header":
             header = args.pop(0)
+        elif a == "--expect-marker":
+            expect_marker = args.pop(0)
         elif a == "--self-test":
             selftest = True
         elif a == "--cc":
@@ -1935,6 +1950,10 @@ def main():
         return self_test(objdump, cc, cc_args, allowed, linker)
     if not files:
         print(__doc__); return 2
+    if expect_marker:
+        markers = isa_markers(files)
+        print(f"ISA markers: {', '.join(sorted(markers)) or 'none'} (expected {expect_marker})")
+        return 0 if markers == {expect_marker} else 1
     ltcg = [p for p in ltcg_objects if object_kind(p) in ("il", "bitcode")]
     if required_unless_ltcg:
         if ltcg:
@@ -1949,7 +1968,8 @@ def main():
         own = {os.path.basename(p).lower() for p in ltcg_objects}
         map_objects = lambda obj, own=own: obj.split(":")[-1].lower() in own
         print("no link-time code generation: auditing the functions of " + ", ".join(sorted(own)))
-    marked = marker_status(isa_markers(files), any(object_kind(p) in ("il", "bitcode") for p in files))
+    marked = marker_status(isa_markers(files), any(object_kind(p) in ("il", "bitcode") for p in files),
+                           os.environ.get("PFFFT_REQUIRE_ISA_AUDIT") == "1")
     if marked is not None:
         return marked
     status, checked_any, skipped = 0, False, 0
