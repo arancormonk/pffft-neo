@@ -45,6 +45,7 @@ jobs:
           - {name: Scalar, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DPFFFT_USE_SCALAR_VECT=OFF"}
           - {name: Four scalar lanes, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF"}
           - {name: Split limit expression, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_REAL=4096+4096 -DT_SPLIT_LIMIT_EXPECTED=8192'", wide: "1"}
+          - {name: Split limit zero for one vendor, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL=0'", wide: "1"}
           - {name: Four scalar lanes contracted, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG -march=x86-64-v3 -ffp-contract=fast'"}
           - {name: Linux Arm64, os: ubuntu-24.04-arm}
           - {name: Linux Arm64 class split limits, os: ubuntu-24.04-arm, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53=65536 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53=262144'"}

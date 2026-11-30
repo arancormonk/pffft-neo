@@ -554,11 +554,35 @@ test_size_helpers(void) {
             report_failure("nearest_transform_size(higher) below 2^26", (1 << 26) - 1, cplx, 1);
         }
     }
-    for (N = -1; N <= 64; ++N) {
-        PFFFT_Setup* s = pffft_new_setup(N, (pffft_transform_t)2);
-        if (s) {
-            report_failure("new_setup accepted an invalid transform type", N, 0, 1);
-            pffft_destroy_setup(s);
+    /* an invalid transform type fails before the setup factors a plan or
+       asks the CPU, with every backend and split mode (the CI build with a
+       zero complex limit for one vendor takes the split lookup to a size
+       of one point) */
+    {
+        static const int bad[] = {2, 3, -1};
+        static const int backends[] = {PFFFT_BACKEND_AUTO, PFFFT_BACKEND_NATIVE, PFFFT_BACKEND_W8,
+                                       PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_SPLIT,
+                                       PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_DEPTH_FIRST};
+        size_t b, t;
+        for (t = 0; t < sizeof(bad) / sizeof(bad[0]); ++t) {
+            const pffft_transform_t tt = (pffft_transform_t)bad[t];
+            for (N = -1; N <= 1088; N += N < 64 ? 1 : 64) {
+                PFFFT_Setup* s = pffft_new_setup(N, tt);
+                if (s) {
+                    report_failure("new_setup accepted an invalid transform type", N, 0, 1);
+                    pffft_destroy_setup(s);
+                }
+                for (b = 0; b < sizeof(backends) / sizeof(backends[0]); ++b) {
+                    s = pffft_internal_new_setup(N, tt, backends[b]);
+                    if (!s) {
+                        s = pffft_internal_new_setup_split(N, tt, backends[b], 0);
+                    }
+                    if (s) {
+                        report_failure("internal_new_setup accepted an invalid transform type", N, 0, 1);
+                        pffft_destroy_setup(s);
+                    }
+                }
+            }
         }
     }
     {

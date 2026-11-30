@@ -385,6 +385,15 @@ pffft_arm_split_probe(void) {
 }
 #endif
 
+/* whether a setup of N for 'transform' can exist: a known transform and a
+   valid size. pffft_new_setup_with() checks it first, so that the split
+   and depth-first lookups never factor a size without a plan, nor probe
+   the CPU for a setup that fails */
+static int
+pffft_setup_valid(int N, pffft_transform_t transform) {
+    return (transform == PFFFT_REAL || transform == PFFFT_COMPLEX) && pffft_is_valid_size(N, transform);
+}
+
 /* the split limit that pffft_internal_new_setup_split() replaces the CPU's
    with, if 'given' */
 typedef struct {
@@ -400,13 +409,16 @@ typedef struct {
    on 4 lanes that the depth-first schedule does not take) */
 static int
 pffft_split_plan(int N, pffft_transform_t transform, int lanes, int* first, int* eligible) {
-    int ifac[IFAC_MAX_SIZE], k, m;
+    int ifac[IFAC_MAX_SIZE], k, m, nf;
     const int n = N / lanes;
-    const int nf = transform == PFFFT_REAL ? rffti1_factors(n, lanes, ifac) : cffti1_factors(n, ifac);
+    if (n <= 0) {
+        return 0;
+    }
+    nf = transform == PFFFT_REAL ? rffti1_factors(n, lanes, ifac) : cffti1_factors(n, ifac);
     for (k = 0, m = 1; k < nf; ++k) {
         m *= ifac[2 + k];
     }
-    if (n <= 0 || m != n) {
+    if (m != n) {
         return 0;
     }
     *first = ifac[2];
@@ -426,8 +438,9 @@ pffft_split_plan(int N, pffft_transform_t transform, int lanes, int* first, int*
    where the kinds can give the setup different split levels: not with
    PFFFT_SPLIT 0, nor for another mode than PFFFT_SPLIT_AUTO, nor where the
    limits agree, nor where they decide the same for the array and for a
-   block of it with any first factor, nor for an invalid size, nor (the
-   plan factored last) where they give its plan the same levels. */
+   block of it with any first factor, nor (the plan factored last) where
+   they give its plan the same levels. N and transform are valid
+   (pffft_setup_valid()). */
 static unsigned long long
 pffft_split_limit_for(int N, pffft_transform_t transform, int lanes, int split, const pffft_split_limit* limit,
                       const int* kinds, int count, int* kind, int (*probe)(void)) {
@@ -440,7 +453,7 @@ pffft_split_limit_for(int N, pffft_transform_t transform, int lanes, int split, 
     if (*kind >= 0) {
         return pffft_split_max_bytes(transform, *kind);
     }
-    if (!PFFFT_SPLIT || split != PFFFT_SPLIT_AUTO || N <= 0 || (l0 == l1 && l1 == l2)) {
+    if (!PFFFT_SPLIT || split != PFFFT_SPLIT_AUTO || (l0 == l1 && l1 == l2)) {
         return l0;
     }
 #if PFFFT_SPLIT && (SIMD_SZ == 4)
@@ -448,9 +461,8 @@ pffft_split_limit_for(int N, pffft_transform_t transform, int lanes, int split, 
         const unsigned long long bytes = pffft_array_bytes(N, transform);
         const unsigned s0 = pffft_split_signature(bytes, l0);
         int nf, first = 0, eligible = 0, d0;
-        if ((s0 == pffft_split_signature(bytes, l1) && s0 == pffft_split_signature(bytes, l2))
-            || !pffft_is_valid_size(N, transform)) {
-            return l0; /* (no setup for a size without a plan, as 2^27) */
+        if (s0 == pffft_split_signature(bytes, l1) && s0 == pffft_split_signature(bytes, l2)) {
+            return l0;
         }
         nf = pffft_split_plan(N, transform, lanes, &first, &eligible);
         d0 = pffft_split_depth(bytes, nf, first, eligible, l0);
@@ -462,6 +474,7 @@ pffft_split_limit_for(int N, pffft_transform_t transform, int lanes, int split, 
     *kind = probe();
     return pffft_split_max_bytes(transform, *kind);
 #else
+    (void)N;
     (void)lanes;
     (void)probe;
     return l0;
@@ -663,6 +676,9 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
     int vendor = -1; /* PFFFT_X86_VENDOR_* once the CPU is probed */
     unsigned long long max_bytes;
     int df;
+    if (!pffft_setup_valid(N, transform)) {
+        return NULL; /* before the CPU probes */
+    }
     backend &= ~PFFFT_BACKEND_MODIFIERS;
     if (backend != PFFFT_BACKEND_NATIVE) {
         unsigned long long l2 = 0;
@@ -816,8 +832,8 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
     unsigned long long df_min_bytes = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES);
     unsigned long long max_bytes;
     backend &= ~PFFFT_BACKEND_MODIFIERS;
-    if (backend == PFFFT_BACKEND_W8) {
-        return NULL;
+    if (backend == PFFFT_BACKEND_W8 || !pffft_setup_valid(N, transform)) {
+        return NULL; /* (a size without a plan, as 2^27, before the CPU probe) */
     }
 #if PFFFT_ARM_CPU_PROBE
     {
@@ -825,11 +841,10 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
         int kind = -1; /* the split limits' kind, once the class is known */
 #if PFFFT_DEPTH_FIRST
         /* the depth-first threshold of the system's class, where it
-           decides the schedule: a valid size between the thresholds whose
-           plan can run depth first (no scan for, say, 96000 points, whose
-           plan starts with radix 5) */
-        if (pffft_arm_class_needed(N, transform, depth_first) && pffft_is_valid_size(N, transform)
-            && pffft_df_levels(N, PFFFT_DF_AUTO) > 0) {
+           decides the schedule: a size between the thresholds whose plan
+           can run depth first (no scan for, say, 96000 points, whose plan
+           starts with radix 5) */
+        if (pffft_arm_class_needed(N, transform, depth_first) && pffft_df_levels(N, PFFFT_DF_AUTO) > 0) {
             const int cls = pffft_arm_this_class();
             df_min_bytes = pffft_arm_row(cls)->df_min_bytes;
             kind = pffft_arm_split_kind(cls);

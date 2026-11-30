@@ -236,6 +236,19 @@ check_no_scan(void) {
     for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
         assert(!pffft_new_setup(invalid[i], PFFFT_COMPLEX));
     }
+    /* invalid transform types and sizes below a plan, in every split mode
+       (with a zero class limit, the split lookup would factor them) */
+    for (i = 0; i < 64; ++i) {
+        const int n = (int)i - 1;
+        assert(!pffft_new_setup(n, (pffft_transform_t)2));
+        assert(!pffft_internal_new_setup(n, (pffft_transform_t)-1, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_SPLIT));
+        if (n < pffft_min_fft_size(PFFFT_COMPLEX)) {
+            assert(!pffft_new_setup(n, PFFFT_COMPLEX));
+        }
+        if (n < pffft_min_fft_size(PFFFT_REAL)) {
+            assert(!pffft_new_setup(n, PFFFT_REAL));
+        }
+    }
     for (i = 0; i < (size_t)T_SIZE_COUNT; ++i) {
         const int n = t_sizes[i];
         /* real transforms, forced schedules, sizes outside the thresholds */
