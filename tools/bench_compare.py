@@ -178,8 +178,8 @@ def main(argv=None):
                              "layout check trusts that the executables and linker maps are those "
                              "the build wrote, not copied or edited by hand")
     args = parser.parse_args(argv)
-    if not 0 < args.seconds <= 60 or args.samples < 1 or any(not 1 <= n <= 2**22 for n in args.sizes):
-        parser.error("expected 0 < seconds <= 60, positive samples and sizes in [1, 2^22]")
+    if not 0 < args.seconds <= 60 or args.samples < 1 or any(not 1 <= n <= 2**26 for n in args.sizes):
+        parser.error("expected 0 < seconds <= 60, positive samples and sizes in [1, 2^26]")
     if len(set(args.labels)) != 2 or not all(args.labels):
         parser.error("build labels must be distinct and nonempty")
     if args.output.exists() or not args.output.parent.is_dir():

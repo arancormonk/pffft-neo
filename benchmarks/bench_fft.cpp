@@ -117,11 +117,11 @@ main(int argc, char** argv) {
             throw std::runtime_error("invalid numeric argument");
         }
         const bool complex = kind == "complex";
-        if ((kind != "real" && !complex) || n < 1 || n > (1 << 22)
+        if ((kind != "real" && !complex) || n < 1 || n > (1 << 26)
             || pffft_is_valid_size(n, complex ? PFFFT_COMPLEX : PFFFT_REAL) == 0 || repeats < 1 || repeats > 100
             || !std::isfinite(seconds) || seconds <= 0 || seconds > 60) {
             throw std::runtime_error("invalid arguments: KIND is real or complex, N a size the library "
-                                     "supports up to 2^22, REPEATS 1 to 100, SECONDS above 0 up to 60");
+                                     "supports up to 2^26, REPEATS 1 to 100, SECONDS above 0 up to 60");
         }
         const int count = complex ? 2 * n : n;
         // Allocate buffers before creating the setup. Their page offsets affect FFT timings.
