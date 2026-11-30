@@ -80,12 +80,15 @@ python3 tools/bench_compare.py build/bench-base/bench_fft build/bench-candidate/
 ```
 
 The trees then also have `bench_fft-pad480` to `bench_fft-pad1856`, which link
-that many bytes of code space between the driver and the library, and every
-executable writes a linker map. Before timing, the run checks each tree's
-executables against their maps, objects and library: all code of the driver
-before the pad, all code of the library after it and moved by one amount, a
-different amount for each pad, the driver's code not moved. It stops with an
-error otherwise. It prints each build's shifts (with GCC 16 on x86-64 they are
+that many bytes of code space between the driver (one compiled object for the
+whole tree) and the library, and every executable writes a linker map. Before
+timing, the run checks each tree's executables against their maps, objects and
+library: all code of the driver before the pad, all code of the library after
+it and moved by one amount, a different amount for each pad, the driver's code
+not moved, and the same GNU property notes (such as those of
+`-fcf-protection`) as `bench_fft`. It stops with an error otherwise. The check
+trusts that the executables and maps are the ones the build wrote; it does not
+detect files copied or edited by hand. It prints each build's shifts (with GCC 16 on x86-64 they are
 multiples of 64 bytes, as GCC aligns small loops to 64 bytes) and the static
 data sections that moved with them. It times every pad of both builds in a
 shuffled order in which each build runs first equally often, and reports per
