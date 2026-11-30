@@ -32,7 +32,9 @@
   later does not change it.
 
   The class decides the values of pffft_arm_row(): the depth-first
-  threshold (PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53, pffft_pass_config.h).
+  threshold (PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53, pffft_pass_config.h),
+  and the split limits (PFFFT_SPLIT_MAX_BYTES_*_ARM_A53, through
+  pffft_split_select.h).
   The Cortex-A55 is not measured: it is grouped with the A53, its
   predecessor in the same family of in-order, dual-issue cores, on which
   the threshold was measured (a Raspberry Pi 3B). Its caches differ (a
@@ -373,9 +375,11 @@ pffft_arm_cached_class(int* cache, const pffft_arm_cpu_ops* ops) {
 
 /*
   The values of a class, one row per PFFFT_ARM_CLASS_*. Measured values
-  for a class are columns of this row: the depth-first threshold now; the
-  thresholds of the split transforms belong here too, once measured per
-  class (PFFFT_ARM_CLASS_OTHER keeps the generic values).
+  for a class are columns of this row: the depth-first threshold. The
+  limits of the split transforms are a column of the CPU kinds of
+  pffft_split_select.h instead (PFFFT_SPLIT_CPU_ARM_A53, with the macros
+  ..._ARM_A53 of pffft_pass_config.h), which the x86 vendors share;
+  PFFFT_ARM_CLASS_OTHER keeps the generic values of both.
 */
 typedef struct {
     /* the smallest buffer, 8 N bytes, of a 4-lane complex setup for the

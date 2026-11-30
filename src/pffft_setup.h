@@ -34,6 +34,15 @@
 #define PFFFT_DF_AUTO           0    /* where the plan allows it, with the leaves of pffft_pass_config.h */
 #define PFFFT_DF_ON             1    /* wherever the plan allows it, and as deep as it allows */
 
+/* PFFFT_SPLIT (pffft_pass_config.h) for a new setup. The backends' setup
+   functions get PFFFT_SPLIT_AUTO only for an array larger than the limit
+   of pffft_pass_config.h for the CPU (pffft_internal_new_setup() turns it
+   into PFFFT_SPLIT_OFF otherwise). A setup is split only where it is not
+   depth first. */
+#define PFFFT_SPLIT_OFF         (-1) /* never */
+#define PFFFT_SPLIT_AUTO        0    /* where the plan allows it, complex plans only if not radix-4-led (depth first) */
+#define PFFFT_SPLIT_ON          1    /* wherever the plan allows it */
+
 /*
   N
   Ncvec      nb of complex simd vectors (N/4 if PFFFT_COMPLEX, N/8 if PFFFT_REAL)
@@ -48,7 +57,9 @@
   df_levels  PFFFT_DEPTH_FIRST (pffft_passes_impl.h): 0 when all passes
              sweep the buffer, else 1 + the number of depth-first passes
              within a slice; the order of a slice's regions then follows
-             the twiddles in 'data'. Where pointers have 8 bytes the
+             the twiddles in 'data'. Negative for a split setup
+             (PFFFT_SPLIT): minus the number of split levels, -1 or -2. Where
+             pointers have 8 bytes the
              member takes the place of padding: the size of the structure
              decides where the allocator puts 'data', and that place
              relative to the caller's buffers shows in the timings of

@@ -43,6 +43,18 @@ PFFFT_EXPORT int validate_pffft_simd_ex(FILE* out);
 #define PFFFT_BACKEND_PREFETCH      0x400
 #define PFFFT_BACKEND_NO_PREFETCH   0x800
 
+/* added to a backend: whether a setup is split (PFFFT_SPLIT in
+   pffft_pass_config.h), which pffft_new_setup() picks from the CPU and the
+   transform size. PFFFT_BACKEND_SPLIT splits wherever the plan allows it
+   (more than two passes; real transforms on 4 and 8 lanes, complex ones
+   on 4), at any size, one level, also plans that the depth-first schedule
+   would take at another size; PFFFT_BACKEND_NO_SPLIT never splits, nor does
+   PFFFT_BACKEND_BREADTH_FIRST without PFFFT_BACKEND_SPLIT. A setup that is
+   depth first (PFFFT_BACKEND_DEPTH_FIRST, or by its size) is not split.
+   The split gives the results of the breadth-first schedule, bit for bit. */
+#define PFFFT_BACKEND_SPLIT         0x1000
+#define PFFFT_BACKEND_NO_SPLIT      0x2000
+
 /*
   pffft_new_setup() with a forced backend. PFFFT_BACKEND_W8 ignores the
   CPU-model and size tables (but not the instruction-set checks) so tests
@@ -52,10 +64,22 @@ PFFFT_EXPORT int validate_pffft_simd_ex(FILE* out);
 */
 PFFFT_EXPORT PFFFT_Setup* pffft_internal_new_setup(int N, pffft_transform_t transform, int backend);
 
+/* pffft_internal_new_setup() with max_bytes for the split limit of the
+   CPU (pffft_pass_config.h): without PFFFT_BACKEND_SPLIT or _NO_SPLIT (or
+   _BREADTH_FIRST), an array larger than max_bytes is split where the plan
+   allows it, twice where a block is larger too and its plan allows it;
+   all ones: none. For measurements of the limit. */
+PFFFT_EXPORT PFFFT_Setup* pffft_internal_new_setup_split(int N, pffft_transform_t transform, int backend,
+                                                         unsigned long long max_bytes);
+
 /* 0 for a setup whose passes all sweep the buffer (real setups, small
    ones, plans without leading radix-4 passes, PFFFT_DEPTH_FIRST off), else
    1 + the number of depth-first passes within a slice */
 PFFFT_EXPORT int pffft_internal_depth_first_levels(const PFFFT_Setup* setup);
+
+/* the number of split levels of a setup (PFFFT_SPLIT): 0 for a setup that
+   is not split, else 1 or 2 */
+PFFFT_EXPORT int pffft_internal_split_levels(const PFFFT_Setup* setup);
 
 /* 1 if the transforms of the setup run the passes that prefetch the lines
    they write, else 0 (also for 8-lane setups and in builds without them) */

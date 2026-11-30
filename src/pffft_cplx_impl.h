@@ -70,18 +70,52 @@
    depth-first passes (pffft_passes_impl.h), four slices in natural
    order: the four element pairs of block k are at k in each quarter of
    the buffer, four streams, where they otherwise follow each other. The
-   spectrum is the same. Not in place. */
+   spectrum is the same. Not in place.
+
+   PFFFT_CPLX_GATHER, if defined (with PFFFT_CPLX_STREAMS 0): only the
+   finalize, of a split transform (pffft_passes_impl.h), with an argument
+   p: the lanes' transforms are in p blocks of Ncvec / p element pairs,
+   and pair K of the natural order is pair K / p of block K % p. Not in
+   place. */
+
+#if defined(PFFFT_CPLX_GATHER)
+/* the next pair of the natural order: r, i from x, then x moves on */
+#define PFFFT_CPLX_GATHER_LOAD(r, i)                                                                                   \
+    {                                                                                                                  \
+        (r) = x[0];                                                                                                    \
+        (i) = x[1];                                                                                                    \
+        if (++j == p) {                                                                                                \
+            j = 0;                                                                                                     \
+            ++t;                                                                                                       \
+            x = in + 2 * t;                                                                                            \
+        } else {                                                                                                       \
+            x += 2 * (size_t)m;                                                                                        \
+        }                                                                                                              \
+    }
 
 PFFFT_CPLX_SCOPE void
+PFFFT_CPLX_FINALIZE(int Ncvec, int p, const v4sf* in, v4sf* out, const v4sf* e) {
+    const int m = Ncvec / p; /* pairs per block */
+    const v4sf* x = in;      /* pair t of block j */
+    int j = 0;
+    size_t t = 0;
+#else
+PFFFT_CPLX_SCOPE void
 PFFFT_CPLX_FINALIZE(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
+#endif
     int k, dk = Ncvec / SIMD_SZ; /* number of 4x4 matrix blocks */
     v4sf r0, i0, r1, i1, r2, i2, r3, i3;
     v4sf sr0, dr0, sr1, dr1, si0, di0, si1, di1;
-#if PFFFT_CPLX_ORDERED || PFFFT_CPLX_STREAMS
+#if PFFFT_CPLX_ORDERED || PFFFT_CPLX_STREAMS || defined(PFFFT_CPLX_GATHER)
     assert(in != out);
 #endif
     for (k = 0; k < dk; ++k) {
-#if PFFFT_CPLX_STREAMS
+#if defined(PFFFT_CPLX_GATHER)
+        PFFFT_CPLX_GATHER_LOAD(r0, i0);
+        PFFFT_CPLX_GATHER_LOAD(r1, i1);
+        PFFFT_CPLX_GATHER_LOAD(r2, i2);
+        PFFFT_CPLX_GATHER_LOAD(r3, i3);
+#elif PFFFT_CPLX_STREAMS
         r0 = in[2 * k];
         i0 = in[2 * k + 1];
         r1 = in[2 * (dk + k)];
@@ -91,14 +125,14 @@ PFFFT_CPLX_FINALIZE(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
         r3 = in[2 * (3 * dk + k)];
         i3 = in[2 * (3 * dk + k) + 1];
 #else
-        r0 = in[8 * k + 0];
-        i0 = in[8 * k + 1];
-        r1 = in[8 * k + 2];
-        i1 = in[8 * k + 3];
-        r2 = in[8 * k + 4];
-        i2 = in[8 * k + 5];
-        r3 = in[8 * k + 6];
-        i3 = in[8 * k + 7];
+    r0 = in[8 * k + 0];
+    i0 = in[8 * k + 1];
+    r1 = in[8 * k + 2];
+    i1 = in[8 * k + 3];
+    r2 = in[8 * k + 4];
+    i2 = in[8 * k + 5];
+    r3 = in[8 * k + 6];
+    i3 = in[8 * k + 7];
 #endif
         VTRANSPOSE4(r0, r1, r2, r3);
         VTRANSPOSE4(i0, i1, i2, i3);
@@ -155,6 +189,9 @@ PFFFT_CPLX_FINALIZE(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
     }
 }
 
+#if defined(PFFFT_CPLX_GATHER)
+#undef PFFFT_CPLX_GATHER_LOAD
+#else
 PFFFT_CPLX_SCOPE void
 PFFFT_CPLX_PREPROCESS(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
     int k, dk = Ncvec / SIMD_SZ; /* number of 4x4 matrix blocks */
@@ -226,3 +263,4 @@ PFFFT_CPLX_PREPROCESS(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
 #endif
     }
 }
+#endif /* PFFFT_CPLX_GATHER */

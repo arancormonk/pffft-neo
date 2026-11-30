@@ -6,12 +6,15 @@
  *
  * usage: test_setup_alloc [FIXTURE CLASS]
  * Each run is a fresh process, so the probe has not scanned yet. Setups
- * whose schedule the class cannot decide (sizes outside the thresholds,
- * plans that cannot run depth first, invalid sizes, real transforms,
- * forced schedules) open no CPU file; then the first setup that can use
- * the class scans, without allocating, and later ones open nothing. Every
- * complex setup must be depth first exactly where its plan allows and its
- * buffer reaches the threshold of the class found. Without arguments the
+ * whose schedule the class cannot decide (sizes outside the thresholds and
+ * the split limits of the classes, plans that cannot run depth first,
+ * invalid sizes, forced schedules) open no CPU file; then the first setup
+ * that can use the class scans, without allocating, and later ones open
+ * nothing. Every complex setup must be depth first exactly where its plan
+ * allows and its buffer reaches the threshold of the class found, and
+ * every setup split exactly where its plan allows and its array is larger
+ * than the split limit of the class (with the default limits, which do
+ * not differ between the classes, none needs the class for the split). Without arguments the
  * probe reads this system; with them it reads FIXTURE (a directory like
  * /sys/devices/system/cpu) and must find CLASS (PFFFT_ARM_CLASS_*).
  * Whether the build has the probe is derived here from the target and the
@@ -37,6 +40,7 @@
 #define SIMD_SZ 4
 #include "pffft_pass_config.h"
 #include "pffft_cpu_arm.h"
+#include "pffft_split_select.h"
 
 /* the condition of PFFFT_ARM_CPU_PROBE in pffft_impl.h, with the NEON
    backend selected as simd/pf_neon_float.h selects it on AArch64 */
@@ -148,6 +152,42 @@ t_plan_allows(const PFFFT_Setup* s) {
     return pffft_setup_simd_size(s) == 4 && count >= 3 && f[0] == 4;
 }
 
+/* whether the plan of a complex setup of N can run depth first (from a
+   setup that opens no CPU file) */
+static int
+t_df_plan(int n) {
+    PFFFT_Setup* s = pffft_internal_new_setup(n, PFFFT_COMPLEX, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST);
+    int ok;
+    assert(s);
+    ok = t_plan_allows(s);
+    pffft_destroy_setup(s);
+    return ok;
+}
+
+/* the split limits' kind of an Arm class, as pffft_impl.h maps it */
+static int
+t_split_kind(int cls) {
+    return cls == PFFFT_ARM_CLASS_A53 ? PFFFT_SPLIT_CPU_ARM_A53 : PFFFT_SPLIT_CPU_OTHER;
+}
+
+/* whether the split of the default setup of N may depend on the class: a
+   plan the split takes (real; complex not depth first) and an array
+   between the limits of the classes */
+static int
+t_split_needed(int n, pffft_transform_t t) {
+    return (t == PFFFT_REAL || !t_df_plan(n))
+           && pffft_split_kind_needed(n, t, PFFFT_SPLIT_AUTO, PFFFT_SPLIT_CPU_OTHER, PFFFT_SPLIT_CPU_ARM_A53);
+}
+
+/* whether the default setup of N may use the class: depth first or split */
+static int
+t_class_needed(int n, pffft_transform_t t) {
+    if (t == PFFFT_COMPLEX && pffft_arm_class_needed(n, t, PFFFT_DF_AUTO) && t_df_plan(n)) {
+        return 1;
+    }
+    return T_PROBE && t_split_needed(n, t);
+}
+
 /* the complex sizes of the checks: powers of two, 3 * 2^k (plans with a
    radix-6 pass), and plans with radix-5 passes */
 static const int t_sizes[] = {16,    32,    64,     128,     256,    512,     1024,    2048,    4096,  8192, 16384,
@@ -164,6 +204,9 @@ check_no_scan(void) {
     size_t i;
     PFFFT_Setup* s;
     for (i = 0; i < sizeof(ineligible) / sizeof(ineligible[0]); ++i) {
+        if (t_class_needed(ineligible[i], PFFFT_COMPLEX)) {
+            continue; /* a build with split limits for the classes: the split may */
+        }
         s = pffft_new_setup(ineligible[i], PFFFT_COMPLEX);
         assert(s && pffft_internal_depth_first_levels(s) == 0);
         pffft_destroy_setup(s);
@@ -174,7 +217,7 @@ check_no_scan(void) {
     for (i = 0; i < (size_t)T_SIZE_COUNT; ++i) {
         const int n = t_sizes[i];
         /* real transforms, forced schedules, sizes outside the thresholds */
-        if (n >= pffft_min_fft_size(PFFFT_REAL) && n % 32 == 0) {
+        if (n >= pffft_min_fft_size(PFFFT_REAL) && n % 32 == 0 && !t_class_needed(n, PFFFT_REAL)) {
             s = pffft_new_setup(n, PFFFT_REAL);
             assert(s && pffft_internal_depth_first_levels(s) == 0);
             pffft_destroy_setup(s);
@@ -182,10 +225,12 @@ check_no_scan(void) {
         s = pffft_internal_new_setup(n, PFFFT_COMPLEX, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_BREADTH_FIRST);
         assert(s);
         pffft_destroy_setup(s);
-        s = pffft_internal_new_setup(n, PFFFT_COMPLEX, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_DEPTH_FIRST);
-        assert(s);
-        pffft_destroy_setup(s);
-        if (!pffft_arm_class_needed(n, PFFFT_COMPLEX, PFFFT_DF_AUTO)) {
+        if (!(T_PROBE && t_split_needed(n, PFFFT_COMPLEX))) { /* the split of a forced depth first may */
+            s = pffft_internal_new_setup(n, PFFFT_COMPLEX, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_DEPTH_FIRST);
+            assert(s);
+            pffft_destroy_setup(s);
+        }
+        if (!pffft_arm_class_needed(n, PFFFT_COMPLEX, PFFFT_DF_AUTO) && !t_class_needed(n, PFFFT_COMPLEX)) {
             s = pffft_new_setup(n, PFFFT_COMPLEX);
             assert(s);
             pffft_destroy_setup(s);
@@ -200,13 +245,18 @@ check_no_scan(void) {
 static int
 check_first_scan(void) {
     int i, scanned = 0;
-    for (i = 0; i < T_SIZE_COUNT; ++i) {
-        const int n = t_sizes[i], before = cpu_opens;
+    for (i = 0; i < 2 * T_SIZE_COUNT; ++i) {
+        const int n = t_sizes[i / 2], before = cpu_opens;
+        const pffft_transform_t t = i & 1 ? PFFFT_REAL : PFFFT_COMPLEX;
+        const int needed = T_PROBE && t_class_needed(n, t);
         PFFFT_Setup* s;
+        if (t == PFFFT_REAL && (n < pffft_min_fft_size(PFFFT_REAL) || n % 32)) {
+            continue;
+        }
         calls = 0;
-        s = pffft_new_setup(n, PFFFT_COMPLEX);
+        s = pffft_new_setup(n, t);
         assert(s && calls == 2); /* the setup's two allocations, none of the scan */
-        if (T_PROBE && !scanned && pffft_arm_class_needed(n, PFFFT_COMPLEX, PFFFT_DF_AUTO) && t_plan_allows(s)) {
+        if (!scanned && needed) {
             assert(cpu_opens > before); /* the list at least */
             scanned = 1;
         } else {
@@ -224,9 +274,20 @@ check_first_scan(void) {
     }
 }
 
+/* whether setup s is split where its plan allows it (more than two
+   passes) and its array is larger than max_bytes */
+static int
+t_split_as_limited(const PFFFT_Setup* s, int n, pffft_transform_t t, unsigned long long max_bytes) {
+    int count;
+    (void)pffft_internal_plan(s, &count);
+    return (pffft_internal_split_levels(s) > 0) == (PFFFT_SPLIT && count > 2 && pffft_array_bytes(n, t) > max_bytes);
+}
+
 /* every complex and real setup: depth first exactly where the plan allows
-   it and the buffer reaches the threshold of class cls (>= 0: with the
-   probe; else checked only for zero CPU files) */
+   it and the buffer reaches the threshold of class cls, split exactly
+   where the plan allows it (complex: not depth first) and the array is
+   larger than the split limit of the class (cls >= 0: with the probe;
+   else checked only for zero CPU files) */
 static void
 check_setups(int cls) {
     const unsigned long long min_bytes = pffft_arm_row(cls)->df_min_bytes;
@@ -237,13 +298,21 @@ check_setups(int cls) {
         PFFFT_Setup* s = pffft_new_setup(n, PFFFT_COMPLEX);
         assert(s);
         if (cls >= 0) {
-            const int expected = PFFFT_DEPTH_FIRST && t_plan_allows(s) && 8ULL * (unsigned long long)n >= min_bytes;
+            const int df_plan = t_plan_allows(s);
+            const int expected = PFFFT_DEPTH_FIRST && df_plan && 8ULL * (unsigned long long)n >= min_bytes;
             assert((pffft_internal_depth_first_levels(s) > 0) == expected);
+            if (!df_plan) {
+                assert(
+                    t_split_as_limited(s, n, PFFFT_COMPLEX, pffft_split_max_bytes(PFFFT_COMPLEX, t_split_kind(cls))));
+            }
         }
         pffft_destroy_setup(s);
         if (n >= pffft_min_fft_size(PFFFT_REAL) && n % 32 == 0) {
             s = pffft_new_setup(n, PFFFT_REAL);
             assert(s && pffft_internal_depth_first_levels(s) == 0);
+            if (cls >= 0) {
+                assert(t_split_as_limited(s, n, PFFFT_REAL, pffft_split_max_bytes(PFFFT_REAL, t_split_kind(cls))));
+            }
             pffft_destroy_setup(s);
         }
     }

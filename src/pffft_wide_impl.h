@@ -130,99 +130,110 @@ typedef __m256 pffft_v8sf __attribute__((aligned(16)));
 #undef VLD
 #undef VST
 /* p[i]: the API promises 16-byte aligned buffers only */
-#define VLD(p, i)            _mm256_loadu_ps((const float*)((p) + (i)))
-#define VST(p, i, v)         _mm256_storeu_ps((float*)((p) + (i)), (v))
+#define VLD(p, i)               _mm256_loadu_ps((const float*)((p) + (i)))
+#define VST(p, i, v)            _mm256_storeu_ps((float*)((p) + (i)), (v))
 
-#define passf2_ps            pffft_w8_passf2_ps
-#define passf3_ps            pffft_w8_passf3_ps
-#define passf4_ps            pffft_w8_passf4_ps
-#define passf5_ps            pffft_w8_passf5_ps
-#define passf8_ps            pffft_w8_passf8_ps
-#define passf6_ps            pffft_w8_passf6_ps
-#define passf2_op_body       pffft_w8_passf2_op_body
-#define passf3_op_body       pffft_w8_passf3_op_body
-#define passf4_op_body       pffft_w8_passf4_op_body
-#define passf5_op_body       pffft_w8_passf5_op_body
-#define passf8_op_body       pffft_w8_passf8_op_body
-#define radf2_ps             pffft_w8_radf2_ps
-#define radb2_ps             pffft_w8_radb2_ps
-#define radf3_dc             pffft_w8_radf3_dc
-#define radf3_rows           pffft_w8_radf3_rows
-#define radf3_ps             pffft_w8_radf3_ps
-#define radb3_dc             pffft_w8_radb3_dc
-#define radb3_rows           pffft_w8_radb3_rows
-#define radb3_ps             pffft_w8_radb3_ps
-#define radf4_groups         pffft_w8_radf4_groups
-#define radf4_ps             pffft_w8_radf4_ps
-#define radb4_groups         pffft_w8_radb4_groups
-#define radb4_ps             pffft_w8_radb4_ps
-#define radf5_dc             pffft_w8_radf5_dc
-#define radf5_rows           pffft_w8_radf5_rows
-#define radf5_ps             pffft_w8_radf5_ps
-#define radb5_dc             pffft_w8_radb5_dc
-#define radb5_rows           pffft_w8_radb5_rows
-#define radb5_ps             pffft_w8_radb5_ps
-#define radf6_ps             pffft_w8_radf6_ps
-#define radb6_ps             pffft_w8_radb6_ps
-#define radf8_ps             pffft_w8_radf8_ps
-#define radb8_ps             pffft_w8_radb8_ps
-#define rfftf1_ps            pffft_w8_rfftf1_ps
-#define rfftb1_ps            pffft_w8_rfftb1_ps
-#define decompose            pffft_w8_decompose
-#define twiddle_cos_sin      pffft_w8_twiddle_cos_sin
-#define terminal_merge_plan  pffft_w8_terminal_merge_plan
-#define rffti1_ps            pffft_w8_rffti1_ps
-#define cffti1_ps            pffft_w8_cffti1_ps
-#define cffti1_factors       pffft_w8_cffti1_factors
-#define cfft_df_top          pffft_w8_cfft_df_top
-#define cfft_df_deep         pffft_w8_cfft_df_deep
-#define cfft_df_rev          pffft_w8_cfft_df_rev
-#define passb4_dit_body      pffft_w8_passb4_dit_body
-#define passb4_dit_ip_ps     pffft_w8_passb4_dit_ip_ps
-#define passb4_dit_op_ps     pffft_w8_passb4_dit_op_ps
-#define passb4_dit_ol_ps     pffft_w8_passb4_dit_ol_ps
-#define cfft_df_leaf_ps      pffft_w8_cfft_df_leaf_ps
-#define cfft_df_forward_ps   pffft_w8_cfft_df_forward_ps
-#define cfft_df_backward_ps  pffft_w8_cfft_df_backward_ps
-#define cfftf1_df_natural_ps pffft_w8_cfftf1_df_natural_ps
-#define cfftb1_df_natural_ps pffft_w8_cfftb1_df_natural_ps
-#define cfftf1_df_slices_ps  pffft_w8_cfftf1_df_slices_ps
-#define cfftb1_df_slices_ps  pffft_w8_cfftb1_df_slices_ps
-#define cfftf1_df_ps         pffft_w8_cfftf1_df_ps
-#define cfftb1_df_ps         pffft_w8_cfftb1_df_ps
-#define cfftf1_il_ps         pffft_w8_cfftf1_il_ps
-#define cfftf1_tail_ps       pffft_w8_cfftf1_tail_ps
-#define cfftf1_tail_ol_ps    pffft_w8_cfftf1_tail_ol_ps
-#define cfftf1_passes_ps     pffft_w8_cfftf1_passes_ps
-#define passf2_il_ps         pffft_w8_passf2_il_ps
-#define passf3_il_ps         pffft_w8_passf3_il_ps
-#define passf4_il_ps         pffft_w8_passf4_il_ps
-#define passf5_il_ps         pffft_w8_passf5_il_ps
-#define passf2_il_op_body    pffft_w8_passf2_il_op_body
-#define passf3_il_op_body    pffft_w8_passf3_il_op_body
-#define passf4_il_op_body    pffft_w8_passf4_il_op_body
-#define passf5_il_op_body    pffft_w8_passf5_il_op_body
-#define passf4_ol_body       pffft_w8_passf4_ol_body
-#define passf4_ol_ps         pffft_w8_passf4_ol_ps
-#define passf8_ol_ps         pffft_w8_passf8_ol_ps
-#define passf6_ol_ps         pffft_w8_passf6_ol_ps
-#define passf4_il_butterfly  pffft_w8_passf4_il_butterfly
-#define passf2_body          pffft_w8_passf2_body
-#define passf2_ip_ps         pffft_w8_passf2_ip_ps
-#define passf2_il_body       pffft_w8_passf2_il_body
-#define passf2_il_ip_ps      pffft_w8_passf2_il_ip_ps
-#define passf3_body          pffft_w8_passf3_body
-#define passf3_ip_ps         pffft_w8_passf3_ip_ps
-#define passf3_il_body       pffft_w8_passf3_il_body
-#define passf3_il_ip_ps      pffft_w8_passf3_il_ip_ps
-#define passf4_body          pffft_w8_passf4_body
-#define passf4_ip_ps         pffft_w8_passf4_ip_ps
-#define passf4_il_body       pffft_w8_passf4_il_body
-#define passf4_il_ip_ps      pffft_w8_passf4_il_ip_ps
-#define passf5_body          pffft_w8_passf5_body
-#define passf5_ip_ps         pffft_w8_passf5_ip_ps
-#define passf5_il_body       pffft_w8_passf5_il_body
-#define passf5_il_ip_ps      pffft_w8_passf5_il_ip_ps
+#define passf2_ps               pffft_w8_passf2_ps
+#define passf3_ps               pffft_w8_passf3_ps
+#define passf4_ps               pffft_w8_passf4_ps
+#define passf5_ps               pffft_w8_passf5_ps
+#define passf8_ps               pffft_w8_passf8_ps
+#define passf6_ps               pffft_w8_passf6_ps
+#define passf2_op_body          pffft_w8_passf2_op_body
+#define passf3_op_body          pffft_w8_passf3_op_body
+#define passf4_op_body          pffft_w8_passf4_op_body
+#define passf5_op_body          pffft_w8_passf5_op_body
+#define passf8_op_body          pffft_w8_passf8_op_body
+#define radf2_ps                pffft_w8_radf2_ps
+#define radb2_ps                pffft_w8_radb2_ps
+#define radf3_dc                pffft_w8_radf3_dc
+#define radf3_rows              pffft_w8_radf3_rows
+#define radf3_ps                pffft_w8_radf3_ps
+#define radb3_dc                pffft_w8_radb3_dc
+#define radb3_rows              pffft_w8_radb3_rows
+#define radb3_ps                pffft_w8_radb3_ps
+#define radf4_groups            pffft_w8_radf4_groups
+#define radf4_ps                pffft_w8_radf4_ps
+#define radb4_groups            pffft_w8_radb4_groups
+#define radb4_ps                pffft_w8_radb4_ps
+#define radf5_dc                pffft_w8_radf5_dc
+#define radf5_rows              pffft_w8_radf5_rows
+#define radf5_ps                pffft_w8_radf5_ps
+#define radb5_dc                pffft_w8_radb5_dc
+#define radb5_rows              pffft_w8_radb5_rows
+#define radb5_ps                pffft_w8_radb5_ps
+#define radf6_ps                pffft_w8_radf6_ps
+#define radb6_ps                pffft_w8_radb6_ps
+#define radf8_ps                pffft_w8_radf8_ps
+#define radb8_ps                pffft_w8_radb8_ps
+#define rfftf1_ps               pffft_w8_rfftf1_ps
+#define rfftb1_ps               pffft_w8_rfftb1_ps
+#define decompose               pffft_w8_decompose
+#define twiddle_cos_sin         pffft_w8_twiddle_cos_sin
+#define terminal_merge_plan     pffft_w8_terminal_merge_plan
+#define rffti1_ps               pffft_w8_rffti1_ps
+#define cffti1_ps               pffft_w8_cffti1_ps
+#define cffti1_factors          pffft_w8_cffti1_factors
+#define cfft_df_top             pffft_w8_cfft_df_top
+#define cfft_df_deep            pffft_w8_cfft_df_deep
+#define cfft_df_rev             pffft_w8_cfft_df_rev
+#define passb4_dit_body         pffft_w8_passb4_dit_body
+#define passb4_dit_ip_ps        pffft_w8_passb4_dit_ip_ps
+#define passb4_dit_op_ps        pffft_w8_passb4_dit_op_ps
+#define passb4_dit_ol_ps        pffft_w8_passb4_dit_ol_ps
+#define cfft_df_leaf_ps         pffft_w8_cfft_df_leaf_ps
+#define cfft_df_forward_ps      pffft_w8_cfft_df_forward_ps
+#define cfft_df_backward_ps     pffft_w8_cfft_df_backward_ps
+#define cfftf1_df_natural_ps    pffft_w8_cfftf1_df_natural_ps
+#define cfftb1_df_natural_ps    pffft_w8_cfftb1_df_natural_ps
+#define cfftf1_df_slices_ps     pffft_w8_cfftf1_df_slices_ps
+#define cfftb1_df_slices_ps     pffft_w8_cfftb1_df_slices_ps
+#define cfftf1_df_ps            pffft_w8_cfftf1_df_ps
+#define cfftb1_df_ps            pffft_w8_cfftb1_df_ps
+#define cfftf1_il_ps            pffft_w8_cfftf1_il_ps
+#define cfftf1_tail_ps          pffft_w8_cfftf1_tail_ps
+#define cfftf1_tail_ol_ps       pffft_w8_cfftf1_tail_ol_ps
+#define cfftf1_passes_ps        pffft_w8_cfftf1_passes_ps
+#define passf2_il_ps            pffft_w8_passf2_il_ps
+#define passf3_il_ps            pffft_w8_passf3_il_ps
+#define passf4_il_ps            pffft_w8_passf4_il_ps
+#define passf5_il_ps            pffft_w8_passf5_il_ps
+#define passf2_il_op_body       pffft_w8_passf2_il_op_body
+#define passf3_il_op_body       pffft_w8_passf3_il_op_body
+#define passf4_il_op_body       pffft_w8_passf4_il_op_body
+#define passf5_il_op_body       pffft_w8_passf5_il_op_body
+#define passf4_ol_body          pffft_w8_passf4_ol_body
+#define passf4_ol_ps            pffft_w8_passf4_ol_ps
+#define passf8_ol_ps            pffft_w8_passf8_ol_ps
+#define passf6_ol_ps            pffft_w8_passf6_ol_ps
+#define passf4_il_butterfly     pffft_w8_passf4_il_butterfly
+#define passf2_body             pffft_w8_passf2_body
+#define passf2_ip_ps            pffft_w8_passf2_ip_ps
+#define passf2_il_body          pffft_w8_passf2_il_body
+#define passf2_il_ip_ps         pffft_w8_passf2_il_ip_ps
+#define passf3_body             pffft_w8_passf3_body
+#define passf3_ip_ps            pffft_w8_passf3_ip_ps
+#define passf3_il_body          pffft_w8_passf3_il_body
+#define passf3_il_ip_ps         pffft_w8_passf3_il_ip_ps
+#define passf4_body             pffft_w8_passf4_body
+#define passf4_ip_ps            pffft_w8_passf4_ip_ps
+#define passf4_il_body          pffft_w8_passf4_il_body
+#define passf4_il_ip_ps         pffft_w8_passf4_il_ip_ps
+#define passf5_body             pffft_w8_passf5_body
+#define passf5_ip_ps            pffft_w8_passf5_ip_ps
+#define passf5_il_body          pffft_w8_passf5_il_body
+#define passf5_il_ip_ps         pffft_w8_passf5_il_ip_ps
+#define split_block_plan        pffft_w8_split_block_plan
+#define rfft_split_deinterleave pffft_w8_rfft_split_deinterleave
+#define rfft_split_interleave   pffft_w8_rfft_split_interleave
+#define radf_split_ps           pffft_w8_radf_split_ps
+#define radb_split_ps           pffft_w8_radb_split_ps
+#define rfftf_split_ps          pffft_w8_rfftf_split_ps
+#define rfftb_split2_ps         pffft_w8_rfftb_split2_ps
+#define rfftb_split1_ps         pffft_w8_rfftb_split1_ps
+#define rfftf_split2_ps         pffft_w8_rfftf_split2_ps
+#define rfftf_split1_ps         pffft_w8_rfftf_split1_ps
+#define rfftb_split_ps          pffft_w8_rfftb_split_ps
 
 /* [r0 i0 r1 i1 r2 i2 r3 i3], [r4 i4 .. r7 i7] <-> [r0 .. r7], [i0 .. i7] */
 #define W8_INTERLEAVE2(in1, in2, out1, out2)                                                                           \
@@ -999,13 +1010,72 @@ static NEVER_INLINE(void) pffft_w8_transform_complex_df(const PFFFT_Setup* setup
 }
 #endif
 
+#if PFFFT_SPLIT
+/* real transforms of a split setup: as pffft_transform_real_split of the
+   4-lane code */
+static NEVER_INLINE(void) pffft_w8_transform_real_split(const PFFFT_Setup* setup, const float* input, float* output,
+                                                        v4sf* scratch, pffft_direction_t direction, int ordered) {
+    const int Ncvec = setup->Ncvec, n = 2 * Ncvec, levels = -setup->df_levels;
+    const int odd = (setup->ifac[1] + levels) & 1; /* the parity of the steps */
+    int k, stack_allocate = scratch ? 1 : Ncvec * 2;
+    VLA_ARRAY_ON_STACK(v4sf, scratch_on_stack, stack_allocate);
+    const v4sf* vin = (const v4sf*)input;
+    const v4sf* e = (const v4sf*)setup->e;
+    v4sf* out = (v4sf*)output;
+    v4sf* work = scratch ? scratch : scratch_on_stack;
+    v4sf* a = (!odd && vin != out) ? out : work;
+    v4sf* b = a == out ? work : out;
+    v4sf *res, *dst;
+
+    assert(W8_ALIGNED16(input) && W8_ALIGNED16(output));
+    if (direction == PFFFT_FORWARD) {
+        res = rfftf_split_ps(n, vin, a, b, setup->twiddle, setup->ifac, levels);
+        dst = res == a ? b : a;
+        if (ordered) {
+            w8_real_finalize_ordered(Ncvec, res, dst, e);
+        } else {
+            w8_real_finalize(Ncvec, res, dst, e);
+        }
+    } else {
+        if (ordered) {
+            w8_real_preprocess_ordered(Ncvec, vin, a, e);
+        } else {
+            w8_real_preprocess(Ncvec, vin, a, e);
+        }
+        dst = rfftb_split_ps(n, a, b, setup->twiddle, setup->ifac, levels);
+    }
+    if (dst != out) {
+        for (k = 0; k < 2 * Ncvec; ++k) {
+            VST(out, k, VLD(dst, k));
+        }
+    }
+}
+#endif
+
+#if PFFFT_DEPTH_FIRST || PFFFT_SPLIT
+/* transforms of a setup with another schedule than the breadth-first one
+   (df_levels nonzero): as pffft_transform_scheduled of the 4-lane code */
+static NEVER_INLINE(void) pffft_w8_transform_scheduled(const PFFFT_Setup* setup, const float* input, float* output,
+                                                       v4sf* scratch, pffft_direction_t direction, int ordered) {
+#if PFFFT_DEPTH_FIRST
+    if (setup->df_levels > 0) {
+        pffft_w8_transform_complex_df(setup, input, output, scratch, direction, ordered);
+        return;
+    }
+#endif
+#if PFFFT_SPLIT
+    pffft_w8_transform_real_split(setup, input, output, scratch, direction, ordered); /* complex: not split */
+#endif
+}
+#endif
+
 W8_ENTRY(void)
 
 pffft_w8_transform(const PFFFT_Setup* setup, const float* input, float* output, float* work,
                    pffft_direction_t direction) {
-#if PFFFT_DEPTH_FIRST
+#if PFFFT_DEPTH_FIRST || PFFFT_SPLIT
     if (setup->df_levels) {
-        pffft_w8_transform_complex_df(setup, input, output, (v4sf*)work, direction, 0);
+        pffft_w8_transform_scheduled(setup, input, output, (v4sf*)work, direction, 0);
         W8_ZEROUPPER();
         return;
     }
@@ -1018,9 +1088,9 @@ W8_ENTRY(void)
 
 pffft_w8_transform_ordered(const PFFFT_Setup* setup, const float* input, float* output, float* work,
                            pffft_direction_t direction) {
-#if PFFFT_DEPTH_FIRST
+#if PFFFT_DEPTH_FIRST || PFFFT_SPLIT
     if (setup->df_levels) {
-        pffft_w8_transform_complex_df(setup, input, output, (v4sf*)work, direction, 1);
+        pffft_w8_transform_scheduled(setup, input, output, (v4sf*)work, direction, 1);
         W8_ZEROUPPER();
         return;
     }
@@ -1201,8 +1271,12 @@ W8_ENTRY(int) pffft_w8_zconvolve_zp(const PFFFT_Setup* s, const float* x, const 
 /* ---------------------------------------------------------------------- */
 /* setup                                                                  */
 
-/* requires pffft_wide_supports(N, transform); NULL only when an allocation fails */
-W8_ENTRY(PFFFT_Setup*) pffft_w8_new_setup(int N, pffft_transform_t transform, int depth_first) {
+/* requires pffft_wide_supports(N, transform); NULL only when an allocation
+   fails. depth_first: PFFFT_DF_*, split: PFFFT_SPLIT_* (pffft_setup.h),
+   split_max_bytes the split limit of PFFFT_SPLIT_AUTO for a second level */
+W8_ENTRY(PFFFT_Setup*)
+
+pffft_w8_new_setup(int N, pffft_transform_t transform, int depth_first, int split, unsigned long long split_max_bytes) {
     PFFFT_Setup* s;
     int k, m;
 #if !defined(PFFFT_WIDE_SEPARATE)
@@ -1273,6 +1347,19 @@ W8_ENTRY(PFFFT_Setup*) pffft_w8_new_setup(int N, pffft_transform_t transform, in
     }
     assert(m == N / W8_SIMD_SZ);
     (void)m;
+#if PFFFT_SPLIT
+    /* as pffft_split_levels of the 4-lane code, real setups only:
+       pffft_internal_new_setup() has checked the size for PFFFT_SPLIT_AUTO */
+    if (transform == PFFFT_REAL && split != PFFFT_SPLIT_OFF && s->ifac[1] > 2) {
+        s->df_levels = split == PFFFT_SPLIT_AUTO && s->ifac[1] > 3
+                               && 4ull * (unsigned long long)N / (unsigned)s->ifac[2] > split_max_bytes
+                           ? -2
+                           : -1;
+    }
+#else
+    (void)split;
+    (void)split_max_bytes;
+#endif
     return s;
 }
 
@@ -1366,6 +1453,17 @@ W8_ENTRY(PFFFT_Setup*) pffft_w8_new_setup(int N, pffft_transform_t transform, in
 #undef passf5_ip_ps
 #undef passf5_il_body
 #undef passf5_il_ip_ps
+#undef split_block_plan
+#undef rfft_split_deinterleave
+#undef rfft_split_interleave
+#undef radf_split_ps
+#undef radb_split_ps
+#undef rfftf_split_ps
+#undef rfftb_split2_ps
+#undef rfftb_split1_ps
+#undef rfftf_split2_ps
+#undef rfftf_split1_ps
+#undef rfftb_split_ps
 #undef v4sf
 
 #undef W8_ZEROUPPER

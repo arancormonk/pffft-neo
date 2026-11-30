@@ -13,8 +13,9 @@
   - Backend selection: deterministic, sizes the backend does not handle
     stay with the 4-lane implementation, and the default picks it only at
     the measured sizes of pffft_wide_sizes.h.
-  - Depth-first threshold of the 4-lane backend: by vendor through the
-    fake operations, and at the sizes around it on this CPU.
+  - Depth-first threshold of the 4-lane backend and the split limits
+    (PFFFT_SPLIT): by vendor through the fake operations, and at the sizes
+    around them on this CPU.
   - Alignment: the API promises only 16-byte aligned buffers. All eight
     transform modes and every spectral operation run with each distinct
     buffer (input, second operand, output, work) at 16 mod 32 bytes or 64-byte
@@ -33,6 +34,17 @@
 #define SIMD_SZ 4
 #include "pffft_pass_config.h"
 #include "pffft_wide_select.h"
+#include "pffft_split_select.h"
+static const int t_split = PFFFT_SPLIT;
+/* the split limits as pffft_split_max_bytes() must return them */
+#define T_SPLIT_LIMIT(x) ((long long)(x) < 0 ? ~0ull : (unsigned long long)(x))
+static const unsigned long long t_split_real[3] = {T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL),
+                                                   T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL),
+                                                   T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_AMD)};
+static const unsigned long long t_split_complex[3] = {T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX),
+                                                      T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL),
+                                                      T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD)};
+#undef T_SPLIT_LIMIT
 static const unsigned long long t_df_min_other = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES);
 static const unsigned long long t_df_min_intel = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL);
 static const unsigned long long t_df_min_amd = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_AMD);
@@ -1176,6 +1188,156 @@ test_size_table(int have_wide) {
     }
 }
 
+/* ---------------- split limits ---------------- */
+
+/* the split limit of pffft_split_max_bytes() for the vendor that a probe
+   of the fake CPU reports */
+static unsigned long long
+split_max_of(fake_cpu* f, pffft_transform_t t) {
+    pffft_x86_cpu_id id;
+    (void)probe(f, 1, &id);
+    check(!f->bad, "split limit: probe order", (int)f->max_leaf, 0);
+    return pffft_split_max_bytes(t, id.vendor);
+}
+
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
+/* 1 if the setup of N with these PFFFT_BACKEND_* flags is split, 0 if
+   not, -1 for a complex 8-lane setup (never split) */
+static int
+split_of(int N, pffft_transform_t t, int backend) {
+    PFFFT_Setup* s = pffft_internal_new_setup(N, t, backend);
+    int split;
+    if (!s) {
+        check(0, "split limit: setup", N, backend);
+        return 0;
+    }
+    split = t == PFFFT_COMPLEX && pffft_setup_simd_size(s) == 8 ? -1 : pffft_internal_split_levels(s) > 0;
+    pffft_destroy_setup(s);
+    return split;
+}
+
+/* whether the split may take the 4-lane plan of N: more than two passes
+   and, complex, not depth first at any size */
+static int
+split_plan(int N, pffft_transform_t t) {
+    PFFFT_Setup* s = pffft_internal_new_setup(N, t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_DEPTH_FIRST);
+    int count = 0, ok;
+    if (!s) {
+        return 0;
+    }
+    (void)pffft_internal_plan(s, &count);
+    ok = count > 2 && !pffft_internal_depth_first_levels(s);
+    pffft_destroy_setup(s);
+    return ok;
+}
+
+/* the next valid size from N up (up) or down whose plan the split may
+   take and, with not_wide, that the 8-lane backend does not support; 0 if
+   none in (0, 2^24] */
+static int
+split_size_from(int N, pffft_transform_t t, int up, int not_wide) {
+    for (; N > 0 && N <= (1 << 24); N += up ? 1 : -1) {
+        N = pffft_nearest_transform_size(N, t, up);
+        if (split_plan(N, t) && (!not_wide || !pffft_wide_supports(N, t))) {
+            return N;
+        }
+    }
+    return 0;
+}
+
+/* the default split on either side of the limit: with the 4-lane backend
+   forced, and as pffft_new_setup() picks it (complex 8-lane setups are not
+   split) */
+static void
+check_split_side(int N, pffft_transform_t t, int split, unsigned long long limit) {
+    const int d = split_of(N, t, PFFFT_BACKEND_AUTO);
+    check(split_of(N, t, PFFFT_BACKEND_NATIVE) == split, "split limit: 4-lane setup", N, (int)(limit >> 10));
+    check(d < 0 || d == split, "split limit: pffft_new_setup() setup", N, (int)(limit >> 10));
+}
+
+/* on this CPU, where the build splits: the largest size with an array not
+   larger than its vendor's limit (12 MiB real: equal) is not split, the
+   smallest above it is, and so is a real one above it that the 8-lane
+   backend does not support (whose setup probes the vendor itself) */
+static void
+test_split_limit_here(void) {
+    pffft_x86_cpu_ops ops;
+    pffft_x86_cpu_id id;
+    int k;
+    ops.cpuid = real_cpuid;
+    ops.xgetbv = real_xgetbv;
+    ops.ctx = NULL;
+    (void)pffft_x86_probe_wide(&ops, 0, &id);
+    printf("split limits (vendor %d):", id.vendor);
+    for (k = 0; k < 2; ++k) {
+        const pffft_transform_t t = k ? PFFFT_COMPLEX : PFFFT_REAL;
+        const unsigned long long limit = pffft_split_max_bytes(t, id.vendor);
+        const unsigned long long per = k ? 8 : 4; /* bytes per point */
+        int below, above, other;
+        if (!t_split || limit > per << 24) {
+            printf(" %s none up to 2^24 points;", k ? "complex" : "real");
+            continue;
+        }
+        below = limit / per ? split_size_from((int)(limit / per), t, 0, 0) : 0;
+        above = split_size_from((int)(limit / per) + 1, t, 1, 0);
+        other = k ? 0 : split_size_from((int)(limit / per) + 1, t, 1, 1);
+        if (below) {
+            check_split_side(below, t, 0, limit);
+        }
+        if (above) {
+            check_split_side(above, t, 1, limit);
+        }
+        if (other) {
+            check_split_side(other, t, 1, limit);
+        }
+        printf(" %s %llu KiB, at N = %d, %d, %d;", k ? "complex" : "real", limit >> 10, below, above, other);
+    }
+    printf("\n");
+}
+#endif
+
+/* The split limits by vendor, through the fake probe, real and complex;
+   then on this CPU, where the 8-lane backend runs (so that the build has
+   the CPU probe). */
+static void
+test_split_limits(int have_wide) {
+    const unsigned avx2 = PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2;
+    fake_cpu f;
+    int k;
+    for (k = 0; k < 2; ++k) {
+        const pffft_transform_t t = k ? PFFFT_COMPLEX : PFFFT_REAL;
+        const unsigned long long* want = k ? t_split_complex : t_split_real;
+        f = fake(intel_vendor, 0x000306C3u, ECX_ALL, avx2, 0x7, 0xd); /* Haswell */
+        check(split_max_of(&f, t) == want[PFFFT_SPLIT_CPU_INTEL], "split limit: Intel", 6, k);
+        f = fake(intel_vendor, 0x000206A7u, ECX_ALL & ~PFFFT_X86_ECX1_AVX, 0, 0x7, 0xd); /* no AVX */
+        check(split_max_of(&f, t) == want[PFFFT_SPLIT_CPU_INTEL], "split limit: Intel without AVX", 6, k);
+        f = fake(amd_vendor, 0x00A20F10u, ECX_ALL, avx2, 0x7, 0x10); /* Zen 3 */
+        check(split_max_of(&f, t) == want[PFFFT_SPLIT_CPU_AMD], "split limit: AMD", 0x19, k);
+        f = fake(amd_vendor, 0x00A20F10u, ECX_ALL, avx2, 0x7, 0x10);
+        f.vendor[0] = 0x6f677948u; /* "Hygo..." */
+        check(split_max_of(&f, t) == want[PFFFT_SPLIT_CPU_OTHER], "split limit: other vendor", 0x19, k);
+        f = fake(intel_vendor, 0x000206A7u, ECX_ALL, avx2, 0x7, 0x6); /* max leaf 6: vendor not decoded */
+        check(split_max_of(&f, t) == want[PFFFT_SPLIT_CPU_OTHER], "split limit: max leaf 6", 6, k);
+    }
+    /* the size rule: equality stays unsplit; PFFFT_SPLIT_ON and _OFF stay */
+    check(pffft_split_by_size(1024, PFFFT_REAL, PFFFT_SPLIT_AUTO, 4096) == PFFFT_SPLIT_OFF, "split limit: equal", 1024,
+          0);
+    check(pffft_split_by_size(1024, PFFFT_REAL, PFFFT_SPLIT_AUTO, 4095) == PFFFT_SPLIT_AUTO, "split limit: above", 1024,
+          0);
+    check(pffft_split_by_size(1024, PFFFT_COMPLEX, PFFFT_SPLIT_AUTO, 8191) == PFFFT_SPLIT_AUTO,
+          "split limit: complex above", 1024, 0);
+    check(pffft_split_by_size(1024, PFFFT_REAL, PFFFT_SPLIT_ON, ~0ull) == PFFFT_SPLIT_ON, "split limit: forced", 1024,
+          0);
+    check(pffft_split_by_size(1024, PFFFT_REAL, PFFFT_SPLIT_OFF, 0) == PFFFT_SPLIT_OFF, "split limit: off", 1024, 0);
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
+    if (have_wide) {
+        test_split_limit_here();
+    }
+#else
+    (void)have_wide;
+#endif
+}
+
 /* ---------------- alignment ---------------- */
 
 #define GUARD       64 /* floats of guard region on each side */
@@ -1323,10 +1485,10 @@ static int alignment_cases;
    or not, compared bitwise with the same op on separate 64-byte aligned
    buffers holding the same values. */
 static void
-test_alignment_size(int N, pffft_transform_t t) {
+test_alignment_size(int N, pffft_transform_t t, int backend) {
     const int real = t == PFFFT_REAL, nf = real ? N : 2 * N;
     const size_t nbytes = sizeof(float) * (size_t)nf;
-    PFFFT_Setup* s = pffft_internal_new_setup(N, t, PFFFT_BACKEND_W8);
+    PFFFT_Setup* s = pffft_internal_new_setup(N, t, backend);
     float *x = (float*)pffft_aligned_malloc(nbytes), *y = (float*)pffft_aligned_malloc(nbytes);
     float* z = (float*)pffft_aligned_malloc(nbytes);
     float *ra = (float*)pffft_aligned_malloc(nbytes), *rb = (float*)pffft_aligned_malloc(nbytes);
@@ -1335,6 +1497,9 @@ test_alignment_size(int N, pffft_transform_t t) {
     if (!s || !x || !y || !z || !ra || !rb || !ref || !work) {
         check(0, "alignment: setup/allocation", N, (int)t);
         goto done;
+    }
+    if (backend & PFFFT_BACKEND_SPLIT) {
+        check(pffft_internal_split_levels(s) == t_split, "alignment: split setup", N, (int)t);
     }
     fill(x, nf, 1u + (unsigned)N);
     fill(y, nf, 7u + (unsigned)N);
@@ -1426,10 +1591,17 @@ test_alignment(void) {
     static const int real_sizes[] = {128, 384, 640, 2048, 3072, 3840, 8192};
     size_t i;
     for (i = 0; i < sizeof complex_sizes / sizeof complex_sizes[0]; ++i) {
-        test_alignment_size(complex_sizes[i], PFFFT_COMPLEX);
+        test_alignment_size(complex_sizes[i], PFFFT_COMPLEX, PFFFT_BACKEND_W8);
     }
     for (i = 0; i < sizeof real_sizes / sizeof real_sizes[0]; ++i) {
-        test_alignment_size(real_sizes[i], PFFFT_REAL);
+        test_alignment_size(real_sizes[i], PFFFT_REAL, PFFFT_BACKEND_W8);
+    }
+    /* split real setups (PFFFT_SPLIT): the plans have more than two
+       passes from 384 points on, and their blocks' plans, without the
+       first factor, have an even number of passes (384: 4, 4, 3; 640;
+       8192) or an odd one (2048: 4, 4, 4, 4; 3072; 3840: 4, 3, 5, 8) */
+    for (i = 1; i < sizeof real_sizes / sizeof real_sizes[0]; ++i) {
+        test_alignment_size(real_sizes[i], PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_SPLIT);
     }
     printf("alignment: %d cases\n", alignment_cases);
 }
@@ -1542,6 +1714,7 @@ main(void) {
     test_size_table(have_wide);
     test_prefetch_setup();
     test_df_thresholds(have_wide);
+    test_split_limits(have_wide);
     if (have_wide) {
         test_wide_plan();
         test_alignment();

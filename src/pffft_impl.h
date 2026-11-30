@@ -189,7 +189,8 @@ void pffft_cplx_preprocess(int n, const v4sf* in, v4sf* out, const v4sf* e);
 #define FUNC_ZCONVERT_ZP          pffft_native_zconvert_zp
 #define FUNC_ZCONVOLVE_ZP         pffft_native_zconvolve_zp
 #define FUNC_ZCONVOLVE_SCALE      pffft_native_zconvolve_scale
-PFFFT_Setup* pffft_native_new_setup(int N, pffft_transform_t transform, int depth_first);
+PFFFT_Setup* pffft_native_new_setup(int N, pffft_transform_t transform, int depth_first, int split,
+                                    unsigned long long split_max_bytes);
 void pffft_native_destroy_setup(PFFFT_Setup* setup);
 void pffft_native_transform(const PFFFT_Setup* setup, const float* input, float* output, float* work,
                             pffft_direction_t direction);
@@ -211,7 +212,8 @@ void pffft_native_transform_ordered_pf(const PFFFT_Setup* setup, const float* in
                                        pffft_direction_t direction);
 #endif
 #else
-PFFFT_Setup* pffft_native_new_setup(int N, pffft_transform_t transform, int depth_first);
+PFFFT_Setup* pffft_native_new_setup(int N, pffft_transform_t transform, int depth_first, int split,
+                                    unsigned long long split_max_bytes);
 #define FUNC_NEW_SETUP            pffft_native_new_setup
 #define FUNC_DESTROY              pffft_destroy_setup
 #define FUNC_TRANSFORM_UNORDRD    pffft_transform
@@ -258,7 +260,12 @@ pffft_setup_simd_size(const PFFFT_Setup* setup) {
 
 int
 pffft_internal_depth_first_levels(const PFFFT_Setup* setup) {
-    return setup->df_levels;
+    return setup->df_levels > 0 ? setup->df_levels : 0;
+}
+
+int
+pffft_internal_split_levels(const PFFFT_Setup* setup) {
+    return setup->df_levels < 0 ? -setup->df_levels : 0;
 }
 
 const int*
@@ -276,9 +283,20 @@ pffft_backend_depth_first(int backend) {
                                                      : PFFFT_DF_AUTO;
 }
 
+/* the PFFFT_SPLIT_* value of the PFFFT_BACKEND_* flags: PFFFT_BACKEND_SPLIT
+   wins over PFFFT_BACKEND_NO_SPLIT and PFFFT_BACKEND_BREADTH_FIRST, which
+   leave a setup unsplit */
+static int
+pffft_backend_split(int backend) {
+    return (backend & PFFFT_BACKEND_SPLIT)                                      ? PFFFT_SPLIT_ON
+           : (backend & (PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_BREADTH_FIRST)) ? PFFFT_SPLIT_OFF
+                                                                                : PFFFT_SPLIT_AUTO;
+}
+
 /* the flags added to a PFFFT_BACKEND_* backend */
 #define PFFFT_BACKEND_MODIFIERS                                                                                        \
-    (PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH | PFFFT_BACKEND_NO_PREFETCH)
+    (PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH | PFFFT_BACKEND_NO_PREFETCH      \
+     | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT)
 
 /* the prefetch mode of the PFFFT_BACKEND_* flags: 1 forced on, -1 off, 0
    as pffft_new_setup() picks it */
@@ -342,6 +360,23 @@ pffft_internal_arm_class(void) {
 #endif
 }
 
+#include "pffft_split_select.h"
+
+#if PFFFT_ARM_CPU_PROBE
+/* the split limits' kind of an Arm class (PFFFT_ARM_CLASS_*) */
+static int
+pffft_arm_split_kind(int cls) {
+    return cls == PFFFT_ARM_CLASS_A53 ? PFFFT_SPLIT_CPU_ARM_A53 : PFFFT_SPLIT_CPU_OTHER;
+}
+#endif
+
+/* the split limit that pffft_internal_new_setup_split() replaces the CPU's
+   with, if 'given' */
+typedef struct {
+    int given;
+    unsigned long long max_bytes;
+} pffft_split_limit;
+
 #if PFFFT_WIDE
 
 #include "pffft_wide_select.h"
@@ -382,11 +417,13 @@ pffft_x86_cpuid(void* ctx, unsigned leaf, unsigned subleaf, unsigned* r) {
 /* a setup of the native implementation, with PFFFT_SETUP_PF as
    'prefetch' (pffft_backend_prefetch()) asks */
 static PFFFT_Setup*
-pffft_native_setup(int N, pffft_transform_t transform, int depth_first, int prefetch) {
-    PFFFT_Setup* s = pffft_native_new_setup(N, transform, depth_first);
+pffft_native_setup(int N, pffft_transform_t transform, int depth_first, int split, unsigned long long split_max_bytes,
+                   int prefetch) {
+    PFFFT_Setup* s = pffft_native_new_setup(N, transform, depth_first, split, split_max_bytes);
 #if PFFFT_PREFETCH
-    /* depth-first setups run other passes (pffft_passes_impl.h) */
-    if (s && prefetch >= 0 && !s->df_levels) {
+    /* depth-first setups run other passes (pffft_passes_impl.h); split
+       ones prefetch as the others do */
+    if (s && prefetch >= 0 && s->df_levels <= 0) {
         if (prefetch > 0) {
             s->kind |= PFFFT_SETUP_PF;
         } else {
@@ -487,11 +524,11 @@ pffft_x86_this_vendor(void) {
    radix-4 pass at most, and where that comes first, the plan is 4 or 4,
    6, too short for the depth-first schedule (cfft_df_top()). */
 static int
-pffft_native_df(int N, pffft_transform_t transform, int depth_first, int vendor) {
+pffft_native_df(int N, pffft_transform_t transform, int depth_first, int* vendor) {
     if (!PFFFT_DEPTH_FIRST || depth_first != PFFFT_DF_AUTO || transform != PFFFT_COMPLEX || N <= 0) {
         return depth_first;
     }
-    if (vendor < 0) {
+    if (*vendor < 0) {
         if (!pffft_wide_supports(N, transform)) {
             return PFFFT_DF_OFF;
         }
@@ -505,35 +542,74 @@ pffft_native_df(int N, pffft_transform_t transform, int depth_first, int vendor)
         if (bytes >= intel && bytes >= amd && bytes >= other) {
             return depth_first;
         }
-        vendor = pffft_x86_this_vendor();
+        *vendor = pffft_x86_this_vendor();
     }
-    return pffft_df_by_size(N, transform, depth_first, pffft_df_min_bytes_native(vendor));
+    return pffft_df_by_size(N, transform, depth_first, pffft_df_min_bytes_native(*vendor));
 }
 
-PFFFT_Setup*
-pffft_internal_new_setup(int N, pffft_transform_t transform, int backend) {
+#if PFFFT_X86_VENDOR_OTHER != PFFFT_SPLIT_CPU_OTHER || PFFFT_X86_VENDOR_INTEL != PFFFT_SPLIT_CPU_INTEL                 \
+    || PFFFT_X86_VENDOR_AMD != PFFFT_SPLIT_CPU_AMD
+#error "the split limits' CPU kinds must be the x86 vendors"
+#endif
+
+/* split for a setup of N (pffft_split_by_size()) by 'limit' if given,
+   else by the limit of the CPU's vendor, which *max_bytes receives (for a
+   second level). *vendor: PFFFT_X86_VENDOR_*, or -1 if the CPU has not
+   been probed yet; then it is, if the decision depends on it: for an
+   array larger than the smallest limit (PFFFT_SPLIT_AUTO). */
+static int
+pffft_x86_split(int N, pffft_transform_t transform, int split, const pffft_split_limit* limit, int* vendor,
+                unsigned long long* max_bytes) {
+    *max_bytes = ~0ull;
+    if (!PFFFT_SPLIT || split != PFFFT_SPLIT_AUTO || N <= 0) {
+        return split;
+    }
+    if (limit->given) {
+        *max_bytes = limit->max_bytes;
+    } else {
+        if (*vendor < 0) {
+            const unsigned long long bytes = pffft_array_bytes(N, transform);
+            if (bytes <= pffft_split_max_bytes(transform, PFFFT_SPLIT_CPU_INTEL)
+                && bytes <= pffft_split_max_bytes(transform, PFFFT_SPLIT_CPU_AMD)
+                && bytes <= pffft_split_max_bytes(transform, PFFFT_SPLIT_CPU_OTHER)) {
+                return PFFFT_SPLIT_OFF;
+            }
+            *vendor = pffft_x86_this_vendor();
+        }
+        *max_bytes = pffft_split_max_bytes(transform, *vendor);
+    }
+    return pffft_split_by_size(N, transform, split, *max_bytes);
+}
+
+static PFFFT_Setup*
+pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pffft_split_limit* limit) {
     const int depth_first = pffft_backend_depth_first(backend), prefetch = pffft_backend_prefetch(backend);
+    int split = pffft_backend_split(backend);
     int vendor = -1; /* PFFFT_X86_VENDOR_* once the CPU is probed */
+    unsigned long long max_bytes;
+    int df;
     backend &= ~PFFFT_BACKEND_MODIFIERS;
     if (backend != PFFFT_BACKEND_NATIVE) {
         unsigned long long l2 = 0;
         const int cls = pffft_wide_supports(N, transform) ? pffft_wide_cpu_class(&l2, &vendor) : -1;
         const int w8_df = pffft_df_by_size(N, transform, depth_first, PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE);
-        if (backend == PFFFT_BACKEND_W8) {
-            return cls >= 0 ? pffft_w8_new_setup(N, transform, w8_df) : NULL;
-        }
-        /* an allocation failure is reported, not retried with the other backend */
+        int w8 = cls >= 0 && backend == PFFFT_BACKEND_W8;
 #if defined(PFFFT_WIDE_ALL_SIZES)
         /* benchmarking: every supported size on every capable CPU */
-        if (cls >= 0) {
-            return pffft_w8_new_setup(N, transform, w8_df);
-        }
+        w8 = cls >= 0;
 #endif
-        if (cls >= 0 && pffft_wide_default(N, transform, cls, l2)) {
-            return pffft_w8_new_setup(N, transform, w8_df);
+        if (backend == PFFFT_BACKEND_W8 && cls < 0) {
+            return NULL;
+        }
+        if (w8 || (cls >= 0 && pffft_wide_default(N, transform, cls, l2))) {
+            /* an allocation failure is reported, not retried with the other backend */
+            split = pffft_x86_split(N, transform, split, limit, &vendor, &max_bytes);
+            return pffft_w8_new_setup(N, transform, w8_df, split, max_bytes);
         }
     }
-    return pffft_native_setup(N, transform, pffft_native_df(N, transform, depth_first, vendor), prefetch);
+    df = pffft_native_df(N, transform, depth_first, &vendor);
+    split = pffft_x86_split(N, transform, split, limit, &vendor, &max_bytes);
+    return pffft_native_setup(N, transform, df, split, max_bytes, prefetch);
 }
 
 void
@@ -651,32 +727,73 @@ pffft_zconvolve_zp(const PFFFT_Setup* setup, const float* dft_x, const float* df
 /* without the 8-lane backend's CPU probe no prefetching passes either
    (PFFFT_PREFETCH) */
 static PFFFT_Setup*
-pffft_native_setup(int N, pffft_transform_t transform, int depth_first, int prefetch) {
+pffft_native_setup(int N, pffft_transform_t transform, int depth_first, int split, unsigned long long split_max_bytes,
+                   int prefetch) {
     (void)prefetch;
-    return pffft_native_new_setup(N, transform, depth_first);
+    return pffft_native_new_setup(N, transform, depth_first, split, split_max_bytes);
 }
 
-PFFFT_Setup*
-pffft_internal_new_setup(int N, pffft_transform_t transform, int backend) {
+static PFFFT_Setup*
+pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pffft_split_limit* limit) {
     const int depth_first = pffft_backend_depth_first(backend), prefetch = pffft_backend_prefetch(backend);
-    unsigned long long df_min_bytes = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES); /* other CPUs */
+    int split = pffft_backend_split(backend);
+    /* the values of other CPUs, unless the probe finds a class */
+    unsigned long long df_min_bytes = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES);
+    unsigned long long max_bytes =
+        limit->given ? limit->max_bytes : pffft_split_max_bytes(transform, PFFFT_SPLIT_CPU_OTHER);
     backend &= ~PFFFT_BACKEND_MODIFIERS;
     if (backend == PFFFT_BACKEND_W8) {
         return NULL;
     }
-#if PFFFT_ARM_CPU_PROBE && PFFFT_DEPTH_FIRST
-    /* the threshold of the system's class, where it decides the schedule:
-       a valid size between the thresholds whose plan can run depth first
-       (no scan for, say, 96000 points, whose plan starts with radix 5) */
-    if (pffft_arm_class_needed(N, transform, depth_first) && pffft_is_valid_size(N, transform)
-        && pffft_df_levels(N, PFFFT_DF_AUTO) > 0) {
-        df_min_bytes = pffft_arm_row(pffft_arm_this_class())->df_min_bytes;
+#if PFFFT_ARM_CPU_PROBE
+    {
+        /* the values of the system's class, where they decide the schedule:
+           a valid size between the thresholds of the classes whose plan
+           can run depth first (no scan for, say, 96000 points, whose plan
+           starts with radix 5), and for the split a valid size between the
+           limits of the classes whose plan the split takes (real, or not
+           depth first) */
+        const int valid = pffft_is_valid_size(N, transform);
+#if PFFFT_DEPTH_FIRST
+        const int df_plan = valid && transform == PFFFT_COMPLEX && pffft_df_levels(N, PFFFT_DF_AUTO) > 0;
+#else
+        const int df_plan = 0;
+#endif
+        const int df_needed = df_plan && pffft_arm_class_needed(N, transform, depth_first);
+        const int split_needed =
+            valid && !df_plan && !limit->given
+            && pffft_split_kind_needed(N, transform, split, PFFFT_SPLIT_CPU_OTHER, PFFFT_SPLIT_CPU_ARM_A53);
+        if (df_needed || split_needed) {
+            const int cls = pffft_arm_this_class();
+            if (df_needed) {
+                df_min_bytes = pffft_arm_row(cls)->df_min_bytes;
+            }
+            if (split_needed) {
+                max_bytes = pffft_split_max_bytes(transform, pffft_arm_split_kind(cls));
+            }
+        }
     }
 #endif
-    return pffft_native_setup(N, transform, pffft_df_by_size(N, transform, depth_first, df_min_bytes), prefetch);
+    split = pffft_split_by_size(N, transform, split, max_bytes);
+    return pffft_native_setup(N, transform, pffft_df_by_size(N, transform, depth_first, df_min_bytes), split, max_bytes,
+                              prefetch);
 }
 
 #endif /* PFFFT_WIDE */
+
+PFFFT_Setup*
+pffft_internal_new_setup(int N, pffft_transform_t transform, int backend) {
+    const pffft_split_limit cpu = {0, 0};
+    return pffft_new_setup_with(N, transform, backend, &cpu);
+}
+
+PFFFT_Setup*
+pffft_internal_new_setup_split(int N, pffft_transform_t transform, int backend, unsigned long long max_bytes) {
+    pffft_split_limit limit;
+    limit.given = 1;
+    limit.max_bytes = max_bytes;
+    return pffft_new_setup_with(N, transform, backend, &limit);
+}
 
 PFFFT_Setup*
 pffft_new_setup(int N, pffft_transform_t transform) {

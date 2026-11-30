@@ -475,6 +475,60 @@ static const t_thr_case* const t_thr_cases[] = {&t_thr_case_1, &t_thr_case_2, &t
                                                 &t_thr_case_4, &t_thr_case_5, &t_thr_case_6,
                                                 &t_thr_case_7, &t_thr_case_8, &t_thr_case_9};
 
+/* PFFFT_SPLIT: the default and an expression of value 0; the split
+   limits: the defaults, a build's value for every vendor, a vendor's own
+   value over it. */
+typedef struct {
+    const char* what;
+    int split;                          /* the value the switch must have */
+    const char* text;                   /* its expansion */
+    long long real[3], cplx[3];         /* the limits they must have: other, Intel, AMD */
+    long long got_real[3], got_cplx[3]; /* their values */
+    long long real_intel_twice;         /* 2 * X */
+} t_split_case;
+
+#define T_SPLIT_CAPTURE(what, split, r0, r1, r2, c0, c1, c2)                                                           \
+    {what,                                                                                                             \
+     split,                                                                                                            \
+     T_STR(PFFFT_SPLIT),                                                                                               \
+     {r0, r1, r2},                                                                                                     \
+     {c0, c1, c2},                                                                                                     \
+     {(long long)(PFFFT_SPLIT_MAX_BYTES_REAL), (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL),                          \
+      (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_AMD)},                                                                    \
+     {(long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX), (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL),                    \
+      (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD)},                                                                 \
+     2 * PFFFT_SPLIT_MAX_BYTES_REAL_INTEL}
+
+#undef PFFFT_PASS_CONFIG_H
+#undef PFFFT_SPLIT
+#undef PFFFT_SPLIT_MAX_BYTES_REAL
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_INTEL
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD
+#include "pffft_pass_config.h"
+static const t_split_case t_split_case_1 =
+    T_SPLIT_CAPTURE("split, default", 1, -1, 20000LL * 1024, 18000000LL, -1, 18000LL * 1024, 12800LL * 1024);
+
+#undef PFFFT_PASS_CONFIG_H
+#undef PFFFT_SPLIT
+#undef PFFFT_SPLIT_MAX_BYTES_REAL
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_INTEL
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD
+#define PFFFT_SPLIT                       1 ? 0 : 1
+// NOLINTNEXTLINE(bugprone-macro-parentheses) -- deliberately unparenthesized build definition.
+#define PFFFT_SPLIT_MAX_BYTES_REAL        4096 + 4096
+#define PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD 0
+#include "pffft_pass_config.h"
+static const t_split_case t_split_case_2 =
+    T_SPLIT_CAPTURE("split 1 ? 0 : 1, real 4096 + 4096, complex AMD 0", 0, 8192, 8192, 8192, -1, 18000LL * 1024, 0);
+
+static const t_split_case* const t_split_cases[] = {&t_split_case_1, &t_split_case_2};
+
 static const t_case* const t_cases[] = {
     &t_case_1, &t_case_2, &t_case_3, &t_case_4, &t_case_5, &t_case_6, &t_case_7, &t_case_8, &t_case_9, &t_case_10,
 };
@@ -554,6 +608,22 @@ t_check_thr_case(const t_thr_case* c) {
     return fails;
 }
 
+static int
+t_check_split_case(const t_split_case* c) {
+    static const char* const vendor[3] = {"", "_INTEL", "_AMD"};
+    char check[64];
+    int fails = 0, k;
+    fails += t_text(c->what, "PFFFT_SPLIT", c->text, c->split);
+    for (k = 0; k < 3; ++k) {
+        (void)snprintf(check, sizeof check, "PFFFT_SPLIT_MAX_BYTES_REAL%s", vendor[k]);
+        fails += t_ll(c->what, check, c->got_real[k], c->real[k]);
+        (void)snprintf(check, sizeof check, "PFFFT_SPLIT_MAX_BYTES_COMPLEX%s", vendor[k]);
+        fails += t_ll(c->what, check, c->got_cplx[k], c->cplx[k]);
+    }
+    fails += t_ll(c->what, "2 * PFFFT_SPLIT_MAX_BYTES_REAL_INTEL", c->real_intel_twice, 2 * c->real[1]);
+    return fails;
+}
+
 int
 main(void) {
     int fails = 0;
@@ -568,12 +638,15 @@ main(void) {
     for (i = 0; i < sizeof(t_thr_cases) / sizeof(t_thr_cases[0]); ++i) {
         fails += t_check_thr_case(t_thr_cases[i]);
     }
+    for (i = 0; i < sizeof(t_split_cases) / sizeof(t_split_cases[0]); ++i) {
+        fails += t_check_split_case(t_split_cases[i]);
+    }
     if (fails) {
         printf("%d check(s) failed\n", fails);
         return 1;
     }
     printf("all checks passed (%d cases)\n",
            (int)(sizeof(t_cases) / sizeof(t_cases[0]) + sizeof(t_df_cases) / sizeof(t_df_cases[0])
-                 + sizeof(t_thr_cases) / sizeof(t_thr_cases[0])));
+                 + sizeof(t_thr_cases) / sizeof(t_thr_cases[0]) + sizeof(t_split_cases) / sizeof(t_split_cases[0])));
     return 0;
 }

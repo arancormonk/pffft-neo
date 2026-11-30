@@ -39,12 +39,22 @@
     layout, real transforms are not changed. Forward results keep their
     bits, backward ones differ in the last bits.
 
+  PFFFT_SPLIT
+    Real transforms, and complex ones whose plan the depth-first schedule
+    does not take (4 lanes), on the four-lane and eight-lane backends
+    (complex: four lanes only), larger than PFFFT_SPLIT_MAX_BYTES_REAL or
+    ..._COMPLEX (by CPU vendor, below): the transform is split at its
+    first factor p into p transforms of contiguous blocks, each finished
+    while it is in the cache, and the pass of that factor over the whole
+    buffer (pffft_passes_impl.h has the details). Spectra keep their
+    layout, results keep their bits.
+
   Defaults: all 1 on every target and backend, except the terminal
   radix-8 pass on the single-lane scalar build (SIMD_SZ == 1), where it is
   0: complex transforms measured slower with it there, while real
   transforms gained. Define PFFFT_TERMINAL_RADIX8=1 to enable it there.
-  The in-place first pass and the depth-first passes apply to the
-  four-lane and eight-lane backends.
+  The in-place first pass, the depth-first passes and the split apply to
+  the four-lane and eight-lane backends.
 
   The compiler may define any switch to an integer constant expression
   evaluating to 0 or 1. This header normalizes it to that literal value.
@@ -75,6 +85,9 @@
 #endif
 #ifndef PFFFT_DEPTH_FIRST
 #define PFFFT_DEPTH_FIRST 1
+#endif
+#ifndef PFFFT_SPLIT
+#define PFFFT_SPLIT 1
 #endif
 
 /* PFFFT_REAL_RADIX6_MAX_BYTES, PFFFT_REAL_RADIX6_MAX_BYTES_WIDE: with
@@ -210,6 +223,103 @@
 #define PFFFT_DEPTH_FIRST_TILE 4
 #endif
 
+/* Tuning of PFFFT_SPLIT, integer constant expressions too.
+   PFFFT_SPLIT_MAX_BYTES_REAL and ..._COMPLEX: the largest array, 4 N
+   bytes of a real transform and 8 N of a complex one, that
+   pffft_new_setup() leaves unsplit; a larger one is split where its plan
+   allows (more than two passes; complex plans also not depth first, see
+   PFFFT_DEPTH_FIRST). PFFFT_SPLIT_NEVER: none; 0: every one. With ..._INTEL
+   and ..._AMD, the values for those CPU vendors, chosen as the depth-first
+   thresholds are, with ..._ARM_A53 those of Cortex-A53 and A55 systems
+   (pffft_cpu_arm.h; none until measured); the ones without a suffix apply
+   to other CPUs and to builds without a CPU probe, and a build that
+   defines one sets it for every kind of CPU that it does not define a
+   value of its own for. The same values apply to 4 and 8 lanes.
+
+   A split adds a sweep over the buffer (forward: the blocks are gathered
+   first; backward: their results are put back in place), which costs more
+   than it saves while the breadth-first schedule's two buffers still fit
+   in the last-level cache. A split in-place transform also copies its
+   result once when the plan's pass count is odd (with one level), which
+   the breadth-first one does not. Where an array is larger than the
+   limit by a whole first factor, so that a block is too, the blocks are
+   split once more. Measured against the breadth-first schedule of the
+   same setup, in every mode (forward and backward, ordered or not, in
+   place or not), at real arrays of 8 to 32 MiB and complex ones of 10 to
+   30 MiB, with 4 and 8 lanes:
+   - Haswell (Xeon E5-2697 v3, 35 MiB of L3), with the prefetching passes
+     on both sides: with an even pass count real arrays took 2% to 8% less
+     time (geometric mean over the modes) at 13.5 to 16 MiB, forward up to
+     4% more at 13.5 MiB, and 11% to 26% less from 16.9 to 32 MiB in every
+     mode; below 12.5 MiB up to 15% more in place. With an odd pass count
+     the in-place modes took up to 7.5% more until 17.2 MiB and up to 2.7%
+     until 19.5 MiB. Complex arrays lose up to 13% in place up to 15 MiB
+     and up to 5.9% at 16.5 and 17.6 MiB (odd pass counts), and gain 8% to
+     23% (geometric mean over the modes) from 16.9 MiB on. The limits are
+     those above which every measured size gained in every mode, up to
+     2%: 20000 KiB real, 18000 KiB complex.
+   - Zen 3 (Ryzen 9 5950X, 32 MiB of L3 per eight cores, with other work
+     on the machine): real arrays lose up to 17% (geometric mean) to 12.5
+     MiB, gain from 14 MiB, except at 17.2 MiB (4500000 points, a radix-3
+     first pass and an odd pass count: 1 to 10% more); complex arrays lose
+     up to 4% to 11.25 MiB and gain 7% to 46% from 13.5 MiB. Limits: real
+     the 17.2 MiB of 4500000 points, complex 12800 KiB.
+   - Other CPUs, the Arm classes included: none, until measured.
+   The second level, against one: real arrays of 128 MiB took 21% to 30%
+   less time on both CPUs (one level alone 0 to 7% more than none), 256
+   MiB 11% to 24% less (Haswell with 4 lanes and its prefetches: the same,
+   both levels together about 2% more than none), complex ones of 96 and
+   120 MiB 16% to 26% less. Below, where the blocks are under the limits,
+   two levels would take 7% (Haswell) to 14% (Zen 3) less than one at 64
+   MiB real, 10% more at 32 MiB real, and 1% to 3% less (Zen 3) or 6% more
+   (Haswell) at 36 and 60 MiB complex. */
+#define PFFFT_SPLIT_NEVER (-1)
+#if defined(PFFFT_SPLIT_MAX_BYTES_REAL)
+/* the build's value, for every vendor that has none of its own */
+#ifndef PFFFT_SPLIT_MAX_BYTES_REAL_INTEL
+#define PFFFT_SPLIT_MAX_BYTES_REAL_INTEL (PFFFT_SPLIT_MAX_BYTES_REAL)
+#endif
+#ifndef PFFFT_SPLIT_MAX_BYTES_REAL_AMD
+#define PFFFT_SPLIT_MAX_BYTES_REAL_AMD (PFFFT_SPLIT_MAX_BYTES_REAL)
+#endif
+#ifndef PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53
+#define PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53 (PFFFT_SPLIT_MAX_BYTES_REAL)
+#endif
+#else
+#define PFFFT_SPLIT_MAX_BYTES_REAL PFFFT_SPLIT_NEVER
+#ifndef PFFFT_SPLIT_MAX_BYTES_REAL_INTEL
+#define PFFFT_SPLIT_MAX_BYTES_REAL_INTEL (20000 * 1024)
+#endif
+#ifndef PFFFT_SPLIT_MAX_BYTES_REAL_AMD
+#define PFFFT_SPLIT_MAX_BYTES_REAL_AMD (4500000 * 4)
+#endif
+#ifndef PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53
+#define PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53 PFFFT_SPLIT_NEVER
+#endif
+#endif
+#if defined(PFFFT_SPLIT_MAX_BYTES_COMPLEX)
+#ifndef PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL
+#define PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL (PFFFT_SPLIT_MAX_BYTES_COMPLEX)
+#endif
+#ifndef PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD
+#define PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD (PFFFT_SPLIT_MAX_BYTES_COMPLEX)
+#endif
+#ifndef PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53
+#define PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53 (PFFFT_SPLIT_MAX_BYTES_COMPLEX)
+#endif
+#else
+#define PFFFT_SPLIT_MAX_BYTES_COMPLEX PFFFT_SPLIT_NEVER
+#ifndef PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL
+#define PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL (18000 * 1024)
+#endif
+#ifndef PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD
+#define PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD (12800 * 1024)
+#endif
+#ifndef PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53
+#define PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53 PFFFT_SPLIT_NEVER
+#endif
+#endif
+
 /* A definition of the build may be any expression, without parentheses
    (-DPFFFT_TERMINAL_RADIX8=0?0:1): checked in parentheses, then redefined
    as the literal 0 or 1, so that every later use (#if X && ..., and the
@@ -243,6 +353,22 @@
 #else
 #undef PFFFT_DEPTH_FIRST
 #define PFFFT_DEPTH_FIRST 0
+#endif
+#if (PFFFT_SPLIT) != 0 && (PFFFT_SPLIT) != 1
+#error "PFFFT_SPLIT must be 0 or 1"
+#endif
+#if (PFFFT_SPLIT)
+#undef PFFFT_SPLIT
+#define PFFFT_SPLIT 1
+#else
+#undef PFFFT_SPLIT
+#define PFFFT_SPLIT 0
+#endif
+#if (PFFFT_SPLIT_MAX_BYTES_REAL) < -1 || (PFFFT_SPLIT_MAX_BYTES_REAL_INTEL) < -1                                       \
+    || (PFFFT_SPLIT_MAX_BYTES_REAL_AMD) < -1 || (PFFFT_SPLIT_MAX_BYTES_COMPLEX) < -1                                   \
+    || (PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL) < -1 || (PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD) < -1                          \
+    || (PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53) < -1 || (PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53) < -1
+#error "PFFFT_SPLIT_MAX_BYTES_* must be PFFFT_SPLIT_NEVER (-1) or not negative"
 #endif
 #if (PFFFT_DEPTH_FIRST_MIN_BYTES) < 0 || (PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE) < 0 || (PFFFT_DEPTH_FIRST_LEAF_BYTES) < 0
 #error "PFFFT_DEPTH_FIRST_MIN_BYTES, ..._MIN_BYTES_WIDE and ..._LEAF_BYTES must not be negative"

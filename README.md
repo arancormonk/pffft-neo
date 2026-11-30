@@ -138,6 +138,24 @@ lacks them on Intel) and builds that compile `pffft.c` without
 same bits for finite input (the payload of a NaN may differ, as between any
 two compilations).
 
+Large real transforms, and complex ones whose plan the depth-first schedule
+does not take (lengths with a factor 5, or with 3s that do not form the
+last radix-6 pass), are split (`PFFFT_SPLIT` in `src/pffft_pass_config.h`):
+the transform runs as a few transforms of contiguous blocks, each finished
+while it is in the cache, plus one pass over the whole buffer, instead of
+sweeping the whole buffer once per pass. `pffft_new_setup()` splits arrays
+larger than `PFFFT_SPLIT_MAX_BYTES_REAL` or `..._COMPLEX` on Intel and AMD
+CPUs (`_INTEL`, `_AMD`: real about 19.5 and 17.2 MiB, complex about 17.6
+and 12.5 MiB, measured on Haswell and Zen 3), twice where a block is still
+larger; other CPUs, Arm ones included (their classes, below, have no
+limits yet), and builds without a CPU probe do not split unless the build
+defines a limit. On Haswell, transforms of 32
+MiB took 26% (real) and 23% (complex, 30 MiB) less time. The results are
+those of the breadth-first schedule, bit for bit. To measure a
+limit, `pffft_internal_new_setup_split()` (`src/pffft_internal.h`) takes it
+as an argument, and the internal flags `PFFFT_BACKEND_SPLIT` and
+`PFFFT_BACKEND_NO_SPLIT` force the schedule either way.
+
 ## Arm CPUs
 
 On Linux and Android AArch64, builds with the NEON backend made by GCC or
@@ -159,6 +177,12 @@ shared L3), so the value is an extrapolation there. Systems that mix in
 other core types (big.LITTLE), CPUs that are offline or whose files are
 missing or unreadable (old kernels, containers, Android policies) keep the 8
 MiB.
+
+A build that sets split limits for the class
+(`-DPFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53=...`, `..._COMPLEX_ARM_A53`; none by
+default, until measured) also identifies them at the first setup whose split
+depends on them: an array between the class's limit and that of other CPUs,
+with a plan the split takes.
 
 `-DPFFFT_DISABLE_ARM_CPU_PROBE=ON` leaves the identification out. A build
 for a known board can set the threshold itself:
@@ -212,14 +236,15 @@ Both builds get the same inputs: for each real and complex size up to
 `--max` (default 65536), 2 seeds (`--seeds`, `--seed-base`) of at least 8192
 points each. Each size runs on the native lanes, on the 8-lane backend where
 the build and CPU have it (forced, whatever the dispatch tables say), with
-the forced depth-first and breadth-first schedules where they apply, and as
+the forced depth-first, breadth-first and split schedules where they apply
+(the split rows must also give the bits of a breadth-first setup), and as
 `pffft_new_setup()` picks (`--backends`). A case is a backend, kind, size,
 direction and ordering. The report lists which cases give the same bits (a
 hash of inputs and outputs) and, for the others, the pass factors and the
 pooled relative RMS errors of both builds.
 
 The comparison fails on a check within a build (in place, `zreorder`, finite
-output, the test suite's error limit), on cases the candidate lost (rows of
+output, the test suite's error limit, a split setup's bits), on cases the candidate lost (rows of
 a forced schedule, which depend on the plan, only if `--backends` asks for
 them), or if the candidate's error over the baseline's exceeds 1.05 at one
 case (`--case-tol`) or 1.01 as the geometric mean over the sizes of a

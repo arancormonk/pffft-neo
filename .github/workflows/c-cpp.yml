@@ -46,6 +46,7 @@ jobs:
           - {name: Four scalar lanes, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF"}
           - {name: Four scalar lanes contracted, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF '-DCMAKE_C_FLAGS=-march=x86-64-v3 -ffp-contract=fast'"}
           - {name: Linux Arm64, os: ubuntu-24.04-arm}
+          - {name: Linux Arm64 class split limits, os: ubuntu-24.04-arm, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53=65536 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53=262144'"}
           - {name: Apple Arm64, os: macos-latest}
           - {name: MSVC x64, os: windows-latest, args: "-A x64", wide: "1"}
           - {name: MSVC x64 LTCG, os: windows-latest, args: "-A x64 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON", wide: "1"}

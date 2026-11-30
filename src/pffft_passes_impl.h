@@ -1806,6 +1806,207 @@ static NEVER_INLINE(v4sf*)
 #ifndef IFAC_MAX_SIZE
 #define IFAC_MAX_SIZE 25 /* max number of integer factors for the decomposition, +2 */
 #endif
+
+#if PFFFT_SPLIT && (SIMD_SZ == 4)
+/*
+  Split transforms (PFFFT_SPLIT, pffft_pass_config.h).
+
+  The pass of a plan's first factor p, with l1 == 1, is the only one that
+  combines elements from the whole buffer. The other passes are those of
+  p independent transforms of m = n / p elements each, the transforms of
+  the plan without its first factor: real forward ones of the elements j,
+  j + p, j + 2 p, ... (its last pass), complex forward and real and
+  complex backward ones of the p contiguous legs of its first pass. The
+  breadth-first schedule (rfftf1_ps, rfftb1_ps, cfftf1_passes_ps) sweeps
+  all of them in every pass, which goes through memory once the two
+  buffers do not fit in the last-level cache. Split, each of the p
+  transforms runs on a contiguous block of its own, from its first pass to
+  its last, while it is in the cache: a real forward transform first
+  gathers the p sub-sequences into blocks (rfft_split_deinterleave), runs
+  the blocks and ends with the pass of p; a backward one starts with that
+  pass, runs the blocks and puts their results back in place
+  (rfft_split_interleave). Complex transforms keep the blocks to the end,
+  and their finalize (forward) or last store (backward) reads them in
+  natural order (pffft_priv_impl.h). The blocks use the passes and the
+  twiddles of the breadth-first schedule (the plan's from (p - 1) m on, the
+  twiddles of the passes after the first), in the same order, so the
+  results have its bits. One or two levels: with two, each block is split
+  the same way once more (the blocks of a block are its own), and the
+  blocks of the second level are transformed breadth first. A plan of at
+  most two passes is not split, nor one of three into two levels.
+*/
+
+/* the plan of a block of the split transform of a plan: its factors
+   without the first. memcpy, not a loop, which a compiler could vectorize
+   with instructions above the baseline (pffft_cpu_x86.h). */
+static void
+split_block_plan(const int* plan, int* block) {
+    assert(plan[1] > 2 && plan[1] + 2 <= IFAC_MAX_SIZE);
+    block[0] = plan[0] / plan[2];
+    block[1] = plan[1] - 1;
+    memcpy(block + 2, plan + 3, (size_t)block[1] * sizeof(int));
+}
+
+/* out[j m + t] = in[t p + j]: the p sub-sequences of in, each m vectors,
+   into blocks */
+static NEVER_INLINE(void) rfft_split_deinterleave(int p, int m, const v4sf* RESTRICT in, v4sf* RESTRICT out) {
+    int t, j;
+    for (t = 0; t < m; ++t) {
+        v4sf* o = out + t;
+        for (j = 0; j < p; ++j) {
+            VST(o, 0, VLD(in, j));
+            o += m;
+        }
+        in += p;
+    }
+}
+
+/* out[t p + j] = in[j m + t]: the blocks back in place */
+static NEVER_INLINE(void) rfft_split_interleave(int p, int m, const v4sf* RESTRICT in, v4sf* RESTRICT out) {
+    int t, j;
+    for (t = 0; t < m; ++t) {
+        const v4sf* i = in + t;
+        for (j = 0; j < p; ++j) {
+            VST(out, j, VLD(i, 0));
+            i += m;
+        }
+        out += p;
+    }
+}
+
+/* the forward pass of the first factor p (l1 == 1, ido == m) of a real
+   plan; wa: its twiddles, those of the plan's start. An if-chain, not a
+   switch: no jump table in the 8-lane code (check_isa_baseline). */
+static void
+radf_split_ps(int p, int m, const v4sf* in, v4sf* out, const float* wa) {
+    if (p == 4) {
+        radf4_ps(m, 1, in, out, wa, wa + m, wa + 2 * m);
+    } else if (p == 2) {
+        radf2_ps(m, 1, in, out, wa);
+    } else if (p == 3) {
+        radf3_ps(m, 1, in, out, wa, wa + m);
+    } else {
+        assert(p == 5);
+        radf5_ps(m, 1, in, out, wa, wa + m, wa + 2 * m, wa + 3 * m);
+    }
+}
+
+/* the backward pass of the first factor p */
+static void
+radb_split_ps(int p, int m, const v4sf* in, v4sf* out, const float* wa) {
+    if (p == 4) {
+        radb4_ps(m, 1, in, out, wa, wa + m, wa + 2 * m);
+    } else if (p == 2) {
+        radb2_ps(m, 1, in, out, wa);
+    } else if (p == 3) {
+        radb3_ps(m, 1, in, out, wa, wa + m);
+    } else {
+        assert(p == 5);
+        radb5_ps(m, 1, in, out, wa, wa + m, wa + 2 * m, wa + 3 * m);
+    }
+}
+
+/* rfftf1_ps(n, in, ...) split one level: in is read only; a and b are
+   the buffers, a not in (b may be). Returns the one that holds the
+   result: a when the block plan has an odd number of passes, else b. */
+static v4sf*
+rfftf_split1_ps(int n, const v4sf* in, v4sf* a, v4sf* b, const float* wa, const int* ifac) {
+    const int p = ifac[2], m = n / p;
+    int sub[IFAC_MAX_SIZE], j;
+    assert(in != a && a != b);
+    split_block_plan(ifac, sub);
+    rfft_split_deinterleave(p, m, in, a);
+    for (j = 0; j < p; ++j) {
+        const size_t o = (size_t)j * m;
+        (void)rfftf1_ps(m, a + o, b + o, a + o, wa + (size_t)(p - 1) * m, sub);
+    }
+    if (sub[1] & 1) { /* the blocks' results are in b */
+        radf_split_ps(p, m, b, a, wa);
+        return a;
+    }
+    radf_split_ps(p, m, a, b, wa);
+    return b;
+}
+
+/* the same with two levels: each block split once more. Returns a when
+   the plan has an odd number of passes, else b. */
+static v4sf*
+rfftf_split2_ps(int n, const v4sf* in, v4sf* a, v4sf* b, const float* wa, const int* ifac) {
+    const int p = ifac[2], m = n / p;
+    int sub[IFAC_MAX_SIZE], j;
+    v4sf* res = a;
+    assert(in != a && a != b && ifac[1] > 3);
+    split_block_plan(ifac, sub);
+    rfft_split_deinterleave(p, m, in, a);
+    for (j = 0; j < p; ++j) {
+        const size_t o = (size_t)j * m;
+        res = rfftf_split1_ps(m, a + o, b + o, a + o, wa + (size_t)(p - 1) * m, sub) - o;
+    }
+    if (res == b) {
+        radf_split_ps(p, m, b, a, wa);
+        return a;
+    }
+    radf_split_ps(p, m, a, b, wa);
+    return b;
+}
+
+/* the forward transform of a split setup with 'levels' levels (1 or 2) */
+static v4sf*
+rfftf_split_ps(int n, const v4sf* in, v4sf* a, v4sf* b, const float* wa, const int* ifac, int levels) {
+    return levels > 1 ? rfftf_split2_ps(n, in, a, b, wa, ifac) : rfftf_split1_ps(n, in, a, b, wa, ifac);
+}
+
+/* rfftb1_ps(n, a, ...) split one level: the input in a, which it
+   overwrites, b the other buffer. Returns the one that holds the result:
+   a when the block plan has an even number of passes, else b. */
+static v4sf*
+rfftb_split1_ps(int n, v4sf* a, v4sf* b, const float* wa, const int* ifac) {
+    const int p = ifac[2], m = n / p;
+    int sub[IFAC_MAX_SIZE], j;
+    assert(a != b);
+    split_block_plan(ifac, sub);
+    radb_split_ps(p, m, a, b, wa);
+    for (j = 0; j < p; ++j) {
+        const size_t o = (size_t)j * m;
+        (void)rfftb1_ps(m, b + o, a + o, b + o, wa + (size_t)(p - 1) * m, sub);
+    }
+    if (sub[1] & 1) { /* the blocks' results are in a */
+        rfft_split_interleave(p, m, a, b);
+        return b;
+    }
+    rfft_split_interleave(p, m, b, a);
+    return a;
+}
+
+/* the same with two levels. Returns a when the plan has an even number
+   of passes, else b. */
+static v4sf*
+rfftb_split2_ps(int n, v4sf* a, v4sf* b, const float* wa, const int* ifac) {
+    const int p = ifac[2], m = n / p;
+    int sub[IFAC_MAX_SIZE], j;
+    v4sf* res = a;
+    assert(a != b && ifac[1] > 3);
+    split_block_plan(ifac, sub);
+    radb_split_ps(p, m, a, b, wa);
+    for (j = 0; j < p; ++j) {
+        const size_t o = (size_t)j * m;
+        res = rfftb_split1_ps(m, b + o, a + o, wa + (size_t)(p - 1) * m, sub) - o;
+    }
+    if (res == a) {
+        rfft_split_interleave(p, m, a, b);
+        return b;
+    }
+    rfft_split_interleave(p, m, b, a);
+    return a;
+}
+
+/* the backward transform of a split setup with 'levels' levels */
+static v4sf*
+rfftb_split_ps(int n, v4sf* a, v4sf* b, const float* wa, const int* ifac, int levels) {
+    return levels > 1 ? rfftb_split2_ps(n, a, b, wa, ifac) : rfftb_split1_ps(n, a, b, wa, ifac);
+}
+#endif /* PFFFT_SPLIT && (SIMD_SZ == 4) */
+
 static int
 decompose(int n, int* ifac, const int* ntryh) {
     int nl = n, nf = 0, i, j = 0;

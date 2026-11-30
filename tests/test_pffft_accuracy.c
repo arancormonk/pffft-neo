@@ -18,7 +18,10 @@
   the zero-phase path, and the size helpers. Complex sizes whose plan
   allows the depth-first pass schedule (PFFFT_DEPTH_FIRST) are checked
   again with it, and it must give the forward results of the other
-  schedule bit for bit.
+  schedule bit for bit. Sizes whose plan allows the split schedule
+  (PFFFT_SPLIT) are checked again with it, and it must give the results of
+  the breadth-first schedule bit for bit in every mode; the rules that
+  choose it are checked too.
 
   Error criterion: the relative L2 error of a backward-stable FFT is
   O(eps * log2 N); a defect (wrong twiddle, layout, sign, scaling) shows
@@ -40,6 +43,16 @@
 static const int t_depth_first = PFFFT_DEPTH_FIRST;
 static const int t_terminal_radix8 = PFFFT_TERMINAL_RADIX8;
 static const unsigned long long t_df_min_bytes_wide = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE);
+static const int t_split = PFFFT_SPLIT;
+/* the smallest real split limit of any CPU kind (pffft_pass_config.h; -1
+   is none), for the check of the default limits */
+#define T_LIMIT(x)  ((long long)(x) < 0 ? -1ll >> 1 : (long long)(x))
+#define T_MIN(a, b) ((a) < (b) ? (a) : (b))
+static const long long t_split_min_real =
+    T_MIN(T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL),
+          T_MIN(T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL), T_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_AMD)));
+#undef T_LIMIT
+#undef T_MIN
 #undef SIMD_SZ
 #include "test_size_arg.h"
 
@@ -166,15 +179,20 @@ check_err(const char* what, int N, int cplx, double err, double tol_mult, double
     }
 }
 
-/* which implementation test_size() exercises (PFFFT_BACKEND_*) */
+/* which implementation test_size() exercises (PFFFT_BACKEND_*), and with
+   g_split_limit set the split limit of pffft_internal_new_setup_split() */
 static int g_backend = PFFFT_BACKEND_AUTO;
+static int g_split_limit = 0;
 
 static PFFFT_Setup*
 new_test_setup(int N, int cplx) {
     pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
-    PFFFT_Setup* s = pffft_internal_new_setup(N, tt, g_backend);
+    PFFFT_Setup* s = g_split_limit ? pffft_internal_new_setup_split(N, tt, g_backend, 0)
+                                   : pffft_internal_new_setup(N, tt, g_backend);
     if (s) {
-        const int backend = g_backend & ~(PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST);
+        const int backend = g_backend
+                            & ~(PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH
+                                | PFFFT_BACKEND_NO_PREFETCH | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT);
         const int lanes = pffft_setup_simd_size(s);
         if ((backend == PFFFT_BACKEND_NATIVE && lanes != pffft_simd_size())
             || (backend == PFFFT_BACKEND_W8 && lanes != 8)) {
@@ -182,6 +200,9 @@ new_test_setup(int N, int cplx) {
         }
         if ((g_backend & PFFFT_BACKEND_BREADTH_FIRST) && pffft_internal_depth_first_levels(s)) {
             report_failure("breadth-first setup is depth first", N, cplx, 1);
+        }
+        if ((g_backend & PFFFT_BACKEND_NO_SPLIT) && pffft_internal_split_levels(s)) {
+            report_failure("unsplit setup is split", N, cplx, 1);
         }
     }
     return s;
@@ -733,6 +754,217 @@ done:
     return built;
 }
 
+/* the split levels the plan of N on 'backend' (PFFFT_BACKEND_NATIVE or
+   _W8) allows where the build has the split: 1 for more than two passes,
+   2 for more than three and 'levels' 2, on real transforms with 4 or 8
+   lanes and complex ones with 4 (with 'levels' 2, the automatic rule, not
+   those that the depth-first schedule takes at another size); else 0 */
+static int
+split_plan(int backend, int N, int cplx, int levels) {
+    PFFFT_Setup* s = pffft_internal_new_setup(N, cplx ? PFFFT_COMPLEX : PFFFT_REAL,
+                                              backend | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_DEPTH_FIRST);
+    int count = 0, lanes, ok;
+    if (!s) {
+        return 0;
+    }
+    (void)pffft_internal_plan(s, &count);
+    lanes = pffft_setup_simd_size(s);
+    ok = t_split && count > 2 && (lanes == 4 || (lanes == 8 && !cplx));
+    if (ok && levels > 1) {
+        ok = pffft_internal_depth_first_levels(s) ? 0 : count > 3 ? 2 : 1;
+    }
+    pffft_destroy_setup(s);
+    return ok;
+}
+
+/* The split schedule of the transform of N on 'backend' (PFFFT_BACKEND_NATIVE
+   or _W8, with 'extra' flags), one level (forced, PFFFT_BACKEND_SPLIT with
+   PFFFT_BACKEND_BREADTH_FIRST) or,
+   with 'levels' 2, as deep as the plan allows (the automatic rule with the
+   split limit 0): the setup must have the split levels the plan allows,
+   and in every mode (forward and backward, ordered or not, out of place
+   and in place, with work supplied and NULL) give the bits of a
+   breadth-first setup with the same flags, leaving an input that is not
+   the output as it was; with the prefetching passes forced, where the
+   build has them, the split setup must run them. Then the checks of
+   test_size() under it. Returns 1 if the setup is split, else 0. */
+static int
+test_split_size(int backend, int N, int cplx, int extra, int levels) {
+    const pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
+    /* forced: without the depth-first schedule, which a build may make the
+       default at any size */
+    const int flags = backend | (levels > 1 ? 0 : PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_BREADTH_FIRST) | extra;
+    const int nf = cplx ? 2 * N : N;
+    const int want = split_plan(backend, N, cplx, levels);
+    PFFFT_Setup* sp =
+        levels > 1 ? pffft_internal_new_setup_split(N, tt, flags, 0) : pffft_internal_new_setup(N, tt, flags);
+    PFFFT_Setup* bf =
+        pffft_internal_new_setup(N, tt, backend | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | extra);
+    float *x, *x0, *y, *z, *work;
+    int k, mode, ok;
+    if (!sp || !bf) {
+        report_failure("split: new_setup() returned NULL", N, cplx, 1);
+        pffft_destroy_setup(sp);
+        pffft_destroy_setup(bf);
+        return 0;
+    }
+    ok = pffft_internal_split_levels(sp) == want;
+    if (!ok || pffft_internal_split_levels(bf) || pffft_internal_depth_first_levels(bf)
+        || pffft_setup_simd_size(sp) != pffft_setup_simd_size(bf)) {
+        report_failure(ok ? "split: the reference setup is not breadth first" : "split: split levels", N, cplx,
+                       pffft_internal_split_levels(sp));
+    }
+    if ((extra & PFFFT_BACKEND_PREFETCH) && pffft_internal_prefetch_passes(bf) != pffft_internal_prefetch_passes(sp)) {
+        report_failure("split: forced prefetching passes not run", N, cplx, 1);
+    }
+    if (!want || !ok) {
+        pffft_destroy_setup(sp);
+        pffft_destroy_setup(bf);
+        return 0;
+    }
+    x = alloc_buf(nf);
+    x0 = alloc_buf(nf);
+    y = alloc_buf(nf);
+    z = alloc_buf(nf);
+    work = alloc_buf(nf);
+    for (k = 0; k < nf; ++k) {
+        x0[k] = (float)urand();
+    }
+    for (mode = 0; mode < 8; ++mode) {
+        const transform_fn fn = (mode & 2) ? pffft_transform_ordered : pffft_transform;
+        const pffft_direction_t d = (mode & 1) ? PFFFT_BACKWARD : PFFFT_FORWARD;
+        const int inplace = mode & 4;
+        int null_work;
+        fn(bf, x0, z, work, d);
+        for (null_work = 0; null_work < 1 + (nf <= 16384); ++null_work) {
+            memcpy(x, x0, sizeof(float) * (size_t)nf);
+            if (inplace) {
+                fn(sp, x, x, null_work ? NULL : work, d);
+                memcpy(y, x, sizeof(float) * (size_t)nf);
+            } else {
+                fn(sp, x, y, null_work ? NULL : work, d);
+                if (!same_bits(x, x0, nf)) {
+                    report_failure("split: out-of-place transform modified its input", N, cplx, mode);
+                }
+            }
+            if (!same_bits(y, z, nf)) {
+                report_failure("split: results differ from breadth first", N, cplx, 2 * mode + null_work);
+            }
+        }
+    }
+    pffft_aligned_free(x);
+    pffft_aligned_free(x0);
+    pffft_aligned_free(y);
+    pffft_aligned_free(z);
+    pffft_aligned_free(work);
+    pffft_destroy_setup(sp);
+    pffft_destroy_setup(bf);
+    g_backend = flags;
+    g_split_limit = levels > 1;
+    test_size(N, cplx);
+    g_backend = PFFFT_BACKEND_AUTO;
+    g_split_limit = 0;
+    return 1;
+}
+
+/* every size up to max_n on 'backend' whose plan allows the split, forced
+   one level or (levels 2) as deep as the plan allows (with 'extra'
+   flags); returns their number */
+static int
+test_split(int backend, int real_min, int complex_min, int max_n, int extra, int levels) {
+    int cplx, N, tested = 0;
+    for (cplx = 0; cplx < 2; ++cplx) {
+        const int nmin = cplx ? complex_min : real_min;
+        for (N = nmin; N <= max_n; N += nmin) {
+            if (is_smooth(N / nmin)) {
+                tested += test_split_size(backend, N, cplx, extra, levels);
+            }
+        }
+    }
+    return tested;
+}
+
+/* the split levels and whether the setup of N with these flags is depth
+   first, with the default limits (given 0) or the split limit max_bytes */
+static void
+check_split_rule(const char* what, int N, int cplx, int backend, int given, unsigned long long max_bytes, int split,
+                 int df) {
+    const pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
+    PFFFT_Setup* s =
+        given ? pffft_internal_new_setup_split(N, tt, backend, max_bytes) : pffft_internal_new_setup(N, tt, backend);
+    const int got_split = s ? pffft_internal_split_levels(s) : -1;
+    const int got_df = s ? pffft_internal_depth_first_levels(s) > 0 : -1;
+    if (got_split != split || got_df != df) {
+        printf("FAIL: split rule: %s, %s N=%d: split %d depth first %d, expected %d %d\n", what,
+               cplx ? "COMPLEX" : "REAL", N, got_split, got_df, split, df);
+        ++num_failures;
+    }
+    pffft_destroy_setup(s);
+}
+
+/* The rules that choose the split (pffft_internal.h): the flags in their
+   order, the limit of pffft_internal_new_setup_split() with equality
+   unsplit (also for the second level: a block of a quarter of the array),
+   plans of two passes, and depth-first plans, which the
+   automatic rule leaves to that schedule even below its threshold. The
+   sizes: real 4096 (4 lanes: 4, 4, 4, 4, 4), complex 576 (3, 3, 4, 4) and
+   1024 (4, 4, 4, 4: depth first where the build has it), real and
+   complex 64 (4, 4); with 8 lanes real 2048 and complex 1024. */
+static void
+test_split_rules(void) {
+    const int four = pffft_simd_size() == 4, s4 = t_split && four, df4 = t_depth_first && four;
+    const int nat = PFFFT_BACKEND_NATIVE;
+    PFFFT_Setup* probe = pffft_internal_new_setup(128, PFFFT_REAL, PFFFT_BACKEND_W8);
+    check_split_rule("limit 0", 4096, 0, nat, 1, 0, 2 * s4, 0);
+    check_split_rule("limit = array", 4096, 0, nat, 1, 4 * 4096, 0, 0);
+    check_split_rule("limit = array - 1", 4096, 0, nat, 1, 4 * 4096 - 1, s4, 0);
+    check_split_rule("limit = block", 4096, 0, nat, 1, 4096, s4, 0);
+    check_split_rule("limit = block - 1", 4096, 0, nat, 1, 4096 - 1, 2 * s4, 0);
+    check_split_rule("no limit", 4096, 0, nat, 1, ~0ull, 0, 0);
+    if (t_split_min_real >= 4 * 4096) { /* (a build may set lower limits) */
+        check_split_rule("default limits", 4096, 0, nat, 0, 0, 0, 0);
+    }
+    check_split_rule("NO_SPLIT, limit 0", 4096, 0, nat | PFFFT_BACKEND_NO_SPLIT, 1, 0, 0, 0);
+    check_split_rule("BREADTH_FIRST, limit 0", 4096, 0, nat | PFFFT_BACKEND_BREADTH_FIRST, 1, 0, 0, 0);
+    check_split_rule("SPLIT", 4096, 0, nat | PFFFT_BACKEND_SPLIT, 0, 0, s4, 0);
+    check_split_rule("SPLIT, NO_SPLIT, no limit", 4096, 0, nat | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT, 1, ~0ull,
+                     s4, 0);
+    check_split_rule("SPLIT, BREADTH_FIRST", 4096, 0, nat | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_BREADTH_FIRST, 0, 0, s4,
+                     0);
+    check_split_rule("SPLIT, two passes", 64, 0, nat | PFFFT_BACKEND_SPLIT, 0, 0, 0, 0);
+    check_split_rule("SPLIT, two passes", 64, 1, nat | PFFFT_BACKEND_SPLIT, 0, 0, 0, 0);
+    /* complex plans that do not start with radix 4 */
+    check_split_rule("limit 0", 576, 1, nat, 1, 0, 2 * s4, 0);
+    check_split_rule("limit = array", 576, 1, nat, 1, 8 * 576, 0, 0);
+    check_split_rule("DEPTH_FIRST, limit 0", 576, 1, nat | PFFFT_BACKEND_DEPTH_FIRST, 1, 0, 2 * s4, 0);
+    check_split_rule("DEPTH_FIRST, SPLIT", 576, 1, nat | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_SPLIT, 0, 0, s4, 0);
+    /* radix-4-led ones: depth first wins where the build has it */
+    {
+        /* depth first by its size, where a build puts the threshold that low */
+        PFFFT_Setup* d = pffft_internal_new_setup(1024, PFFFT_COMPLEX, nat);
+        const int by_size = d && pffft_internal_depth_first_levels(d) > 0;
+        pffft_destroy_setup(d);
+        check_split_rule("limit 0", 1024, 1, nat, 1, 0, 2 * (s4 && !df4), by_size);
+        check_split_rule("SPLIT", 1024, 1, nat | PFFFT_BACKEND_SPLIT, 0, 0, s4 && !by_size, by_size);
+    }
+    check_split_rule("DEPTH_FIRST, SPLIT", 1024, 1, nat | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_SPLIT, 0, 0,
+                     s4 && !df4, df4);
+    check_split_rule("DEPTH_FIRST, limit 0", 1024, 1, nat | PFFFT_BACKEND_DEPTH_FIRST, 1, 0, 2 * (s4 && !df4), df4);
+    check_split_rule("SPLIT, BREADTH_FIRST", 1024, 1, nat | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_BREADTH_FIRST, 0, 0, s4,
+                     0);
+    if (probe) {
+        const int w8 = PFFFT_BACKEND_W8;
+        pffft_destroy_setup(probe);
+        check_split_rule("8 lanes, limit 0", 2048, 0, w8, 1, 0, 2 * t_split, 0);
+        check_split_rule("8 lanes, limit = block", 2048, 0, w8, 1, 2048, t_split, 0);
+        check_split_rule("8 lanes, limit = array", 2048, 0, w8, 1, 4 * 2048, 0, 0);
+        check_split_rule("8 lanes, SPLIT", 2048, 0, w8 | PFFFT_BACKEND_SPLIT, 0, 0, t_split, 0);
+        check_split_rule("8 lanes, NO_SPLIT, limit 0", 2048, 0, w8 | PFFFT_BACKEND_NO_SPLIT, 1, 0, 0, 0);
+        check_split_rule("8 lanes, complex SPLIT", 1024, 1, w8 | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_BREADTH_FIRST, 0,
+                         0, 0, 0);
+    }
+}
+
 static int
 test_reference(void) {
     /* the reference must agree with the defining O(N^2) sum */
@@ -795,6 +1027,26 @@ main(int argc, char** argv) {
                worst_fwd, worst_bwd, worst_conv, TOL_FFT);
     }
 
+    /* the split schedule, forced at every size whose plan allows it, also
+     with the prefetching passes forced (where the build has them, the
+     setups must run them) and, complex ones, with the depth-first
+     schedule forced, which keeps the plans that it takes */
+    test_split_rules();
+    worst_fwd = worst_bwd = worst_conv = 0;
+    N = test_split(PFFFT_BACKEND_NATIVE, pffft_min_fft_size(PFFFT_REAL), pffft_min_fft_size(PFFFT_COMPLEX), max_n, 0,
+                   1);
+    printf("split schedule: tested %d sizes\n", N);
+    N = test_split(PFFFT_BACKEND_NATIVE, pffft_min_fft_size(PFFFT_REAL), pffft_min_fft_size(PFFFT_COMPLEX), max_n, 0,
+                   2);
+    printf("split schedule, split limit 0 (two levels where the plan allows): tested %d sizes\n", N);
+    if (N) {
+        printf("worst rel. L2 error in eps*log2(N): forward %.3f, backward %.3f, convolution %.3f (limit %.1f)\n",
+               worst_fwd, worst_bwd, worst_conv, TOL_FFT);
+    }
+    N = test_split(PFFFT_BACKEND_NATIVE, pffft_min_fft_size(PFFFT_REAL), pffft_min_fft_size(PFFFT_COMPLEX),
+                   max_n < 2048 ? max_n : 2048, PFFFT_BACKEND_PREFETCH, 1);
+    printf("split schedule, prefetching passes forced: tested %d sizes\n", N);
+
     /* the 8-lane backend, where the build and the CPU have it: N must be a
      multiple of 64 (complex) or 128 (real) with N/8 = 2^a 3^b 5^c */
     {
@@ -817,6 +1069,15 @@ main(int argc, char** argv) {
             printf("8-lane backend: tested %d REAL and %d COMPLEX sizes\n", wide_counts[0], wide_counts[1]);
             printf("worst rel. L2 error in eps*log2(N): forward %.3f, backward %.3f, convolution %.3f (limit %.1f)\n",
                    worst_fwd, worst_bwd, worst_conv, TOL_FFT);
+            worst_fwd = worst_bwd = worst_conv = 0;
+            N = test_split(PFFFT_BACKEND_W8, 128, 64, max_n, 0, 1);
+            N += test_split(PFFFT_BACKEND_W8, 128, 64, max_n, 0, 2);
+            printf("8-lane backend, split schedule (one and two levels): tested %d sizes\n", N);
+            if (N) {
+                printf("worst rel. L2 error in eps*log2(N): forward %.3f, backward %.3f, convolution %.3f (limit "
+                       "%.1f)\n",
+                       worst_fwd, worst_bwd, worst_conv, TOL_FFT);
+            }
             {
                 /* with 8 lanes and the default settings pffft_new_setup()
                  schedules these depth first from 32 KiB (4096 points) on:

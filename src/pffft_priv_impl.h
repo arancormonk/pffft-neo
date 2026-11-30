@@ -209,9 +209,35 @@ pffft_df_levels(int N, int depth_first) {
 static ALWAYS_INLINE(int*) pffft_df_rev(const SETUP_STRUCT* s) { return (int*)(s->data + 2 * s->Ncvec); }
 #endif
 
+#if PFFFT_SPLIT && (SIMD_SZ == 4) && !defined(PFFFT_PREFETCH_TU_PART)
+/* PFFFT_SPLIT for a setup of the plan ifac and arrays of 'bytes' that is
+   not depth first: minus the split levels (df_levels), 0 for none. split:
+   PFFFT_SPLIT_AUTO, where the plan allows it and, for a complex plan, the
+   depth-first schedule would not take it at another size
+   (pffft_internal_new_setup() has checked that the array is larger than
+   max_bytes), with a second level where a block is larger too and its
+   plan allows it; PFFFT_SPLIT_ON, one level wherever the plan allows it;
+   PFFFT_SPLIT_OFF, never. */
+static int
+pffft_split_levels(const int* ifac, pffft_transform_t transform, int split, unsigned long long bytes,
+                   unsigned long long max_bytes) {
+    if (split == PFFFT_SPLIT_OFF || ifac[1] <= 2) {
+        return 0;
+    }
+#if PFFFT_DEPTH_FIRST
+    if (split == PFFFT_SPLIT_AUTO && transform == PFFFT_COMPLEX && cfft_df_top(ifac, PFFFT_DF_TOP)) {
+        return 0;
+    }
+#else
+    (void)transform;
+#endif
+    return split == PFFFT_SPLIT_AUTO && ifac[1] > 3 && bytes / (unsigned)ifac[2] > max_bytes ? -2 : -1;
+}
+#endif
+
 #if !defined(PFFFT_PREFETCH_TU_PART) /* not in pffft_prefetch_tu.c */
 SETUP_STRUCT*
-FUNC_NEW_SETUP(int N, pffft_transform_t transform, int depth_first) {
+FUNC_NEW_SETUP(int N, pffft_transform_t transform, int depth_first, int split, unsigned long long split_max_bytes) {
     SETUP_STRUCT* s = 0;
     int k, m;
     /* validate N for negative values or potential int overflow */
@@ -294,9 +320,18 @@ FUNC_NEW_SETUP(int N, pffft_transform_t transform, int depth_first) {
     }
     if (m != N / SIMD_SZ) {
         FUNC_DESTROY(s);
-        s = 0;
+        return 0;
     }
-
+#if PFFFT_SPLIT && (SIMD_SZ == 4)
+    if (!s->df_levels) {
+        s->df_levels = pffft_split_levels(s->ifac, transform, split,
+                                          (unsigned long long)N * (transform == PFFFT_REAL ? 1u : 2u) * sizeof(float),
+                                          split_max_bytes);
+    }
+#else
+    (void)split;
+    (void)split_max_bytes;
+#endif
     return s;
 }
 
@@ -407,8 +442,16 @@ FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_dire
 #undef PFFFT_CPLX_FINALIZE
 #undef PFFFT_CPLX_PREPROCESS
 
-#define PFFFT_CPLX_ORDERED    1
-#define PFFFT_CPLX_SCOPE      static
+/* inlined where they are called: pffft_transform_complex_ordered() is
+   their only caller besides the split transforms, and called out of line
+   (as a compiler does once it has two callers) the small ordered backward
+   transforms took up to 3% longer */
+#define PFFFT_CPLX_ORDERED 1
+#if defined(COMPILER_MSVC)
+#define PFFFT_CPLX_SCOPE static __forceinline
+#else
+#define PFFFT_CPLX_SCOPE static inline __attribute__((always_inline))
+#endif
 #define PFFFT_CPLX_FINALIZE   pffft_cplx_finalize_ordered
 #define PFFFT_CPLX_PREPROCESS pffft_cplx_preprocess_ordered
 #include "pffft_cplx_impl.h"
@@ -416,6 +459,8 @@ FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_dire
 #undef PFFFT_CPLX_STREAMS
 #undef PFFFT_CPLX_FINALIZE
 #undef PFFFT_CPLX_PREPROCESS
+#undef PFFFT_CPLX_SCOPE
+#define PFFFT_CPLX_SCOPE static
 
 #if PFFFT_DEPTH_FIRST
 /* the same for the depth-first transforms, whose passes leave the lanes'
@@ -437,6 +482,25 @@ FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_dire
 #undef PFFFT_CPLX_STREAMS
 #undef PFFFT_CPLX_FINALIZE
 #undef PFFFT_CPLX_PREPROCESS
+#endif
+#if PFFFT_SPLIT
+/* the finalize of the split transforms, whose passes leave the lanes'
+   transforms in p blocks */
+#define PFFFT_CPLX_GATHER
+#define PFFFT_CPLX_ORDERED  0
+#define PFFFT_CPLX_STREAMS  0
+#define PFFFT_CPLX_FINALIZE pffft_cplx_finalize_split
+#include "pffft_cplx_impl.h"
+#undef PFFFT_CPLX_ORDERED
+#undef PFFFT_CPLX_FINALIZE
+
+#define PFFFT_CPLX_ORDERED  1
+#define PFFFT_CPLX_FINALIZE pffft_cplx_finalize_split_ordered
+#include "pffft_cplx_impl.h"
+#undef PFFFT_CPLX_ORDERED
+#undef PFFFT_CPLX_STREAMS
+#undef PFFFT_CPLX_FINALIZE
+#undef PFFFT_CPLX_GATHER
 #endif
 #undef PFFFT_CPLX_SCOPE
 
@@ -791,6 +855,274 @@ static NEVER_INLINE(void) pffft_transform_complex_df(const SETUP_STRUCT* setup, 
         }
         cfftb1_df_ps(Ncvec, work, voutput, voutput, setup->twiddle, setup->ifac, PFFFT_DF_TOP, deep, rev);
     }
+}
+#endif
+
+#if PFFFT_SPLIT
+/* the end of a transform of a split setup: dst, if it is not the output,
+   copied there (in-place transforms at one parity, see below) */
+static void
+pffft_split_store(int Ncvec, const v4sf* dst, v4sf* out) {
+    int k;
+    if (dst != out) {
+        for (k = 0; k < 2 * Ncvec; ++k) {
+            out[k] = dst[k];
+        }
+    }
+}
+
+/* Real transforms of a split setup (pffft_passes_impl.h), ordered or not
+   with the finalize and preprocess of that order. The steps alternate
+   between the output and the scratch buffer, and the buffers are chosen
+   so that the last one writes the output, except where an in-place
+   transform would make a step that needs two buffers (the deinterleave,
+   the preprocess) write its own input: when the number of steps is odd;
+   then one copy at the end. */
+static NEVER_INLINE(void) pffft_transform_real_split(const SETUP_STRUCT* setup, const float* input, float* output,
+                                                     v4sf* scratch, pffft_direction_t direction, int ordered) {
+    const int Ncvec = setup->Ncvec, n = 2 * Ncvec, levels = -setup->df_levels;
+    /* the steps after the first write alternate buffers, nf + levels of
+       them in either direction: when that is even, the result is in the
+       buffer of the first write, which is then the output */
+    const int odd = (setup->ifac[1] + levels) & 1;
+    int stack_allocate = scratch ? 1 : Ncvec * 2;
+    VLA_ARRAY_ON_STACK(v4sf, scratch_on_stack, stack_allocate);
+    const v4sf* vin = (const v4sf*)input;
+    const v4sf* e = (const v4sf*)setup->e;
+    v4sf* out = (v4sf*)output;
+    v4sf* work = scratch ? scratch : scratch_on_stack;
+    v4sf* a = (!odd && vin != out) ? out : work;
+    v4sf* b = a == out ? work : out;
+    v4sf *res, *dst;
+
+    assert(VALIGNED(input) && VALIGNED(output));
+    if (direction == PFFFT_FORWARD) {
+        res = rfftf_split_ps(n, vin, a, b, setup->twiddle, setup->ifac, levels);
+        dst = res == a ? b : a;
+        if (ordered) {
+            pffft_real_finalize_ordered(Ncvec, res, dst, e);
+        } else {
+            FUNC_REAL_FINALIZE(Ncvec, res, dst, e);
+        }
+    } else {
+        if (ordered) {
+            pffft_real_preprocess_ordered(Ncvec, vin, a, e);
+        } else {
+            FUNC_REAL_PREPROCESS(Ncvec, vin, a, e);
+        }
+        dst = rfftb_split_ps(n, a, b, setup->twiddle, setup->ifac, levels);
+    }
+    pffft_split_store(Ncvec, dst, out);
+}
+
+/* the forward pass of the first factor p (l1 == 1) of a complex plan
+   over p m element pairs, deinterleaving the input as it loads it
+   (passfR_il_ps), in to out. An if-chain, as in cfftf1_il_ps; the sign
+   a constant, as cfftf1_il_ps has it. */
+static void
+pffft_cplx_split_first_fwd(int p, int m, const v4sf* in, v4sf* out, const float* wa) {
+    const int idot = 2 * m;
+    if (p == 4) {
+        passf4_il_ps(idot, in, out, wa, wa + idot, wa + 2 * idot, -1.f);
+    } else if (p == 2) {
+        passf2_il_ps(idot, in, out, wa, -1.f);
+    } else if (p == 3) {
+        passf3_il_ps(idot, in, out, wa, wa + idot, -1.f);
+    } else {
+        assert(p == 5);
+        passf5_il_ps(idot, in, out, wa, wa + idot, wa + 2 * idot, wa + 3 * idot, -1.f);
+    }
+}
+
+#if PFFFT_INPLACE_FIRST_PASS
+/* the forward one in place (passfR_il_ip_ps) */
+static void
+pffft_cplx_split_first_fwd_ip(int p, int m, v4sf* c, const float* wa) {
+    const int idot = 2 * m;
+    if (p == 4) {
+        passf4_il_ip_ps(idot, c, wa, wa + idot, wa + 2 * idot, -1.f);
+    } else if (p == 2) {
+        passf2_il_ip_ps(idot, c, wa, -1.f);
+    } else if (p == 3) {
+        passf3_il_ip_ps(idot, c, wa, wa + idot, -1.f);
+    } else {
+        assert(p == 5);
+        passf5_il_ip_ps(idot, c, wa, wa + idot, wa + 2 * idot, wa + 3 * idot, -1.f);
+    }
+}
+#endif
+
+/* out pair t p + j = in pair j m + t: the blocks of a level in natural
+   order, without (de)interleaving */
+static NEVER_INLINE(void) pffft_cplx_split_gather(int p, int m, const v4sf* in, v4sf* out) {
+    int t, j;
+    for (t = 0; t < m; ++t) {
+        const v4sf* x = in + 2 * (size_t)t;
+        for (j = 0; j < p; ++j) {
+            out[0] = x[0];
+            out[1] = x[1];
+            x += 2 * (size_t)m;
+            out += 2;
+        }
+    }
+}
+
+/* the passes after the first of a complex split setup's plan, block by
+   block, with 'levels' levels (1 or 2): the blocks in x, y the other
+   buffer. With two, each block runs the pass of its first factor (through
+   cfftf1_tail_ps, with a plan of that factor alone), its own blocks, and
+   a sweep that puts them in natural order. Returns the buffer that holds
+   the results. */
+static ALWAYS_INLINE(v4sf*)
+    pffft_cplx_split_blocks(const SETUP_STRUCT* setup, int levels, v4sf* x, v4sf* y, int isign) {
+    const int p = setup->ifac[2], m = setup->Ncvec / p;
+    const float* wa = setup->twiddle + (size_t)(p - 1) * 2 * m;
+    int sub[IFAC_MAX_SIZE], j;
+    v4sf* res = x;
+    split_block_plan(setup->ifac, sub);
+    if (levels > 1) {
+        const int p2 = sub[2], m2 = m / p2;
+        const int first[3] = {m, 1, p2};
+        int sub2[IFAC_MAX_SIZE];
+        split_block_plan(sub, sub2);
+        for (j = 0; j < p; ++j) {
+            const size_t o = 2 * (size_t)j * m;
+            int k;
+            v4sf* r;
+            (void)cfftf1_tail_ps(m, x + o, y + o, 2, 1, 0, wa, first, isign);
+            r = y + o;
+            for (k = 0; k < p2; ++k) {
+                const size_t o2 = 2 * (size_t)k * m2;
+                (void)cfftf1_tail_ps(m2, y + o + o2, x + o + o2, 2, 1, 0, wa + (size_t)(p2 - 1) * 2 * m2, sub2, isign);
+            }
+            if (sub2[1] & 1) {
+                r = x + o;
+            }
+            pffft_cplx_split_gather(p2, m2, r, r == x + o ? y + o : x + o);
+            res = r == x + o ? y : x;
+        }
+        return res;
+    }
+    for (j = 0; j < p; ++j) {
+        const size_t o = 2 * (size_t)j * m;
+        (void)cfftf1_tail_ps(m, x + o, y + o, 2, 1, 0, wa, sub, isign);
+    }
+    return (sub[1] & 1) ? y : x;
+}
+
+/* the blocks of a backward split transform interleaved into natural
+   order, in to out */
+static NEVER_INLINE(void) pffft_cplx_split_interleave(int p, int m, const v4sf* in, v4sf* out) {
+    int t, j;
+    for (t = 0; t < m; ++t) {
+        const v4sf* x = in + 2 * (size_t)t;
+        for (j = 0; j < p; ++j) {
+            INTERLEAVE2(x[0], x[1], out[0], out[1]);
+            x += 2 * (size_t)m;
+            out += 2;
+        }
+    }
+}
+
+/* Complex transforms of a split setup (pffft_passes_impl.h). Forward:
+   the first pass deinterleaves the input, the blocks run, and the
+   finalize reads them in natural order (pffft_cplx_impl.h,
+   PFFFT_CPLX_GATHER); backward: the preprocess, the first pass, the
+   blocks, and a sweep that interleaves them into natural order. The
+   buffers are chosen as for real transforms; the in-place exceptions are
+   the forward transforms at one parity of the steps, unless the first
+   pass can run in place (PFFFT_INPLACE_FIRST_PASS), and the ordered
+   backward ones at the other: one copy at the end. */
+static NEVER_INLINE(void) pffft_transform_complex_split(const SETUP_STRUCT* setup, const float* input, float* output,
+                                                        v4sf* scratch, pffft_direction_t direction, int ordered) {
+    const int Ncvec = setup->Ncvec, p = setup->ifac[2], m = Ncvec / p, levels = -setup->df_levels;
+    /* the steps after the first write alternate buffers: nf + levels - 1
+       of them forward, nf + levels backward; when that is even, the result
+       is in the buffer of the first write */
+    const int odd_fwd = (setup->ifac[1] + levels - 1) & 1, odd_bwd = !odd_fwd;
+    int stack_allocate = scratch ? 1 : Ncvec * 2;
+    VLA_ARRAY_ON_STACK(v4sf, scratch_on_stack, stack_allocate);
+    const v4sf* vin = (const v4sf*)input;
+    const v4sf* e = (const v4sf*)setup->e;
+    v4sf* out = (v4sf*)output;
+    v4sf* work = scratch ? scratch : scratch_on_stack;
+    v4sf *a, *b, *res, *dst;
+
+    assert(VALIGNED(input) && VALIGNED(output));
+    if (direction == PFFFT_FORWARD) {
+        /* first pass into a, the blocks, the finalize */
+        a = odd_fwd ? work : out;
+        b = a == out ? work : out;
+        if (a == vin) {
+#if PFFFT_INPLACE_FIRST_PASS
+            pffft_cplx_split_first_fwd_ip(p, m, a, setup->twiddle);
+#else
+            a = work;
+            b = out;
+            pffft_cplx_split_first_fwd(p, m, vin, a, setup->twiddle);
+#endif
+        } else {
+            pffft_cplx_split_first_fwd(p, m, vin, a, setup->twiddle);
+        }
+        res = pffft_cplx_split_blocks(setup, levels, a, b, -1);
+        dst = res == a ? b : a;
+        if (ordered) {
+            pffft_cplx_finalize_split_ordered(Ncvec, p, res, dst, e);
+        } else {
+            pffft_cplx_finalize_split(Ncvec, p, res, dst, e);
+        }
+    } else {
+        /* preprocess into a, first pass, the blocks, the interleave. The
+           unordered preprocess may run in place, the ordered one not. */
+        a = odd_bwd || (ordered && vin == out) ? work : out;
+        b = a == out ? work : out;
+        if (ordered) {
+            pffft_cplx_preprocess_ordered(Ncvec, vin, a, e);
+        } else {
+            FUNC_CPLX_PREPROCESS(Ncvec, vin, a, e);
+        }
+        {
+            /* the backward pass of the first factor: the passes of a plan
+               of that factor alone, as cfftf1_tail_ol_ps runs them */
+            const int first[3] = {Ncvec, 1, p};
+            (void)cfftf1_tail_ps(Ncvec, a, b, 2, 1, 0, setup->twiddle, first, +1);
+        }
+        res = pffft_cplx_split_blocks(setup, levels, b, a, +1);
+        dst = res == a ? b : a;
+        pffft_cplx_split_interleave(p, m, res, dst);
+    }
+    pffft_split_store(Ncvec, dst, out);
+}
+#endif /* PFFFT_SPLIT */
+
+/* PF_SCHEDULED: 1 where setups may have another schedule than the
+   breadth-first one (df_levels nonzero): depth first (not in
+   pffft_prefetch_tu.c: no depth-first setup prefetches) or split */
+#if (PFFFT_DEPTH_FIRST && !defined(PFFFT_PREFETCH_TU_PART)) || PFFFT_SPLIT
+#define PF_SCHEDULED 1
+#else
+#define PF_SCHEDULED 0
+#endif
+
+#if PF_SCHEDULED
+/* Transforms of a setup with another schedule than the breadth-first one.
+   Out of line, so that the transform functions keep the code of the other
+   setups. */
+static NEVER_INLINE(void) pffft_transform_scheduled(const SETUP_STRUCT* setup, const float* input, float* output,
+                                                    v4sf* scratch, pffft_direction_t direction, int ordered) {
+#if PFFFT_DEPTH_FIRST && !defined(PFFFT_PREFETCH_TU_PART)
+    if (setup->df_levels > 0) {
+        pffft_transform_complex_df(setup, input, output, scratch, direction, ordered);
+        return;
+    }
+#endif
+#if PFFFT_SPLIT
+    if (setup->transform == PFFFT_REAL) {
+        pffft_transform_real_split(setup, input, output, scratch, direction, ordered);
+    } else {
+        pffft_transform_complex_split(setup, input, output, scratch, direction, ordered);
+    }
+#endif
 }
 #endif
 
@@ -1270,9 +1602,9 @@ void
 FUNC_TRANSFORM_UNORDRD(const SETUP_STRUCT* setup, const float* input, float* output, float* work,
                        pffft_direction_t direction) {
 #if SIMD_SZ == 4
-#if PFFFT_DEPTH_FIRST && !defined(PFFFT_PREFETCH_TU_PART) /* (no depth-first setup prefetches) */
+#if PF_SCHEDULED
     if (setup->df_levels) {
-        pffft_transform_complex_df(setup, input, output, (v4sf*)work, direction, 0);
+        pffft_transform_scheduled(setup, input, output, (v4sf*)work, direction, 0);
         return;
     }
 #endif
@@ -1288,9 +1620,9 @@ void
 FUNC_TRANSFORM_ORDERED(const SETUP_STRUCT* setup, const float* input, float* output, float* work,
                        pffft_direction_t direction) {
 #if SIMD_SZ == 4
-#if PFFFT_DEPTH_FIRST && !defined(PFFFT_PREFETCH_TU_PART) /* (no depth-first setup prefetches) */
+#if PF_SCHEDULED
     if (setup->df_levels) {
-        pffft_transform_complex_df(setup, input, output, (v4sf*)work, direction, 1);
+        pffft_transform_scheduled(setup, input, output, (v4sf*)work, direction, 1);
         return;
     }
 #endif
