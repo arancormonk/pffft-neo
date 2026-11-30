@@ -1851,13 +1851,12 @@ split_block_plan(const int* plan, int* block) {
    into blocks */
 static NEVER_INLINE(void) rfft_split_deinterleave(int p, int m, const v4sf* RESTRICT in, v4sf* RESTRICT out) {
     int t, j;
+    /* indexed: a pointer stepped by m past the last block would leave the
+       buffer */
     for (t = 0; t < m; ++t) {
-        v4sf* o = out + t;
         for (j = 0; j < p; ++j) {
-            VST(o, 0, VLD(in, j));
-            o += m;
+            VST(out, (size_t)j * m + t, VLD(in, (size_t)t * p + j));
         }
-        in += p;
     }
 }
 
@@ -1865,12 +1864,9 @@ static NEVER_INLINE(void) rfft_split_deinterleave(int p, int m, const v4sf* REST
 static NEVER_INLINE(void) rfft_split_interleave(int p, int m, const v4sf* RESTRICT in, v4sf* RESTRICT out) {
     int t, j;
     for (t = 0; t < m; ++t) {
-        const v4sf* i = in + t;
         for (j = 0; j < p; ++j) {
-            VST(out, j, VLD(i, 0));
-            i += m;
+            VST(out, (size_t)t * p + j, VLD(in, (size_t)j * m + t));
         }
-        out += p;
     }
 }
 

@@ -956,13 +956,13 @@ pffft_cplx_split_first_fwd_ip(int p, int m, v4sf* c, const float* wa) {
    order, without (de)interleaving */
 static NEVER_INLINE(void) pffft_cplx_split_gather(int p, int m, const v4sf* in, v4sf* out) {
     int t, j;
+    /* indexed: a pointer stepped by 2 m past the last block would leave
+       the buffer */
     for (t = 0; t < m; ++t) {
-        const v4sf* x = in + 2 * (size_t)t;
         for (j = 0; j < p; ++j) {
-            out[0] = x[0];
-            out[1] = x[1];
-            x += 2 * (size_t)m;
-            out += 2;
+            const size_t i = 2 * ((size_t)j * m + t), o = 2 * ((size_t)t * p + j);
+            out[o] = in[i];
+            out[o + 1] = in[i + 1];
         }
     }
 }
@@ -1015,11 +1015,9 @@ static ALWAYS_INLINE(v4sf*)
 static NEVER_INLINE(void) pffft_cplx_split_interleave(int p, int m, const v4sf* in, v4sf* out) {
     int t, j;
     for (t = 0; t < m; ++t) {
-        const v4sf* x = in + 2 * (size_t)t;
         for (j = 0; j < p; ++j) {
-            INTERLEAVE2(x[0], x[1], out[0], out[1]);
-            x += 2 * (size_t)m;
-            out += 2;
+            const size_t i = 2 * ((size_t)j * m + t), o = 2 * ((size_t)t * p + j);
+            INTERLEAVE2(in[i], in[i + 1], out[o], out[o + 1]);
         }
     }
 }
