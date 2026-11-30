@@ -38,6 +38,7 @@
   any check failed.
 */
 
+#include <fenv.h>
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
@@ -243,13 +244,16 @@ t_twiddle_ld(int m, int n, float* c, float* s) {
     *s = (float)sx;
 }
 
-/* a backend's twiddle_cos_sin() against t_twiddle_ld(), bit for bit, at
-   angles where a shortcut would show: plain double differs from long
-   double at the first case (m = 3504925, n = 56687040 = 2^6 3^11 5),
-   the axes and pi/4 have exact or symmetric values, and the long double
-   values of the near-midpoint cases lie within 2e-14 (the ones the double
-   path hands back to long double) to 1e-11 (the ones it keeps) of a value
-   at which the rounding to float changes, next to 1 and to 0.5 */
+/* a backend's twiddle_cos_sin() against t_twiddle_ld(), bit for bit, in
+   every rounding mode the C library has (the default first), at angles
+   where a shortcut would show: plain double differs from long double at
+   the first case (m = 3504925, n = 56687040 = 2^6 3^11 5), the axes and
+   pi/4 have exact or symmetric values, the long double values of the
+   near-midpoint cases lie within 2e-14 (the ones the double path hands
+   back to long double) to 1e-11 (the ones it keeps) of a value at which
+   the rounding to float changes, next to 1 and to 0.5, and under directed
+   rounding a sign applied after the rounding to float changes the result
+   in every quadrant but the first (m = 6, n = 16: cosine -sqrt(1/2)) */
 static int
 t_test_twiddles(void (*fn)(int, int, float*, float*)) {
     static const int cases[][2] = {
@@ -275,19 +279,48 @@ t_test_twiddles(void (*fn)(int, int, float*, float*)) {
         {1, 3},
         {2, 5},
         {7, 15}, /* ordinary ones */
+        {2, 16},
+        {6, 16},
+        {10, 16},
+        {14, 16}, /* pi/4 in each quadrant */
+        {5, 16},
+        {9, 16},
+        {13, 16}, /* other quadrants */
     };
+    static const int modes[] = {
+        -1, /* the default */
+#ifdef FE_UPWARD
+        FE_UPWARD,
+#endif
+#ifdef FE_DOWNWARD
+        FE_DOWNWARD,
+#endif
+#ifdef FE_TOWARDZERO
+        FE_TOWARDZERO,
+#endif
+#ifdef FE_TONEAREST
+        FE_TONEAREST,
+#endif
+    };
+    const int saved = fegetround();
     int fails = 0;
-    size_t i;
-    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-        const int m = cases[i][0], n = cases[i][1];
-        float c, s, rc, rs;
-        fn(m, n, &c, &s);
-        t_twiddle_ld(m, n, &rc, &rs);
-        if (t_bits(c) != t_bits(rc) || t_bits(s) != t_bits(rs)) {
-            printf("  (twiddle_cos_sin(%d, %d): %a %a, long double %a %a)\n", m, n, (double)c, (double)s, (double)rc,
-                   (double)rs);
-            ++fails;
+    size_t i, k;
+    for (k = 0; k < sizeof(modes) / sizeof(modes[0]); ++k) {
+        if (modes[k] >= 0 && fesetround(modes[k]) != 0) {
+            continue; /* not supported here */
         }
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+            const int m = cases[i][0], n = cases[i][1];
+            float c, s, rc, rs;
+            fn(m, n, &c, &s);
+            t_twiddle_ld(m, n, &rc, &rs);
+            if (t_bits(c) != t_bits(rc) || t_bits(s) != t_bits(rs)) {
+                printf("  (rounding mode %d: twiddle_cos_sin(%d, %d): %a %a, long double %a %a)\n", modes[k], m, n,
+                       (double)c, (double)s, (double)rc, (double)rs);
+                ++fails;
+            }
+        }
+        (void)fesetround(saved);
     }
     return fails;
 }
