@@ -174,7 +174,9 @@ def main(argv=None):
     parser.add_argument("--seconds", type=float, default=0.05, help="target time per measurement (default 0.05)")
     parser.add_argument("--labels", nargs=2, default=["baseline", "candidate"], metavar=("BASE", "CAND"))
     parser.add_argument("--pads", action="store_true",
-                        help="time every pad of both builds' layout families (see README)")
+                        help="time every pad of both builds' layout families (see README); the "
+                             "layout check trusts that the executables and linker maps are those "
+                             "the build wrote, not copied or edited by hand")
     args = parser.parse_args(argv)
     if not 0 < args.seconds <= 60 or args.samples < 1 or any(not 1 <= n <= 2**22 for n in args.sizes):
         parser.error("expected 0 < seconds <= 60, positive samples and sizes in [1, 2^22]")

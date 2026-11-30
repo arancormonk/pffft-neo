@@ -12,10 +12,14 @@ check_family() accepts a family only if, in each executable, every code
 section (SHF_EXECINSTR) of the driver objects and of the archive's members is
 in the map; in every variant the driver's code lies before the pad and the
 library's after it, the library's code moved by one shift against bench_fft
-and the driver's not at all; and the shifts of the family are distinct. Each
-map must belong to its executable (same code sections, not older than what
-was linked). GNU ld, gold, lld and mold maps are read; a map line about the
-driver, the pad or the library that is not understood fails the check.
+and the driver's not at all; the variants have the plain build's GNU property
+notes; and the shifts of the family are distinct. Each map must agree with its
+executable (same code sections) and neither may be older than what was linked.
+GNU ld, gold, lld and mold maps are read; a map line about the driver, the pad
+or the library that is not understood fails the check.
+
+The check trusts that the executables and maps are the ones the build wrote:
+it does not detect an executable or map copied or edited by hand.
 """
 
 import collections
@@ -24,15 +28,17 @@ import re
 import struct
 
 MANIFEST = "bench_fft-pads.txt"
+FAMILY = 8  # bench_fft and seven variants (benchmarks/CMakeLists.txt)
 PAD_START, PAD_END = "pffft_bench_pad_start", "pffft_bench_pad_end"
 SHF_ALLOC, SHF_EXECINSTR, SHT_SYMTAB, SHT_NOBITS = 0x2, 0x4, 2, 8
 
 Record = collections.namedtuple("Record", "section address size path member")
-Section = collections.namedtuple("Section", "name flags address size")
+Section = collections.namedtuple("Section", "name flags address size kind offset")
 Executable = collections.namedtuple("Executable", "pad path map objects")
 Layout = collections.namedtuple("Layout", "pad path code_shift moved main")
 
 GNU_MARKERS = ("Linker script and memory map", "Memory map")  # GNU ld, gold
+GNU_FOOTERS = ("Cross Reference Table",)  # GNU ld --cref
 TABLE_HEADERS = {("VMA", "LMA", "Size", "Align", "Out", "In", "Symbol"): "lld",
                  ("VMA", "Size", "Align", "Out", "In", "Symbol"): "mold"}
 HEX = r"(?:0x)?[0-9a-fA-F]+"
@@ -72,7 +78,7 @@ def elf_sections(data, path):
     sections, symbols = [], collections.defaultdict(list)
     for h in raw:
         name, kind, flags, address, offset, size = h[0], h[1], h[2], h[3], h[4], h[5]
-        sections.append(Section(string(names, name), flags, address, size))
+        sections.append(Section(string(names, name), flags, address, size, kind, offset))
         if kind == SHT_SYMTAB:
             strings = raw[h[6]]
             for i in range(size // struct.calcsize(symbol)):
@@ -167,6 +173,8 @@ def parse_gnu(lines, first, path, names):
     pending = None  # a section name that GNU ld or gold wrapped: (level, name)
     for number in range(first, len(lines)):
         line = lines[number]
+        if line in GNU_FOOTERS:
+            break
         if pending and pending[0] == "in" and GNU_WRAPPED.fullmatch(line):
             match = GNU_WRAPPED.fullmatch(line)
             records.append(record(pending[1], int(match[1], 16), int(match[2], 16), match[3]))
@@ -215,8 +223,8 @@ def read_manifest(path):
             else:
                 raise ValueError(f"{path}:{number}: not a manifest line")
     pads = [e.pad for e in executables]
-    if archive is None or link_dir is None or len(pads) < 2 or pads[0] != 0 or len(set(pads)) != len(pads):
-        raise ValueError(f"{path}: incomplete manifest")
+    if archive is None or link_dir is None or len(pads) != FAMILY or pads[0] != 0 or len(set(pads)) != len(pads):
+        raise ValueError(f"{path}: not a manifest of {FAMILY} executables, the first with pad 0")
     return archive, link_dir, executables
 
 
@@ -256,11 +264,15 @@ def check_executable(family, executable, driver, pad, names):
     'other' (code records only), plus 'sections' and 'symbols' of the executable."""
     image = family.load(executable.path)
     sections, symbols = elf_sections(image, executable.path)
+    if not os.path.isfile(executable.map):
+        # Ninja relinks for a missing map (a declared byproduct); Makefiles do not.
+        raise ValueError(f"{executable.path}: its linker map is missing (build again; with Makefiles, "
+                         "remove the executable first)")
     text = family.load(executable.map).decode("utf-8", "replace")
     records, outputs = parse_map(text, executable.map, names)
     inputs = [family.archive] + sorted(driver | pad)
-    built = min(os.stat(executable.path).st_mtime, os.stat(executable.map).st_mtime)
-    if any(os.stat(p).st_mtime > built for p in inputs):
+    built = min(os.stat(executable.path).st_mtime_ns, os.stat(executable.map).st_mtime_ns)
+    if any(os.stat(p).st_mtime_ns > built for p in inputs):
         raise ValueError(f"{executable.path}: older than the library or its objects (rebuild it)")
     roles = collections.defaultdict(list)
     found = collections.defaultdict(collections.Counter)
@@ -305,6 +317,8 @@ def check_executable(family, executable, driver, pad, names):
         raise ValueError(f"{executable.path}: expected one main, in the driver")
     roles["main"] = mains[0]
     roles["sections"] = sections
+    roles["properties"] = b"".join(image[s.offset:s.offset + s.size] for s in sections
+                                   if s.name == ".note.gnu.property" and s.kind != SHT_NOBITS)
     return roles, symbols
 
 
@@ -334,9 +348,9 @@ def file_name(r):
     return os.path.basename(r.path)
 
 
-def unplaced(records):
-    """Counter of the records without their addresses."""
-    return collections.Counter((r.section, r.size, r.path, r.member) for r in records)
+def unplaced(records, resolve):
+    """Counter of the records without their addresses, by resolved input file."""
+    return collections.Counter((r.section, r.size, resolve(r.path), r.member) for r in records)
 
 
 def keyed(records, file):
@@ -383,12 +397,16 @@ def check_family(executable):
             plain = roles
             layouts.append(Layout(0, e.path, 0, (), roles["main"]))
             continue
+        # First: different notes also change the PLT and so the layout.
+        if roles["properties"] != plain["properties"]:
+            raise ValueError(f"{e.path}: other GNU property notes than the plain build "
+                             "(such as the -fcf-protection features)")
         code = shifts(plain["library"], roles["library"], lambda r: r.member, f"{e.path}: the library's code")
         if len(code) != 1:
             raise ValueError(f"{e.path}: the library's code moved by {sorted(code)}, not by one amount")
         if shifts(plain["driver"], roles["driver"], file_name, f"{e.path}: the driver's code") != {0}:
             raise ValueError(f"{e.path}: the driver's code moved")
-        if unplaced(plain["other"]) != unplaced(roles["other"]):
+        if unplaced(plain["other"], family.resolve) != unplaced(roles["other"], family.resolve):
             raise ValueError(f"{e.path}: other code than in the plain build")
         if roles["main"] != plain["main"]:
             raise ValueError(f"{e.path}: main moved")

@@ -24,12 +24,14 @@ DRIVER = [(".text.unlikely", CODE, 0x40), (".text.startup", CODE, 0x200), (".tex
 LIBRARY = {"pffft.c.o": [(".text", CODE, 0x400), (".rodata", DATA, 0x40)],
            "pffft_common.c.o": [(".text", CODE, 0x90)]}
 CRT = "crt/Scrt1.o"
+PROPERTY = bytes.fromhex("040000001000000005000000474e5500020000c0040000000300000000000000")  # IBT, SHSTK
 
 
-# Minimal ELF and ar writers (64-bit little endian; section contents are not needed).
+# Minimal ELF and ar writers (64-bit little endian).
 
 def elf(sections, symbols=()):
-    """bytes of an ELF file with these (name, flags, address, size) sections and symbols."""
+    """bytes of an ELF file with these (name, flags, address, size[, contents]) sections and
+    symbols; sections without contents have none in the file."""
     names = b"\0" + b"".join(n.encode() + b"\0" for n in [s[0] for s in sections] + [".symtab", ".strtab", ".shstrtab"])
     strings = b"\0" + b"".join(n.encode() + b"\0" for n, _ in symbols)
     table = b"\0" * 24
@@ -39,14 +41,22 @@ def elf(sections, symbols=()):
         position += len(name) + 1
     body = 64
     offsets = {"shstrtab": body, "strtab": body + len(names), "symtab": body + len(names) + len(strings)}
-    shoff = offsets["symtab"] + len(table)
+    contents = b""
+    placed = []
+    for section in sections:
+        data = section[4] if len(section) > 4 else None
+        placed.append(None if data is None else offsets["symtab"] + len(table) + len(contents))
+        contents += data or b""
+    shoff = offsets["symtab"] + len(table) + len(contents)
 
     def name_offset(name):
         return names.index(b"\0" + name.encode() + b"\0") + 1
 
     headers = [struct.pack("<2I4Q2I2Q", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)]
-    for name, flags, address, size in sections:
-        headers.append(struct.pack("<2I4Q2I2Q", name_offset(name), 8, flags, address, 0, size, 0, 0, 1, 0))
+    for section, at in zip(sections, placed):
+        name, flags, address, size = section[:4]
+        headers.append(struct.pack("<2I4Q2I2Q", name_offset(name), 8 if at is None else 1, flags, address,
+                                   at or 0, size, 0, 0, 1, 0))
     count = len(headers)
     headers.append(struct.pack("<2I4Q2I2Q", name_offset(".symtab"), 2, 0, 0, offsets["symtab"], len(table),
                                count + 1, 1, 8, 24))
@@ -56,7 +66,7 @@ def elf(sections, symbols=()):
                                0, 0, 1, 0))
     header = b"\x7fELF\x02\x01\x01" + b"\0" * 9 + struct.pack(
         "<2HI3QI6H", 1, 62, 1, 0, 0, shoff, 0, 64, 0, 0, 64, len(headers), len(headers) - 1)
-    return header + names + strings + table + b"".join(headers)
+    return header + names + strings + table + contents + b"".join(headers)
 
 
 def archive(members):
@@ -194,6 +204,7 @@ class Family:
                     symbols += [(link_map.PAD_START, address), (link_map.PAD_END, address + e.size)]
             outputs[".data"] = (0x9000 + pad // 64 * 64, 0x10)
             sections = [(o, CODE if o == ".text" else DATA, a, s) for o, (a, s) in outputs.items()]
+            sections.append((".note.gnu.property", DATA, 0x300, len(PROPERTY), PROPERTY))
             if edit:
                 placed, outputs, symbols, sections = edit(pad, placed, outputs, symbols, sections) or (
                     placed, outputs, symbols, sections)
@@ -257,7 +268,7 @@ class LayoutCheck(unittest.TestCase):
             link_map.check_family(family.plain)
         family = self.family()
         os.remove(f"{family.paths[1856]}.map")
-        with self.assertRaisesRegex(ValueError, "cannot read"):
+        with self.assertRaisesRegex(ValueError, "its linker map is missing"):
             link_map.check_family(family.plain)
         family = self.family()
         os.remove(family.paths[720])
@@ -278,6 +289,35 @@ class LayoutCheck(unittest.TestCase):
         path.write_text(text)
         with self.assertRaisesRegex(ValueError, "describes"):
             link_map.check_family(str(family.paths[480]))
+
+    def test_seven_layouts_fail(self):
+        family = self.family()
+        path = self.root / "tree" / link_map.MANIFEST
+        path.write_text("\n".join(path.read_text().splitlines()[:-1]) + "\n")
+        with self.assertRaisesRegex(ValueError, "not a manifest of 8 executables"):
+            link_map.check_family(family.plain)
+
+    def test_cross_reference_table_is_skipped(self):
+        family = self.family()
+        for exe in family.paths.values():
+            path = Path(f"{exe}.map")
+            path.write_text(path.read_text() + "\nCross Reference Table\n\nSymbol                File\n"
+                            "main                  CMakeFiles/bench_fft.dir/bench_fft.cpp.o\n")
+        self.assertEqual(len(link_map.check_family(family.plain)), len(PADS))
+
+    def test_other_inputs_compared_by_resolved_path(self):
+        def reorder(pad, order):
+            if pad == 720:
+                return [e._replace(file="./" + CRT) if e.file == CRT else e for e in order]
+        self.assertEqual(len(link_map.check_family(self.family(reorder=reorder).plain)), len(PADS))
+
+    def test_property_notes_must_match(self):
+        def edit(pad, placed, outputs, symbols, sections):
+            if pad == 1424:  # a pad object without the notes clears the features
+                sections = [(n, f, a, s, PROPERTY[:-8] + bytes(8)) if n == ".note.gnu.property" else (n, f, a, s, *r)
+                            for n, f, a, s, *r in sections]
+            return placed, outputs, symbols, sections
+        self.fails("other GNU property notes than the plain build", edit=edit)
 
     def test_unknown_map_format(self):
         family = self.family()
@@ -411,6 +451,17 @@ class LayoutCheck(unittest.TestCase):
         os.utime(self.root / "tree/pffft/libpffft.a", (later, later))
         with self.assertRaisesRegex(ValueError, "older than the library"):
             link_map.check_family(family.plain)
+        # 50 ns newer is newer too.
+        family = Family(self.root / "ns")
+        built = 1_700_000_000_000_000_000
+        for exe in family.paths.values():
+            os.utime(exe, ns=(built, built))
+            os.utime(f"{exe}.map", ns=(built, built))
+        for path in (self.root / "ns").rglob("*.o"):
+            os.utime(path, ns=(built, built))
+        os.utime(self.root / "ns/pffft/libpffft.a", ns=(built + 50, built + 50))
+        with self.assertRaisesRegex(ValueError, "older than the library"):
+            link_map.check_family(family.plain)
 
     def test_main(self):
         def edit(pad, placed, outputs, symbols, sections):
@@ -471,7 +522,7 @@ class LayoutCheck(unittest.TestCase):
                           for e, a in placed]
                 start, size = outputs[".text"]
                 outputs[".text"] = (start, size + 64)
-                sections = [(n, f, a, s + 64 if n == ".text" else s) for n, f, a, s in sections]
+                sections = [(n, f, a, s + 64 if n == ".text" else s, *rest) for n, f, a, s, *rest in sections]
             return placed, outputs, symbols, sections
         self.fails("not by one amount", edit=edit)
 
@@ -484,15 +535,18 @@ class LayoutCheck(unittest.TestCase):
         self.fails("the driver's code moved", reorder=reorder)
 
     def test_same_shift_twice_fails(self):
-        self.fails("the same code shift", pads=(0, 470, 480))
+        # 470 and 480 bytes both move the 64-byte aligned library by 448.
+        self.fails("the same code shift", pads=(0, 470, 480, 720, 816, 1136, 1424, 1696))
 
     def test_zero_shift_fails(self):
         def edit(pad, placed, outputs, symbols, sections):
-            if pad == 480:
-                shift = 512
-                placed = [(e, a - shift if e.member and e.output == ".text" else a) for e, a in placed]
+            # The plain build's library lies 448 bytes higher, where pad 480 puts it.
+            if pad == 0:
+                placed = [(e, a + 448 if e.member and e.output == ".text" else a) for e, a in placed]
+                outputs[".text"] = (outputs[".text"][0], outputs[".text"][1] + 448)
+                sections = [(n, f, a, s + 448 if n == ".text" else s, *rest) for n, f, a, s, *rest in sections]
             return placed, outputs, symbols, sections
-        self.fails("library code before the pad", edit=edit)
+        self.fails("two pads give the same code shift ([0, 0,", edit=edit)
 
     def test_extra_code_in_a_variant_fails(self):
         def reorder(pad, order):
@@ -526,12 +580,12 @@ class LayoutCheck(unittest.TestCase):
 
 
 def fake_launcher(calls, slow=None):
-    """A sample() stand-in: candidate times from `slow`, else 100 ns."""
+    """A sample() stand-in: times from slow(label, pad, repeat), else 100 ns."""
     def run(executable, label, kind, operation, size, seconds, repeat):
         calls.append((str(executable), label))
         name = Path(executable).name
         pad = int(name.rsplit("-pad", 1)[1]) if "-pad" in name else 0
-        ns = slow(label, pad) if slow else 100.0
+        ns = slow(label, pad, repeat) if slow else 100.0
         return dict(zip(bench_compare.COLUMNS, [label, "float", "SSE1-x4", kind, operation, size, repeat,
                                                  10, 0.1, ns, 0]))
     return run
@@ -561,13 +615,31 @@ class Runs(unittest.TestCase):
     def test_plain_run_unchanged(self):
         a, b = self.families()
         output = self.root / "plain.csv"
-        calls, text = self.run_tool(a.plain, b.plain, "--output", output, "--sizes", "96", "--kinds", "real",
-                                    "--operations", "forward", "--samples", "3")
+        saved = link_map.check_family
+
+        def no_layouts(executable):
+            raise AssertionError("a plain run read a layout family")
+        link_map.check_family = no_layouts
+        try:
+            calls, text = self.run_tool(a.plain, b.plain, "--output", output, "--sizes", "96", "--kinds", "real",
+                                        "--operations", "forward", "--samples", "3",
+                                        slow=lambda label, pad, repeat: 100.0 + repeat + (5 if label == "candidate" else 0))
+        finally:
+            link_map.check_family = saved
         self.assertEqual([label for _, label in calls], ["baseline", "candidate", "candidate", "baseline",
                                                          "baseline", "candidate"])
         with open(output, newline="") as stream:
-            self.assertEqual(stream.readline().strip(), ",".join(bench_compare.COLUMNS))
+            lines = stream.read().splitlines()
+        self.assertEqual(lines, [
+            "build,precision,backend,kind,operation,n,repeat,iterations,seconds,ns_per_call,checksum",
+            "baseline,float,SSE1-x4,real,forward,96,0,10,0.1,100.0,0",
+            "candidate,float,SSE1-x4,real,forward,96,0,10,0.1,105.0,0",
+            "candidate,float,SSE1-x4,real,forward,96,1,10,0.1,106.0,0",
+            "baseline,float,SSE1-x4,real,forward,96,1,10,0.1,101.0,0",
+            "baseline,float,SSE1-x4,real,forward,96,2,10,0.1,102.0,0",
+            "candidate,float,SSE1-x4,real,forward,96,2,10,0.1,107.0,0"])
         self.assertIn("baseline ns   candidate ns     change  backends", text)
+        self.assertIn("real         96  forward                        101.00         106.00     +4.95%", text)
         self.assertNotIn("pad", text)
 
     def test_pads_run_rows_and_verdicts(self):
@@ -575,7 +647,7 @@ class Runs(unittest.TestCase):
         output = self.root / "pads.csv"
         calls, text = self.run_tool(a.plain, b.plain, "--pads", "--output", output, "--sizes", "96", "320",
                                     "--kinds", "real", "--operations", "forward", "--samples", "3",
-                                    slow=lambda label, pad: 130.0 + pad / 100 if label == "candidate" else 100 + pad / 100)
+                                    slow=lambda label, pad, repeat: 130.0 + pad / 100 if label == "candidate" else 100 + pad / 100)
         self.assertEqual(len(calls), 2 * 2 * len(PADS) * 3)
         with open(output, newline="") as stream:
             rows = list(csv.DictReader(stream))
@@ -588,6 +660,21 @@ class Runs(unittest.TestCase):
         self.assertIn("main at offset 0x50 / 0x50 modulo 4096", text)
         with self.assertRaises(SystemExit):
             wide_size_table.read_sweep(str(output))
+
+    def test_medians_and_bands(self):
+        a, b = self.families()
+        # Per pad the baseline gives 100, 130, 101 ns over three repeats (median 101, mean
+        # 110.3) plus pad / 16: per-pad medians 101, 131, 146, 152, 172, 190, 207, 217, so
+        # the median over pads is (152 + 172) / 2 = 162 and the band 217 / 101 - 1; the
+        # candidate is 200 ns slower: 362, band 417 / 301 - 1.
+        times = (100.0, 130.0, 101.0)
+
+        def slow(label, pad, repeat):
+            return times[repeat] + pad / 16 + (200 if label == "candidate" else 0)
+        _, text = self.run_tool(a.plain, b.plain, "--pads", "--output", self.root / "m.csv", "--sizes", "96",
+                                "--kinds", "real", "--operations", "forward", "--samples", "3", slow=slow)
+        self.assertIn("real         96  forward                        162.00         362.00   +123.46%     "
+                      "114.9%     38.5%  slower   SSE1-x4 / SSE1-x4", text)
 
     def test_verdict_rule(self):
         self.assertEqual(bench_compare.verdict([100, 101], [102, 110]), "slower")
@@ -607,7 +694,7 @@ class Runs(unittest.TestCase):
 
     def test_different_pad_lists_fail(self):
         a = Family(self.root / "base")
-        b = Family(self.root / "cand", pads=PADS[:-1])
+        b = Family(self.root / "cand", pads=PADS[:-1] + (1920,))
         calls = []
         bench_compare.sample = fake_launcher(calls)
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "different pads"):
@@ -618,27 +705,28 @@ class Runs(unittest.TestCase):
         def moved(by):
             def edit(pad, placed, outputs, symbols, sections):
                 return ([(e, a + by) for e, a in placed], {k: (v[0] + by, v[1]) for k, v in outputs.items()},
-                        [(n, v + by) for n, v in symbols], [(n, f, a + by, s) for n, f, a, s in sections])
+                        [(n, v + by) for n, v in symbols], [(n, f, a + by, s, *rest) for n, f, a, s, *rest in sections])
             return edit
         # The library is 64-byte aligned, so pads of 64 and 128 give one offset modulo 64.
-        a = Family(self.root / "base", pads=(0, 64, 128))
-        b = Family(self.root / "cand", pads=(0, 64, 128), edit=moved(0x1000))
+        sixty_fours = tuple(range(0, 512, 64))
+        a = Family(self.root / "base", pads=sixty_fours)
+        b = Family(self.root / "cand", pads=sixty_fours, edit=moved(0x1000))
         _, text = self.run_tool(a.plain, b.plain, "--pads", "--output", self.root / "n.csv", "--sizes", "96",
                                 "--kinds", "real", "--operations", "forward", "--samples", "1")
         self.assertIn("share one offset modulo 64", text)
         self.assertIn("main at offset 0x50 / 0x50", text)
-        c = Family(self.root / "moved", pads=(0, 64, 128), edit=moved(0x20))
+        c = Family(self.root / "moved", pads=sixty_fours, edit=moved(0x20))
         _, text = self.run_tool(a.plain, c.plain, "--pads", "--output", self.root / "m.csv", "--sizes", "96",
                                 "--kinds", "real", "--operations", "forward", "--samples", "1")
         self.assertIn("main at offset 0x50 / 0x70", text)
         self.assertIn("the drivers lie at different addresses", text)
 
         def still(pad, placed, outputs, symbols, sections):
-            return placed, outputs, symbols, [(n, f, 0x9000 if n == ".data" else a, s) for n, f, a, s in sections]
+            return placed, outputs, symbols, [(n, f, 0x9000 if n == ".data" else a, s, *rest) for n, f, a, s, *rest in sections]
 
         def uneven(pad, placed, outputs, symbols, sections):
             where = {".data": 0x9000 + pad, ".rodata": 0x8000 + (64 if pad == 480 else 0)}
-            return placed, outputs, symbols, [(n, f, where.get(n, a), s) for n, f, a, s in sections]
+            return placed, outputs, symbols, [(n, f, where.get(n, a), s, *rest) for n, f, a, s, *rest in sections]
         d, e = Family(self.root / "still", edit=still), Family(self.root / "uneven", edit=uneven)
         _, text = self.run_tool(d.plain, e.plain, "--pads", "--output", self.root / "s.csv", "--sizes", "96",
                                 "--kinds", "real", "--operations", "forward", "--samples", "1")
