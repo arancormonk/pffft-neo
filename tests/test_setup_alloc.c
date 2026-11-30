@@ -38,6 +38,14 @@
 
 /* pffft_pass_config.h needs SIMD_SZ; its thresholds do not depend on it */
 #define SIMD_SZ 4
+/* whether the build keeps the default split limits (it defines none of
+   them), for the measured values of check_class_splits() */
+#if !defined(PFFFT_SPLIT_MAX_BYTES_REAL) && !defined(PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53)                               \
+    && !defined(PFFFT_SPLIT_MAX_BYTES_COMPLEX) && !defined(PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53)
+#define T_DEFAULT_SPLIT_LIMITS 1
+#else
+#define T_DEFAULT_SPLIT_LIMITS 0
+#endif
 #include "pffft_pass_config.h"
 #include "pffft_cpu_arm.h"
 #include "pffft_split_select.h"
@@ -342,6 +350,32 @@ check_setups(int cls) {
     assert(cpu_opens == before && pffft_internal_arm_class() == cls);
 }
 
+/* the split limits of the Cortex-A53 class, as measured: none, written
+   out here, not taken from pffft_pass_config.h. On the class found, small
+   setups that a limit near the L2 size would split stay unsplit: real
+   81920 (320 KiB, from where one level gained in every mode at every
+   larger size measured up to 2 MiB), complex 49152 (384 KiB, a plan that
+   starts with radix 3). test_pffft_passes checks larger sizes through the
+   plan and the split depth, without allocating their tables. In builds
+   with the default limits and the split. */
+static void
+check_class_splits(int cls) {
+#if T_DEFAULT_SPLIT_LIMITS && PFFFT_SPLIT
+    PFFFT_Setup* s;
+    if (cls < 0) {
+        return;
+    }
+    s = pffft_new_setup(81920, PFFFT_REAL);
+    assert(s && pffft_internal_split_levels(s) == 0);
+    pffft_destroy_setup(s);
+    s = pffft_new_setup(49152, PFFFT_COMPLEX);
+    assert(s && pffft_internal_split_levels(s) == 0 && pffft_internal_depth_first_levels(s) == 0);
+    pffft_destroy_setup(s);
+#else
+    (void)cls;
+#endif
+}
+
 /* the readers of pffft_cpu_arm.h, which the library uses, are counted
    when this file calls them too: the wrapping works */
 static void
@@ -365,6 +399,7 @@ check_cpu_files(const char* fixture, int expected) {
     check_no_scan();
     cls = check_first_scan();
     check_setups(cls);
+    check_class_splits(cls);
     printf("Arm CPU class %d%s%s (probe %s)\n", cls, fixture ? " of " : "", fixture ? fixture : "",
            T_PROBE ? "expected" : "not expected");
     if (!T_PROBE) {

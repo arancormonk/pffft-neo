@@ -107,6 +107,16 @@ in_table(const int* table, int count, int N) {
     return 0;
 }
 
+/* the largest size the lookup checks reach: one step (64 points) beyond
+   the largest entry of the table, and at least 2^20 */
+static int
+lookup_top(const int* table, int count, int top) {
+    if (count > 0 && table[count - 1] > top) {
+        top = table[count - 1];
+    }
+    return top;
+}
+
 /* ---------------- CPU detection ---------------- */
 
 #define ECX_ALL                                                                                                        \
@@ -710,6 +720,10 @@ test_select_rule(void) {
         const int *dt = measured_table(ZD, t, &dc), *st = measured_table(ZS, t, &sc);
         const int* it = t ? pffft_wide_inferred_real_sizes : pffft_wide_inferred_complex_sizes;
         const int ic = t ? PFFFT_WIDE_INFERRED_REAL_COUNT : PFFFT_WIDE_INFERRED_COMPLEX_COUNT;
+        /* every table's entries and the size after the largest of them */
+        const int top =
+            lookup_top(it, ic, lookup_top(mt, mc, lookup_top(zt, zc, lookup_top(dt, dc, lookup_top(st, sc, 1 << 20)))))
+            + 64;
         int N;
         for (i = 0; i < zc; ++i) {
             check(wide_eligible(zt[i], type), "select: Zen 4 table entry the backend cannot handle", zt[i], t);
@@ -741,7 +755,7 @@ test_select_rule(void) {
                 check(it[i] > it[i - 1], "select: inferred table not increasing", it[i], t);
             }
         }
-        for (N = 64; N <= (1 << 20); N += 64) {
+        for (N = 64; N <= top; N += 64) {
             const unsigned long long ws = pffft_wide_working_set(N, type);
             const int in_m = in_table(mt, mc, N), in_i = in_table(it, ic, N);
             check(pffft_wide_supports(N, type) == wide_eligible(N, type), "select: supported sizes", N, t);
@@ -1182,6 +1196,24 @@ test_size_table(int have_wide) {
                 check(lanes == pffft_simd_size(), "size table: 8 lanes at a size not in the table", N, lanes);
             }
 #endif
+        }
+        /* above 2^20, through the table's largest entry and one step
+           beyond it: the lookup alone, without setups */
+        {
+            const int cls = PFFFT_X86_WIDE_IS_MEASURED(cpu_class) ? cpu_class : PFFFT_X86_WIDE_ZEN3;
+            const int top = lookup_top(table, count, 1 << 20) + 64;
+            int looked_up = 0, above = 0;
+            for (i = 0; i < count; ++i) {
+                above += table[i] > (1 << 20);
+            }
+            for (N = (1 << 20) + 64; N <= top; N += 64) {
+                if (!wide_eligible(N, type)) {
+                    continue;
+                }
+                check(pffft_wide_default(N, type, cls, 0) == in_table(table, count, N), "size table: lookup", N, t);
+                looked_up += pffft_wide_default(N, type, cls, 0);
+            }
+            check(looked_up == above, "size table: entries above 2^20 found by the lookup", looked_up, above);
         }
         printf("%s: default uses 8 lanes at %d of %d checked sizes (table: %d)\n", t ? "REAL" : "COMPLEX", wide_count,
                checked, count);

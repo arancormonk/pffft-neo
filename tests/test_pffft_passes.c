@@ -58,6 +58,15 @@
 #define T_DEFAULT_INPLACE_FIRST_PASS
 #endif
 
+/* whether the build keeps the default split limits (it defines none of
+   them), for test_a53_split_limits() */
+#if !defined(PFFFT_SPLIT_MAX_BYTES_REAL) && !defined(PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53)                               \
+    && !defined(PFFFT_SPLIT_MAX_BYTES_COMPLEX) && !defined(PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53)
+#define T_DEFAULT_SPLIT_LIMITS 1
+#else
+#define T_DEFAULT_SPLIT_LIMITS 0
+#endif
+
 #include "pffft_impl.h"
 
 #if (PFFFT_TERMINAL_RADIX8 != 0 && PFFFT_TERMINAL_RADIX8 != 1)                                                         \
@@ -524,6 +533,43 @@ test_public_inplace_misaligned(void) {
 }
 #endif
 
+#if PFFFT_SPLIT && (SIMD_SZ == 4) && T_DEFAULT_SPLIT_LIMITS
+/* the split limits of the Cortex-A53 class as measured (none, written out
+   here), through the plan and split-depth logic of the setups
+   (pffft_split_plan(), pffft_split_depth()), which allocate nothing: real
+   and complex sizes up to 16 and 30.5 MiB that a limit near the L2 size,
+   such as 279936 bytes (one candidate of the measurement, an example of a
+   finite limit here), would split once or twice are not split with the
+   class's limits */
+static int
+test_a53_split_limits(void) {
+    static const struct {
+        int n;
+        pffft_transform_t t;
+    } cases[] = {
+        {81920, PFFFT_REAL},    {393216, PFFFT_REAL},   {1048576, PFFFT_REAL},    {4194304, PFFFT_REAL},
+        {49152, PFFFT_COMPLEX}, {96000, PFFFT_COMPLEX}, {1024000, PFFFT_COMPLEX}, {4000000, PFFFT_COMPLEX},
+    };
+
+    const unsigned long long near_l2 = 279936;
+    int fails = 0;
+    size_t i;
+    fails += T_CHECK(pffft_split_max_bytes(PFFFT_REAL, PFFFT_SPLIT_CPU_ARM_A53) == ~0ull);
+    fails += T_CHECK(pffft_split_max_bytes(PFFFT_COMPLEX, PFFFT_SPLIT_CPU_ARM_A53) == ~0ull);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const pffft_transform_t t = cases[i].t;
+        const unsigned long long bytes = pffft_array_bytes(cases[i].n, t);
+        int first = 0, eligible = 0;
+        const int nf = pffft_split_plan(cases[i].n, t, 4, &first, &eligible);
+        /* a split plan, which a finite limit would split */
+        fails += T_CHECK(nf > 2 && eligible && pffft_split_depth(bytes, nf, first, eligible, near_l2) > 0);
+        fails += T_CHECK(
+            pffft_split_depth(bytes, nf, first, eligible, pffft_split_max_bytes(t, PFFFT_SPLIT_CPU_ARM_A53)) == 0);
+    }
+    return fails;
+}
+#endif
+
 /* whether the 8-lane codelets of this translation unit can be tested: 1
    if so; else 0, and a failure added to *fails where
    PFFFT_TEST_REQUIRE_WIDE=1 requires them (with PFFFT_WIDE_SEPARATE the
@@ -583,6 +629,9 @@ main(int argc, char** argv) {
     printf("terminal radix 8: %d, in-place first pass: %d, backend %s x%d\n", PFFFT_TERMINAL_RADIX8,
            PFFFT_INPLACE_FIRST_PASS, VARCH, SIMD_SZ);
     fails += test_tolerance();
+#if PFFFT_SPLIT && (SIMD_SZ == 4) && T_DEFAULT_SPLIT_LIMITS
+    fails += test_a53_split_limits();
+#endif
     fails += run_backend_tests_native();
     if (t_wide_testable(&fails)) {
 #if T_TEST_W8
