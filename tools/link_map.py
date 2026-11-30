@@ -15,10 +15,12 @@ library's after it, the library's code moved by one shift against bench_fft
 and the driver's not at all; the variants have the plain build's GNU property
 notes; and the shifts of the family are distinct. Each map must agree with its
 executable (same code sections, reaching the end of each code section), and
-neither may be older than what was linked or than the recipe file, which
-changes with the tree's configuration. An archive member the linker did not
-extract may be absent (the family must agree), and a code section in a group
-(COMDAT) may be left out for another object's copy.
+neither may be older than the archive and objects it linked. Every executable
+must hold the stamp of the tree's last configure (STAMP, compiled into the
+driver). An archive member the linker did not extract may be absent (the
+family must agree). Code that the linker folded or dropped fails, so links
+with identical-code folding are refused; the one exception is a COMDAT group
+copy discarded because the link keeps another copy of that group.
 GNU ld, gold, lld and mold maps are read; a map line about the driver, the pad
 or the library that is not understood fails the check.
 
@@ -34,10 +36,13 @@ import struct
 MANIFEST = "bench_fft-pads.txt"
 FAMILY = 8  # bench_fft and seven variants (benchmarks/CMakeLists.txt)
 PAD_START, PAD_END = "pffft_bench_pad_start", "pffft_bench_pad_end"
-SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHT_SYMTAB, SHT_NOBITS = 0x2, 0x4, 0x200, 2, 8
+STAMP = "pffft_bench_layout_stamp"
+SHF_ALLOC, SHF_EXECINSTR, SHT_SYMTAB, SHT_NOBITS, SHT_GROUP = 0x2, 0x4, 2, 8, 17
 
-Record = collections.namedtuple("Record", "section address size path member")
-Section = collections.namedtuple("Section", "name flags address size kind offset")
+# A record of a linker map: one input section, or a fill (path None), in its output section.
+Record = collections.namedtuple("Record", "section address size path member output")
+# group: the signature of the section group (COMDAT) the section belongs to, or None.
+Section = collections.namedtuple("Section", "name flags address size kind offset group")
 Executable = collections.namedtuple("Executable", "pad path map objects")
 Layout = collections.namedtuple("Layout", "pad path code_shift moved main")
 
@@ -50,6 +55,7 @@ HEX = r"(?:0x)?[0-9a-fA-F]+"
 GNU_RECORD = re.compile(r" ([^\s*]\S*)\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+(\S.*?)\s*")
 GNU_WRAPPED = re.compile(r"\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+(\S.*?)\s*")
 GNU_OUTPUT = re.compile(r"([^\s*]\S*)\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)(?:\s.*)?")
+GNU_FILL = re.compile(r" (?:\*fill\*|\*\* (?:zero )?fill)\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s*")
 GNU_OUTPUT_WRAPPED = re.compile(r"\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s*")
 TABLE_INPUT = re.compile(r"(.*):\(([^()]*)\)")
 MEMBER = re.compile(r"(.*)\(([^()]+)\)")
@@ -80,17 +86,25 @@ def elf_sections(data, path):
         start = table[4] + offset
         return data[start:data.index(b"\0", start)].decode("utf-8", "replace")
 
-    sections, symbols = [], collections.defaultdict(list)
+    symbols, by_index = collections.defaultdict(list), {}
+    for number, h in enumerate(raw):
+        if h[1] == SHT_SYMTAB:
+            strings, size, entry = raw[h[6]], h[5], struct.calcsize(symbol)
+            by_index[number] = []
+            for i in range(size // entry):
+                fields = struct.unpack_from(symbol, data, h[4] + i * entry)
+                name = string(strings, fields[0]) if fields[0] else ""
+                by_index[number].append(name)
+                if name:
+                    symbols[name].append(fields[4] if wide else fields[1])
+    groups = {}
     for h in raw:
-        name, kind, flags, address, offset, size = h[0], h[1], h[2], h[3], h[4], h[5]
-        sections.append(Section(string(names, name), flags, address, size, kind, offset))
-        if kind == SHT_SYMTAB:
-            strings = raw[h[6]]
-            for i in range(size // struct.calcsize(symbol)):
-                fields = struct.unpack_from(symbol, data, offset + i * struct.calcsize(symbol))
-                value = fields[4] if wide else fields[1]
-                if fields[0]:
-                    symbols[string(strings, fields[0])].append(value)
+        if h[1] == SHT_GROUP:
+            words = struct.unpack_from(f"{order}{h[5] // 4}I", data, h[4])
+            for member in words[1:]:
+                groups[member] = by_index[h[6]][h[7]]
+    sections = [Section(string(names, h[0]), h[2], h[3], h[5], h[1], h[4], groups.get(number))
+                for number, h in enumerate(raw)]
     return sections, symbols
 
 
@@ -125,11 +139,8 @@ def archive_members(data, path):
 
 
 def code_sections(sections):
-    """Counter of (name, size, in a section group) of the non-empty code sections of an object.
-
-    A section in a group (COMDAT, such as i686's __x86.get_pc_thunk.*) can be
-    left out by the linker when another object brings the same group."""
-    return collections.Counter((s.name, s.size, bool(s.flags & SHF_GROUP)) for s in sections
+    """Counter of (name, size, group signature or None) of the non-empty code sections of an object."""
+    return collections.Counter((s.name, s.size, s.group) for s in sections
                                if s.flags & SHF_EXECINSTR and s.size)
 
 
@@ -159,7 +170,7 @@ def parse_table(lines, path):
     numbers = len(header.split()) - 3
     out, inside, symbol = (header.index(" " + name) + 1 for name in ("Out", "In", "Symbol"))
     row = re.compile(r"\s*" + r"\s+".join([f"({HEX})"] * numbers) + r" ( *)(\S.*)")
-    records, outputs = [], collections.defaultdict(list)
+    records, outputs, current = [], collections.defaultdict(list), None
     for number, line in enumerate(lines[1:], 2):
         if not line.strip() and [x for x in lines[number:] if x.strip()][:1] == list(TABLE_FOOTERS):
             break  # lld --cref
@@ -171,16 +182,17 @@ def parse_table(lines, path):
             # lld prints sizes in hex, mold in decimal.
             size = int(match[3], 16) if kind == "lld" else int(match[2], 10)
         if column == out:
-            outputs[match[numbers + 2]].append((address, size))
+            current = match[numbers + 2]
+            outputs[current].append((address, size))
         elif column == inside and entry:
-            records.append(record(entry[2], address, size, entry[1]))
+            records.append(record(entry[2], address, size, entry[1], current))
         elif column != symbol:
             raise ValueError(f"{path}:{number}: {kind} map line not understood")
     return records, outputs
 
 
 def parse_gnu(lines, first, path, names):
-    records, outputs = [], collections.defaultdict(list)
+    records, outputs, current = [], collections.defaultdict(list), None
     pending = None  # a section name that GNU ld or gold wrapped: (level, name)
     for number in range(first, len(lines)):
         line = lines[number]
@@ -188,39 +200,43 @@ def parse_gnu(lines, first, path, names):
             break
         if pending and pending[0] == "in" and GNU_WRAPPED.fullmatch(line):
             match = GNU_WRAPPED.fullmatch(line)
-            records.append(record(pending[1], int(match[1], 16), int(match[2], 16), match[3]))
+            records.append(record(pending[1], int(match[1], 16), int(match[2], 16), match[3], current))
         elif pending and pending[0] == "out" and GNU_OUTPUT_WRAPPED.fullmatch(line):
             match = GNU_OUTPUT_WRAPPED.fullmatch(line)
             outputs[pending[1]].append((int(match[1], 16), int(match[2], 16)))
         elif GNU_RECORD.fullmatch(line):
             match = GNU_RECORD.fullmatch(line)
-            records.append(record(match[1], int(match[2], 16), int(match[3], 16), match[4]))
+            records.append(record(match[1], int(match[2], 16), int(match[3], 16), match[4], current))
+        elif GNU_FILL.fullmatch(line):
+            match = GNU_FILL.fullmatch(line)
+            records.append(Record("*fill*", int(match[1], 16), int(match[2], 16), None, None, current))
         elif GNU_OUTPUT.fullmatch(line):
             match = GNU_OUTPUT.fullmatch(line)
-            outputs[match[1]].append((int(match[2], 16), int(match[3], 16)))
+            current = match[1]
+            outputs[current].append((int(match[2], 16), int(match[3], 16)))
         elif any(name in line for name in names) and not re.fullmatch(r"LOAD \S.*", line):
             raise ValueError(f"{path}:{number + 1}: map line not understood")
         if re.fullmatch(r" [^\s*]\S*", line):
             pending = ("in", line.strip())
         elif re.fullmatch(r"[^\s*]\S*", line):
-            pending = ("out", line)
+            pending, current = ("out", line), line
         else:
             pending = None
     return records, outputs
 
 
-def record(section, address, size, file):
+def record(section, address, size, file, output):
     member = MEMBER.fullmatch(file)
     if member:
-        return Record(section, address, size, member[1], member[2])
-    return Record(section, address, size, file, None)
+        return Record(section, address, size, member[1], member[2], output)
+    return Record(section, address, size, file, None, output)
 
 
 # The check.
 
 def read_manifest(path):
-    """(archive, link directory, recipe file, [Executable]) from a bench_fft-pads.txt."""
-    archive = link_dir = recipe = None
+    """(archive, link directory, stamp, [Executable]) from a bench_fft-pads.txt."""
+    archive = link_dir = stamp = None
     executables = []
     with open(path, encoding="utf-8") as stream:
         for number, line in enumerate(stream.read().splitlines(), 1):
@@ -229,18 +245,18 @@ def read_manifest(path):
                 archive = fields[1]
             elif fields[0] == "linkdir" and len(fields) == 2 and link_dir is None:
                 link_dir = fields[1]
-            elif fields[0] == "recipe" and len(fields) == 2 and recipe is None:
-                recipe = fields[1]
+            elif fields[0] == "stamp" and len(fields) == 2 and stamp is None:
+                stamp = fields[1]
             elif fields[0] == "exe" and len(fields) >= 5 and fields[1].isdigit() and all(fields[2:]):
                 executables.append(Executable(int(fields[1]), fields[2], fields[3], tuple(fields[4:])))
             else:
                 raise ValueError(f"{path}:{number}: not a manifest line")
     pads = [e.pad for e in executables]
-    if None in (archive, link_dir, recipe) or len(pads) != FAMILY or pads[0] != 0:
+    if None in (archive, link_dir, stamp) or len(pads) != FAMILY or pads[0] != 0:
         raise ValueError(f"{path}: not a manifest of {FAMILY} executables, the first with pad 0")
     if len(set(pads)) != len(pads):
         raise ValueError(f"{path}: a pad listed twice")
-    return archive, link_dir, recipe, executables
+    return archive, link_dir, stamp, executables
 
 
 class Family:
@@ -250,7 +266,7 @@ class Family:
         manifest = os.path.join(os.path.dirname(executable), MANIFEST)
         if not os.path.isfile(manifest):
             raise ValueError(f"{executable}: no {MANIFEST} beside it (configure with -DPFFFT_BENCH_PADS=ON)")
-        archive, self.link_dir, self.recipe, self.executables = read_manifest(manifest)
+        archive, self.link_dir, self.stamp, self.executables = read_manifest(manifest)
         if os.path.realpath(self.executables[0].path) != os.path.realpath(executable):
             raise ValueError(f"{manifest}: describes {self.executables[0].path}, not {executable}")
         self.archive = os.path.realpath(archive)
@@ -273,6 +289,31 @@ class Family:
             self.objects[path] = code_sections(elf_sections(self.load(path), path)[0])
         return self.objects[path]
 
+    def groups_of(self, path, member):
+        """{(section, size): group signature} of another input (crt files, system
+        libraries), or {} if it cannot be read as ELF."""
+        key = (path, member)
+        if key not in self.objects:
+            try:
+                data = self.load(path)
+                data = archive_members(data, path)[member] if member else data
+                found = elf_sections(data, path)[0]
+            except (ValueError, KeyError):
+                found = []
+            self.objects[key] = {(s.name, s.size): s.group for s in found if s.group}
+        return self.objects[key]
+
+
+def stamp_of(image, sections, symbols, path):
+    """The configure stamp compiled into an executable (benchmarks/CMakeLists.txt)."""
+    values = symbols.get(STAMP, [])
+    holder = [s for s in sections if len(values) == 1 and s.kind != SHT_NOBITS and s.flags & SHF_ALLOC
+              and s.address <= values[0] < s.address + s.size]
+    if not holder:
+        raise ValueError(f"{path}: no {STAMP} (not built by this tree's configuration)")
+    start = holder[0].offset + values[0] - holder[0].address
+    return image[start:image.index(b"\0", start)].decode("utf-8", "replace")
+
 
 def check_executable(family, executable, driver, pad, names):
     """Classify one executable's map: {role: [Record]} for 'driver', 'pad', 'library' and
@@ -285,14 +326,19 @@ def check_executable(family, executable, driver, pad, names):
                          "remove the executable first)")
     text = family.load(executable.map).decode("utf-8", "replace")
     records, outputs = parse_map(text, executable.map, names)
-    # The recipe file changes with the configuration (benchmarks/CMakeLists.txt).
-    inputs = [family.archive, family.recipe] + sorted(driver | pad)
+    if stamp_of(image, sections, symbols, executable.path) != family.stamp:
+        raise ValueError(f"{executable.path}: built before the tree was last configured (build it again)")
+    inputs = [family.archive] + sorted(driver | pad)
     built = min(os.stat(executable.path).st_mtime_ns, os.stat(executable.map).st_mtime_ns)
     if any(os.stat(p).st_mtime_ns > built for p in inputs):
         raise ValueError(f"{executable.path}: older than the library or its objects (rebuild it)")
+    code_out = [s for s in sections if s.flags & SHF_ALLOC and s.flags & SHF_EXECINSTR and s.size]
+    code_names = {s.name for s in code_out}
     roles = collections.defaultdict(list)
     found = collections.defaultdict(collections.Counter)
     for r in records:
+        if r.path is None:
+            continue  # a fill
         resolved = family.resolve(r.path)
         if resolved == family.archive and r.member in family.members:
             role, key, code = "library", (resolved, r.member), family.members[r.member]
@@ -303,8 +349,7 @@ def check_executable(family, executable, driver, pad, names):
         elif os.path.basename(r.path) in names or resolved == family.archive:
             raise ValueError(f"{executable.map}: input {r.path} is not part of {executable.path}")
         else:
-            if r.size and any(s.flags & SHF_EXECINSTR and s.address <= r.address < s.address + s.size
-                              for s in sections):
+            if r.size and r.output in code_names:
                 roles["other"].append(r)
             continue
         if not r.size:
@@ -318,30 +363,35 @@ def check_executable(family, executable, driver, pad, names):
     # An archive member the linker did not extract has no record at all; one it
     # did must have all its code in the map. (Across the family, the library's
     # code records must match, so a member cannot be linked in one build only.)
-    linked = {r.member for r in records if family.resolve(r.path) == family.archive}
+    # The one exception: a COMDAT group copy the linker discarded because the
+    # link keeps another copy of that group. Folded or dropped code fails.
+    linked = {r.member for r in records if r.path and family.resolve(r.path) == family.archive}
     expected = {(family.archive, m): c for m, c in family.members.items() if c and m in linked}
     expected.update({(p,): family.code_of(p) for p in driver | pad})
+    kept = {k[2] for counts in found.values() for k in counts if k[2]}
+    if any(k[2] and k[2] not in kept and found[key][k] < n for key, code in expected.items() for k, n in code.items()):
+        kept |= {family.groups_of(family.resolve(r.path), r.member).get((r.section, r.size))
+                 for r in roles["other"]}
     for key, code in expected.items():
-        missing = {k for k, n in code.items() if not k[2] and found[key][k] < n}
+        missing = {k for k, n in code.items() if found[key][k] < n and not (k[2] and k[2] in kept)}
         if missing or any(n > code[k] for k, n in found[key].items()):
             what = f"{key[0]}({key[1]})" if len(key) == 2 else key[0]
             raise ValueError(f"{executable.map}: not all code of {what} is in the map "
                              "(folded, dropped, or the map is cut off)")
-    code_out = [s for s in sections if s.flags & SHF_ALLOC and s.flags & SHF_EXECINSTR and s.size]
     for s in code_out:
         if (s.address, s.size) not in outputs.get(s.name, ()):
             raise ValueError(f"{executable.map}: not the map of {executable.path} ({s.name} differs)")
     for r in roles["driver"] + roles["pad"] + roles["library"]:
-        if not any(s.address <= r.address and r.address + r.size <= s.address + s.size for s in code_out):
+        if not any(r.output == s.name and s.address <= r.address and r.address + r.size <= s.address + s.size
+                   for s in code_out):
             raise ValueError(f"{executable.map}: {r.section} of {r.path} is not in the executable's code")
-    # The map must reach the end of each code section that holds our code: a map
-    # cut off there could leave out whole archive members.
+    # The map must reach the end of each code section that holds our code
+    # (input sections and fills of that output section): a map cut off there
+    # could leave out whole archive members.
     for s in code_out:
-        ours = [r for r in roles["driver"] + roles["library"] if s.address <= r.address < s.address + s.size]
-        end = s.address + s.size
-        ends = [r.address + r.size for r in records
-                if s.address <= r.address < end or (r.address == end and not r.size)]
-        if ours and max(ends) != end:
+        ours = [r for r in roles["driver"] + roles["library"] if r.output == s.name]
+        ends = [r.address + r.size for r in records if r.output == s.name]
+        if ours and max(ends) != s.address + s.size:
             raise ValueError(f"{executable.map}: does not reach the end of {s.name} (cut off?)")
     mains = symbols.get("main", [])
     if len(mains) != 1 or not any(r.address <= mains[0] < r.address + r.size for r in roles["driver"]):

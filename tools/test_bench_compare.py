@@ -30,9 +30,13 @@ PROPERTY = bytes.fromhex("040000001000000005000000474e5500020000c004000000030000
 # Minimal ELF and ar writers (64-bit little endian).
 
 def elf(sections, symbols=()):
-    """bytes of an ELF file with these (name, flags, address, size[, contents]) sections and
-    symbols; sections without contents have none in the file."""
-    names = b"\0" + b"".join(n.encode() + b"\0" for n in [s[0] for s in sections] + [".symtab", ".strtab", ".shstrtab"])
+    """bytes of an ELF file with these (name, flags, address, size[, contents[, group]]) sections
+    and symbols; sections without contents have none in the file, and a section with a group
+    signature is put in a COMDAT group of that name."""
+    signatures = list(dict.fromkeys(sec[5] for sec in sections if len(sec) > 5 and sec[5]))
+    symbols = list(symbols) + [(name, 0) for name in signatures]
+    names = b"\0" + b"".join(n.encode() + b"\0" for n in [sec[0] for sec in sections]
+                             + [".group", ".symtab", ".strtab", ".shstrtab"])
     strings = b"\0" + b"".join(n.encode() + b"\0" for n, _ in symbols)
     table = b"\0" * 24
     position = 1
@@ -41,25 +45,35 @@ def elf(sections, symbols=()):
         position += len(name) + 1
     body = 64
     offsets = {"shstrtab": body, "strtab": body + len(names), "symtab": body + len(names) + len(strings)}
+    groups = {name: [i + 1 for i, sec in enumerate(sections) if len(sec) > 5 and sec[5] == name]
+              for name in signatures}
     contents = b""
     placed = []
     for section in sections:
         data = section[4] if len(section) > 4 else None
         placed.append(None if data is None else offsets["symtab"] + len(table) + len(contents))
         contents += data or b""
+    group_at = {}
+    for name, members in groups.items():
+        group_at[name] = offsets["symtab"] + len(table) + len(contents)
+        contents += struct.pack(f"<{len(members) + 1}I", 1, *members)  # GRP_COMDAT
     shoff = offsets["symtab"] + len(table) + len(contents)
 
     def name_offset(name):
         return names.index(b"\0" + name.encode() + b"\0") + 1
 
+    symtab = 1 + len(sections) + len(groups)
     headers = [struct.pack("<2I4Q2I2Q", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)]
     for section, at in zip(sections, placed):
         name, flags, address, size = section[:4]
         headers.append(struct.pack("<2I4Q2I2Q", name_offset(name), 8 if at is None else 1, flags, address,
                                    at or 0, size, 0, 0, 1, 0))
-    count = len(headers)
+    for name, members in groups.items():
+        index = 1 + len(symbols) - len(signatures) + signatures.index(name)
+        headers.append(struct.pack("<2I4Q2I2Q", name_offset(".group"), 17, 0, 0, group_at[name],
+                                   4 * (len(members) + 1), symtab, index, 4, 4))
     headers.append(struct.pack("<2I4Q2I2Q", name_offset(".symtab"), 2, 0, 0, offsets["symtab"], len(table),
-                               count + 1, 1, 8, 24))
+                               symtab + 1, 1, 8, 24))
     headers.append(struct.pack("<2I4Q2I2Q", name_offset(".strtab"), 3, 0, 0, offsets["strtab"], len(strings),
                                0, 0, 1, 0))
     headers.append(struct.pack("<2I4Q2I2Q", name_offset(".shstrtab"), 3, 0, 0, offsets["shstrtab"], len(names),
@@ -92,13 +106,13 @@ Entry = collections.namedtuple("Entry", "output file member section size align")
 
 def entries(pad, driver, pad_object):
     """The input sections in link order (code first, then data)."""
-    out = [Entry(".text", driver, None, n, s, 16) for n, f, s in DRIVER[:2]]
+    out = [Entry(".text", driver, None, n, s, 16) for n, f, s, *_ in DRIVER[:2]]
     out.append(Entry(".text", CRT, None, ".text", 0x26, 16))
-    out += [Entry(".text", driver, None, n, s, 16) for n, f, s in DRIVER[2:4]]
+    out += [Entry(".text", driver, None, n, s, 16) for n, f, s, *_ in DRIVER[2:] if f & 0x4]
     if pad:
         out.append(Entry(".text", pad_object, None, ".text", pad, 1))
     for member, sections in LIBRARY.items():
-        out += [Entry(".text", "pffft/libpffft.a", member, n, s, 64) for n, f, s in sections if f == CODE]
+        out += [Entry(".text", "pffft/libpffft.a", member, n, s, 64) for n, f, s, *_ in sections if f & 0x4]
     out.append(Entry(".rodata", driver, None, ".rodata", 0x20, 16))
     out.append(Entry(".rodata", "pffft/libpffft.a", "pffft.c.o", ".rodata", 0x40, 16))
     return out
@@ -107,7 +121,7 @@ def entries(pad, driver, pad_object):
 def place(order):
     """[(Entry, address)] and {output: (address, size)}; .text at 0x1000, .rodata at 0x8000."""
     placed, outputs = [], {}
-    cursor = {".text": 0x1000, ".rodata": 0x8000}
+    cursor = {".text": 0x1000, ".rodata": 0x8000, ".debug_info": 0x1100}
     for e in order:
         address = -(-cursor[e.output] // e.align) * e.align
         placed.append((e, address))
@@ -131,6 +145,10 @@ def gnu_map(placed, outputs, symbols, gold=False):
             if e.output != output:
                 continue
             file = f"{e.file}({e.member})" if e.member else e.file
+            if e.file == "*fill*":
+                lines.append(f" ** fill        0x{address:016x} {e.size:#10x}" if gold else
+                             f" *fill*         0x{address:016x} {e.size:#10x} ")
+                continue
             if len(e.section) > 13:
                 lines += [f" {e.section}", f"                0x{address:016x} {e.size:#10x} {file}"]
             else:
@@ -175,19 +193,17 @@ MAPS = {"bfd": gnu_map, "gold": lambda *a: gnu_map(*a, gold=True),
 class Family:
     """A synthetic build tree with a layout family; hooks change one link."""
 
-    def __init__(self, root, fmt="bfd", reorder=None, edit=None, pads=PADS, name="bench_fft"):
+    def __init__(self, root, fmt="bfd", reorder=None, edit=None, pads=PADS, name="bench_fft", stamp="s1"):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "pffft").mkdir(exist_ok=True)
         (self.root / "pffft/libpffft.a").write_bytes(archive({
-            m: elf([(n, f, 0, s) for n, f, s in sections]) for m, sections in LIBRARY.items()}))
-        recipe = self.root / "bench_fft-pads-recipe.txt"
-        recipe.write_text("CMAKE_BUILD_TYPE=Release\n")
-        manifest = [f"archive\t{self.root}/pffft/libpffft.a", f"linkdir\t{self.root}", f"recipe\t{recipe}"]
+            m: elf([(n, f, 0, s, None, *g) for n, f, s, *g in sections]) for m, sections in LIBRARY.items()}))
+        manifest = [f"archive\t{self.root}/pffft/libpffft.a", f"linkdir\t{self.root}", f"stamp\t{stamp}"]
         # One driver object for the family, one pad object per variant.
         driver = "CMakeFiles/bench_fft_driver.dir/bench_fft.cpp.o"
         (self.root / driver).parent.mkdir(parents=True, exist_ok=True)
-        (self.root / driver).write_bytes(elf([(n, f, 0, s) for n, f, s in DRIVER]))
+        (self.root / driver).write_bytes(elf([(n, f, 0, s, None, *g) for n, f, s, *g in DRIVER]))
         self.paths = {}
         for pad in pads:
             target = name if pad == 0 else f"{name}-pad{pad}"
@@ -202,13 +218,15 @@ class Family:
                 order = reorder(pad, order) or order
             placed, outputs = place(order)
             startup = next(a for e, a in placed if e.file == driver and e.section == ".text.startup")
-            symbols = [("main", startup + 0x10)]
+            symbols = [("main", startup + 0x10), (link_map.STAMP, 0x7000)]
             for e, address in placed:
                 if e.file == pad_object:
                     symbols += [(link_map.PAD_START, address), (link_map.PAD_END, address + e.size)]
             outputs[".data"] = (0x9000 + pad // 64 * 64, 0x10)
-            sections = [(o, CODE if o == ".text" else DATA, a, s) for o, (a, s) in outputs.items()]
+            sections = [(o, CODE if o == ".text" else 0 if o.startswith(".debug") else DATA, a, s)
+                        for o, (a, s) in outputs.items()]
             sections.append((".note.gnu.property", DATA, 0x300, len(PROPERTY), PROPERTY))
+            sections.append((".rodata.stamp", DATA, 0x7000, len(stamp) + 1, stamp.encode() + b"\0"))
             if edit:
                 placed, outputs, symbols, sections = edit(pad, placed, outputs, symbols, sections) or (
                     placed, outputs, symbols, sections)
@@ -284,8 +302,8 @@ class LayoutCheck(unittest.TestCase):
         path = self.root / "tree" / link_map.MANIFEST
         text = path.read_text()
         for bad in (text.replace("archive\t", "archive\tx\narchive\t"),  # two archives
-                    text.replace("recipe\t", "recipe\tx\nrecipe\t"),    # two recipes
-                    "\n".join(line for line in text.splitlines() if not line.startswith("recipe")) + "\n",
+                    text.replace("stamp\t", "stamp\tx\nstamp\t"),      # two stamps
+                    "\n".join(line for line in text.splitlines() if not line.startswith("stamp")) + "\n",
                     text + "stray line\n",
                     "\n".join(text.splitlines()[:4]) + "\n"):           # only the plain build
             path.write_text(bad)
@@ -298,6 +316,32 @@ class LayoutCheck(unittest.TestCase):
         path.write_text(text)
         with self.assertRaisesRegex(ValueError, "describes"):
             link_map.check_family(str(family.paths[480]))
+
+    def test_linker_fill_ends_a_code_section(self):
+        # A linker script ending .text with . = ALIGN(64): GNU ld and gold list the fill.
+        def reorder(pad, order):
+            return order + [Entry(".text", "*fill*", None, "*fill*", 0x20, 1)]
+        for fmt in ("bfd", "gold"):
+            with self.subTest(fmt):
+                family = Family(self.root / fmt, fmt=fmt, reorder=reorder)
+                self.assertEqual(len(link_map.check_family(family.plain)), len(PADS))
+
+        def edit(pad, placed, outputs, symbols, sections):
+            # .text 32 bytes longer than what the map lists in it
+            outputs[".text"] = (outputs[".text"][0], outputs[".text"][1] + 0x20)
+            return placed, outputs, symbols, [(n, f, a, s + 0x20 if n == ".text" else s, *r)
+                                              for n, f, a, s, *r in sections]
+        self.fails("does not reach the end of .text", edit=edit)
+
+    def test_debug_sections_do_not_count(self):
+        # Debug sections have their own addresses, which can overlap .text's.
+        def reorder(pad, order):
+            return order + [Entry(".debug_info", "CMakeFiles/bench_fft_driver.dir/bench_fft.cpp.o", None,
+                                  ".debug_info", 0x40000, 1)]
+        for fmt in MAPS:
+            with self.subTest(fmt):
+                family = Family(self.root / fmt, fmt=fmt, reorder=reorder)
+                self.assertEqual(len(link_map.check_family(family.plain)), len(PADS))
 
     def test_seven_layouts_fail(self):
         family = self.family()
@@ -426,13 +470,24 @@ class LayoutCheck(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "the pad is not 730 bytes"):
             link_map.check_family(family.plain)
 
-    def test_changed_configuration_fails(self):
-        # Reconfigured after the links: the recipe is newer than the executables.
+    def test_stamp_of_another_configure_fails(self):
+        # Reconfigured after the links: the manifest has a new stamp, the executables the old one.
         family = self.family()
-        later = os.stat(family.paths[1856]).st_mtime + 10
-        os.utime(self.root / "tree/bench_fft-pads-recipe.txt", (later, later))
-        with self.assertRaisesRegex(ValueError, "older than the library or its objects"):
+        path = self.root / "tree" / link_map.MANIFEST
+        path.write_text(path.read_text().replace("stamp\ts1", "stamp\ts2"))
+        with self.assertRaisesRegex(ValueError, "built before the tree was last configured"):
             link_map.check_family(family.plain)
+
+        def edit(pad, placed, outputs, symbols, sections):
+            if pad == 1424:  # one variant from the configure before
+                sections = [(n, f, a, s, b"s0\0") if n == ".rodata.stamp" else (n, f, a, s, *r)
+                            for n, f, a, s, *r in sections]
+            return placed, outputs, symbols, sections
+        self.fails("bench_fft-pad1424: built before the tree was last configured", edit=edit)
+
+        def edit(pad, placed, outputs, symbols, sections):
+            return placed, outputs, [x for x in symbols if x[0] != link_map.STAMP], sections
+        self.fails("no pffft_bench_layout_stamp", edit=edit)
 
     def test_own_driver_object_fails(self):
         family = self.family()
@@ -449,16 +504,32 @@ class LayoutCheck(unittest.TestCase):
     def test_group_section_left_out(self):
         global LIBRARY
         saved = LIBRARY
+        global DRIVER
+        saved_driver = DRIVER
         # i686 PIC thunks: COMDAT code in each object, the linker keeps one copy.
-        thunk = (".text.__x86.get_pc_thunk.bx", CODE | 0x200, 4)
+        thunk = (".text.__x86.get_pc_thunk.bx", CODE | 0x200, 4, "__x86.get_pc_thunk.bx")
         LIBRARY = {**saved, "pffft_common.c.o": saved["pffft_common.c.o"] + [thunk]}
         try:
+            # Both copies linked.
+            kept = Family(self.root / "both")
+            lines = Path(f"{kept.plain}.map").read_text().splitlines()
+            self.assertTrue(lines[lines.index(" " + thunk[0]) + 1].endswith("libpffft.a(pffft_common.c.o)"))
+            self.assertEqual(len(link_map.check_family(kept.plain)), len(PADS))
+
+            def library_copy(e):
+                return e.section == thunk[0] and e.member
+
             def without(pad, order):
-                return [e for e in order if e.section != thunk[0]]
-            self.assertEqual(len(link_map.check_family(self.family(reorder=without).plain)), len(PADS))
-            self.assertEqual(len(link_map.check_family(Family(self.root / "kept").plain)), len(PADS))
+                return [e for e in order if not library_copy(e)]
+            # The library's copy discarded with no copy left: refused (as identical-code folding).
+            self.fails("not all code of", reorder=without)
+            # The driver keeps a copy of the same group: the library's may be discarded.
+            DRIVER = saved_driver + [thunk]
+            family = self.family(reorder=without)
+            self.assertIn(thunk[0], Path(f"{family.plain}.map").read_text())
+            self.assertEqual(len(link_map.check_family(family.plain)), len(PADS))
         finally:
-            LIBRARY = saved
+            LIBRARY, DRIVER = saved, saved_driver
 
     def test_member_never_extracted(self):
         global LIBRARY
@@ -543,7 +614,7 @@ class LayoutCheck(unittest.TestCase):
         for exe in family.paths.values():
             os.utime(exe, ns=(built, built))
             os.utime(f"{exe}.map", ns=(built, built))
-        for path in [*(self.root / "ns").rglob("*.o"), self.root / "ns/bench_fft-pads-recipe.txt"]:
+        for path in (self.root / "ns").rglob("*.o"):
             os.utime(path, ns=(built, built))
         os.utime(self.root / "ns/pffft/libpffft.a", ns=(built + 50, built + 50))
         with self.assertRaisesRegex(ValueError, "older than the library"):
