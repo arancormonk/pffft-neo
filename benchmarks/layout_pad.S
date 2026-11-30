@@ -9,6 +9,12 @@
 #if !defined(PFFFT_BENCH_PAD) || PFFFT_BENCH_PAD <= 0
 #error "PFFFT_BENCH_PAD must be a positive number of bytes"
 #endif
+#if defined(__CET__)
+// The GNU property note of -fcf-protection (IBT, shadow stack), as in the
+// compiled objects: one object without it turns the protection off for the
+// whole executable.
+#include <cet.h>
+#endif
     .text
     .globl pffft_bench_pad_start
 pffft_bench_pad_start:
