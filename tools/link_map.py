@@ -14,7 +14,11 @@ in the map; in every variant the driver's code lies before the pad and the
 library's after it, the library's code moved by one shift against bench_fft
 and the driver's not at all; the variants have the plain build's GNU property
 notes; and the shifts of the family are distinct. Each map must agree with its
-executable (same code sections) and neither may be older than what was linked.
+executable (same code sections, reaching the end of each code section), and
+neither may be older than what was linked or than the recipe file, which
+changes with the tree's configuration. An archive member the linker did not
+extract may be absent (the family must agree), and a code section in a group
+(COMDAT) may be left out for another object's copy.
 GNU ld, gold, lld and mold maps are read; a map line about the driver, the pad
 or the library that is not understood fails the check.
 
@@ -30,7 +34,7 @@ import struct
 MANIFEST = "bench_fft-pads.txt"
 FAMILY = 8  # bench_fft and seven variants (benchmarks/CMakeLists.txt)
 PAD_START, PAD_END = "pffft_bench_pad_start", "pffft_bench_pad_end"
-SHF_ALLOC, SHF_EXECINSTR, SHT_SYMTAB, SHT_NOBITS = 0x2, 0x4, 2, 8
+SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHT_SYMTAB, SHT_NOBITS = 0x2, 0x4, 0x200, 2, 8
 
 Record = collections.namedtuple("Record", "section address size path member")
 Section = collections.namedtuple("Section", "name flags address size kind offset")
@@ -39,6 +43,7 @@ Layout = collections.namedtuple("Layout", "pad path code_shift moved main")
 
 GNU_MARKERS = ("Linker script and memory map", "Memory map")  # GNU ld, gold
 GNU_FOOTERS = ("Cross Reference Table",)  # GNU ld --cref
+TABLE_FOOTERS = ("Cross Reference Table",)  # lld --cref, after a blank line
 TABLE_HEADERS = {("VMA", "LMA", "Size", "Align", "Out", "In", "Symbol"): "lld",
                  ("VMA", "Size", "Align", "Out", "In", "Symbol"): "mold"}
 HEX = r"(?:0x)?[0-9a-fA-F]+"
@@ -120,8 +125,12 @@ def archive_members(data, path):
 
 
 def code_sections(sections):
-    """Counter of (name, size) of the non-empty code sections of an object."""
-    return collections.Counter((s.name, s.size) for s in sections if s.flags & SHF_EXECINSTR and s.size)
+    """Counter of (name, size, in a section group) of the non-empty code sections of an object.
+
+    A section in a group (COMDAT, such as i686's __x86.get_pc_thunk.*) can be
+    left out by the linker when another object brings the same group."""
+    return collections.Counter((s.name, s.size, bool(s.flags & SHF_GROUP)) for s in sections
+                               if s.flags & SHF_EXECINSTR and s.size)
 
 
 # Map parsers: input-section records and output sections.
@@ -152,6 +161,8 @@ def parse_table(lines, path):
     row = re.compile(r"\s*" + r"\s+".join([f"({HEX})"] * numbers) + r" ( *)(\S.*)")
     records, outputs = [], collections.defaultdict(list)
     for number, line in enumerate(lines[1:], 2):
+        if not line.strip() and [x for x in lines[number:] if x.strip()][:1] == list(TABLE_FOOTERS):
+            break  # lld --cref
         match = row.fullmatch(line)
         column = match.start(numbers + 2) if match else None
         entry = TABLE_INPUT.fullmatch(match[numbers + 2]) if match else None
@@ -208,8 +219,8 @@ def record(section, address, size, file):
 # The check.
 
 def read_manifest(path):
-    """(archive, link directory, [Executable]) from a bench_fft-pads.txt."""
-    archive = link_dir = None
+    """(archive, link directory, recipe file, [Executable]) from a bench_fft-pads.txt."""
+    archive = link_dir = recipe = None
     executables = []
     with open(path, encoding="utf-8") as stream:
         for number, line in enumerate(stream.read().splitlines(), 1):
@@ -218,14 +229,18 @@ def read_manifest(path):
                 archive = fields[1]
             elif fields[0] == "linkdir" and len(fields) == 2 and link_dir is None:
                 link_dir = fields[1]
+            elif fields[0] == "recipe" and len(fields) == 2 and recipe is None:
+                recipe = fields[1]
             elif fields[0] == "exe" and len(fields) >= 5 and fields[1].isdigit() and all(fields[2:]):
                 executables.append(Executable(int(fields[1]), fields[2], fields[3], tuple(fields[4:])))
             else:
                 raise ValueError(f"{path}:{number}: not a manifest line")
     pads = [e.pad for e in executables]
-    if archive is None or link_dir is None or len(pads) != FAMILY or pads[0] != 0 or len(set(pads)) != len(pads):
+    if None in (archive, link_dir, recipe) or len(pads) != FAMILY or pads[0] != 0:
         raise ValueError(f"{path}: not a manifest of {FAMILY} executables, the first with pad 0")
-    return archive, link_dir, executables
+    if len(set(pads)) != len(pads):
+        raise ValueError(f"{path}: a pad listed twice")
+    return archive, link_dir, recipe, executables
 
 
 class Family:
@@ -235,7 +250,7 @@ class Family:
         manifest = os.path.join(os.path.dirname(executable), MANIFEST)
         if not os.path.isfile(manifest):
             raise ValueError(f"{executable}: no {MANIFEST} beside it (configure with -DPFFFT_BENCH_PADS=ON)")
-        archive, self.link_dir, self.executables = read_manifest(manifest)
+        archive, self.link_dir, self.recipe, self.executables = read_manifest(manifest)
         if os.path.realpath(self.executables[0].path) != os.path.realpath(executable):
             raise ValueError(f"{manifest}: describes {self.executables[0].path}, not {executable}")
         self.archive = os.path.realpath(archive)
@@ -270,7 +285,8 @@ def check_executable(family, executable, driver, pad, names):
                          "remove the executable first)")
     text = family.load(executable.map).decode("utf-8", "replace")
     records, outputs = parse_map(text, executable.map, names)
-    inputs = [family.archive] + sorted(driver | pad)
+    # The recipe file changes with the configuration (benchmarks/CMakeLists.txt).
+    inputs = [family.archive, family.recipe] + sorted(driver | pad)
     built = min(os.stat(executable.path).st_mtime_ns, os.stat(executable.map).st_mtime_ns)
     if any(os.stat(p).st_mtime_ns > built for p in inputs):
         raise ValueError(f"{executable.path}: older than the library or its objects (rebuild it)")
@@ -293,15 +309,21 @@ def check_executable(family, executable, driver, pad, names):
             continue
         if not r.size:
             continue
-        if (r.section, r.size) in code:
+        kind = next((k for k in code if k[:2] == (r.section, r.size)), None)
+        if kind:
             roles[role].append(r)
-            found[key][r.section, r.size] += 1
-        elif any(name == r.section for name, _ in code):
+            found[key][kind] += 1
+        elif any(name == r.section for name, _, _ in code):
             raise ValueError(f"{executable.map}: {r.path} {r.section} has another size than in its object")
-    expected = {(family.archive, m): c for m, c in family.members.items() if c}
+    # An archive member the linker did not extract has no record at all; one it
+    # did must have all its code in the map. (Across the family, the library's
+    # code records must match, so a member cannot be linked in one build only.)
+    linked = {r.member for r in records if family.resolve(r.path) == family.archive}
+    expected = {(family.archive, m): c for m, c in family.members.items() if c and m in linked}
     expected.update({(p,): family.code_of(p) for p in driver | pad})
     for key, code in expected.items():
-        if found[key] != code:
+        missing = {k for k, n in code.items() if not k[2] and found[key][k] < n}
+        if missing or any(n > code[k] for k, n in found[key].items()):
             what = f"{key[0]}({key[1]})" if len(key) == 2 else key[0]
             raise ValueError(f"{executable.map}: not all code of {what} is in the map "
                              "(folded, dropped, or the map is cut off)")
@@ -312,6 +334,15 @@ def check_executable(family, executable, driver, pad, names):
     for r in roles["driver"] + roles["pad"] + roles["library"]:
         if not any(s.address <= r.address and r.address + r.size <= s.address + s.size for s in code_out):
             raise ValueError(f"{executable.map}: {r.section} of {r.path} is not in the executable's code")
+    # The map must reach the end of each code section that holds our code: a map
+    # cut off there could leave out whole archive members.
+    for s in code_out:
+        ours = [r for r in roles["driver"] + roles["library"] if s.address <= r.address < s.address + s.size]
+        end = s.address + s.size
+        ends = [r.address + r.size for r in records
+                if s.address <= r.address < end or (r.address == end and not r.size)]
+        if ours and max(ends) != end:
+            raise ValueError(f"{executable.map}: does not reach the end of {s.name} (cut off?)")
     mains = symbols.get("main", [])
     if len(mains) != 1 or not any(r.address <= mains[0] < r.address + r.size for r in roles["driver"]):
         raise ValueError(f"{executable.path}: expected one main, in the driver")
@@ -388,6 +419,8 @@ def check_family(executable):
     for e in family.executables:
         objects = {family.resolve(o) for o in e.objects}
         driver = {o for o in objects if os.path.basename(o) in driver_names}
+        if driver != plain_driver:
+            raise ValueError(f"{e.path}: does not link the driver object of {first.path}")
         pad = objects - driver
         if len(driver) != len(plain_driver) or len(pad) != (1 if e.pad else 0) or len(objects) != len(e.objects):
             raise ValueError(f"{e.path}: expected the driver objects and {'one' if e.pad else 'no'} pad object")

@@ -181,16 +181,20 @@ class Family:
         (self.root / "pffft").mkdir(exist_ok=True)
         (self.root / "pffft/libpffft.a").write_bytes(archive({
             m: elf([(n, f, 0, s) for n, f, s in sections]) for m, sections in LIBRARY.items()}))
-        manifest = [f"archive\t{self.root}/pffft/libpffft.a", f"linkdir\t{self.root}"]
+        recipe = self.root / "bench_fft-pads-recipe.txt"
+        recipe.write_text("CMAKE_BUILD_TYPE=Release\n")
+        manifest = [f"archive\t{self.root}/pffft/libpffft.a", f"linkdir\t{self.root}", f"recipe\t{recipe}"]
+        # One driver object for the family, one pad object per variant.
+        driver = "CMakeFiles/bench_fft_driver.dir/bench_fft.cpp.o"
+        (self.root / driver).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / driver).write_bytes(elf([(n, f, 0, s) for n, f, s in DRIVER]))
         self.paths = {}
         for pad in pads:
             target = name if pad == 0 else f"{name}-pad{pad}"
-            obj = self.root / f"CMakeFiles/{target}.dir"
-            obj.mkdir(parents=True, exist_ok=True)
-            driver, pad_object = f"CMakeFiles/{target}.dir/bench_fft.cpp.o", f"CMakeFiles/{target}.dir/layout_pad.S.o"
-            (self.root / driver).write_bytes(elf([(n, f, 0, s) for n, f, s in DRIVER]))
+            pad_object = f"CMakeFiles/bench_fft_pad{pad}.dir/layout_pad.S.o"
             objects = [driver]
             if pad:
+                (self.root / pad_object).parent.mkdir(parents=True, exist_ok=True)
                 (self.root / pad_object).write_bytes(elf([(".text", CODE, 0, pad)]))
                 objects.append(pad_object)
             order = entries(pad, driver, pad_object)
@@ -279,13 +283,18 @@ class LayoutCheck(unittest.TestCase):
         family = self.family()
         path = self.root / "tree" / link_map.MANIFEST
         text = path.read_text()
-        for bad in (text + "exe\t480\tx\ty\tz\n",                       # pad listed twice
-                    text.replace("archive\t", "archive\tx\narchive\t"),  # two archives
+        for bad in (text.replace("archive\t", "archive\tx\narchive\t"),  # two archives
+                    text.replace("recipe\t", "recipe\tx\nrecipe\t"),    # two recipes
+                    "\n".join(line for line in text.splitlines() if not line.startswith("recipe")) + "\n",
                     text + "stray line\n",
-                    "\n".join(text.splitlines()[:3]) + "\n"):           # only the plain build
+                    "\n".join(text.splitlines()[:4]) + "\n"):           # only the plain build
             path.write_text(bad)
             with self.assertRaises(ValueError):
                 link_map.check_family(family.plain)
+        # Eight lines, one pad twice: read_manifest() itself refuses it.
+        path.write_text(text.replace("exe\t720\t", "exe\t480\t"))
+        with self.assertRaisesRegex(ValueError, "a pad listed twice"):
+            link_map.read_manifest(str(path))
         path.write_text(text)
         with self.assertRaisesRegex(ValueError, "describes"):
             link_map.check_family(str(family.paths[480]))
@@ -298,6 +307,18 @@ class LayoutCheck(unittest.TestCase):
             link_map.check_family(family.plain)
 
     def test_cross_reference_table_is_skipped(self):
+        family = Family(self.root / "lld", fmt="lld")
+        for exe in family.paths.values():
+            path = Path(f"{exe}.map")
+            path.write_text(path.read_text() + "\nCross Reference Table\n\nSymbol                File\n"
+                            "main                  CMakeFiles/bench_fft_driver.dir/bench_fft.cpp.o\n")
+        self.assertEqual(len(link_map.check_family(family.plain)), len(PADS))
+        # A blank line inside the table part of an lld map is still an error.
+        path = Path(f"{family.paths[480]}.map")
+        lines = path.read_text().splitlines()
+        path.write_text("\n".join(lines[:5] + [""] + lines[5:]) + "\n")
+        with self.assertRaisesRegex(ValueError, "map line not understood"):
+            link_map.check_family(family.plain)
         family = self.family()
         for exe in family.paths.values():
             path = Path(f"{exe}.map")
@@ -355,7 +376,7 @@ class LayoutCheck(unittest.TestCase):
             lines = path.read_text().splitlines()
             at = next(i for i, line in enumerate(lines) if "pffft_common.c.o" in line)
             path.write_text("\n".join(lines[:at]) + "\n")
-            with self.subTest(fmt), self.assertRaisesRegex(ValueError, "not all code of"):
+            with self.subTest(fmt), self.assertRaisesRegex(ValueError, "cut off"):
                 link_map.check_family(family.plain)
 
     def test_code_with_a_data_name_is_code(self):
@@ -384,8 +405,9 @@ class LayoutCheck(unittest.TestCase):
     def test_folded_library_code_fails(self):
         def reorder(pad, order):
             # Identical code folding: the library's pffft_common.c.o .text is
-            # left out (listed as discarded, or not at all).
-            return [e for e in order if e.member != "pffft_common.c.o"]
+            # left out (listed as discarded, or not at all); its data stays.
+            return [e for e in order if e.member != "pffft_common.c.o"] + [
+                Entry(".rodata", "pffft/libpffft.a", "pffft_common.c.o", ".rodata", 8, 8)]
         self.fails("not all code of", reorder=reorder)
 
     def test_section_of_another_size_fails(self):
@@ -395,6 +417,70 @@ class LayoutCheck(unittest.TestCase):
                           for e, a in placed]
             return placed, outputs, symbols, sections
         self.fails("another size than in its object", edit=edit)
+
+    def test_requested_size_differs(self):
+        # Object, map and labels agree on 720 bytes, the manifest asks for 730.
+        family = self.family()
+        path = self.root / "tree" / link_map.MANIFEST
+        path.write_text(path.read_text().replace("exe\t720\t", "exe\t730\t"))
+        with self.assertRaisesRegex(ValueError, "the pad is not 730 bytes"):
+            link_map.check_family(family.plain)
+
+    def test_changed_configuration_fails(self):
+        # Reconfigured after the links: the recipe is newer than the executables.
+        family = self.family()
+        later = os.stat(family.paths[1856]).st_mtime + 10
+        os.utime(self.root / "tree/bench_fft-pads-recipe.txt", (later, later))
+        with self.assertRaisesRegex(ValueError, "older than the library or its objects"):
+            link_map.check_family(family.plain)
+
+    def test_own_driver_object_fails(self):
+        family = self.family()
+        own = self.root / "tree/CMakeFiles/bench_fft-pad1136.dir/bench_fft.cpp.o"
+        own.parent.mkdir(parents=True)
+        own.write_bytes((self.root / "tree/CMakeFiles/bench_fft_driver.dir/bench_fft.cpp.o").read_bytes())
+        path = self.root / "tree" / link_map.MANIFEST
+        lines = [line.replace("bench_fft_driver.dir", "bench_fft-pad1136.dir") if "\t1136\t" in line else line
+                 for line in path.read_text().splitlines()]
+        path.write_text("\n".join(lines) + "\n")
+        with self.assertRaisesRegex(ValueError, "does not link the driver object"):
+            link_map.check_family(family.plain)
+
+    def test_group_section_left_out(self):
+        global LIBRARY
+        saved = LIBRARY
+        # i686 PIC thunks: COMDAT code in each object, the linker keeps one copy.
+        thunk = (".text.__x86.get_pc_thunk.bx", CODE | 0x200, 4)
+        LIBRARY = {**saved, "pffft_common.c.o": saved["pffft_common.c.o"] + [thunk]}
+        try:
+            def without(pad, order):
+                return [e for e in order if e.section != thunk[0]]
+            self.assertEqual(len(link_map.check_family(self.family(reorder=without).plain)), len(PADS))
+            self.assertEqual(len(link_map.check_family(Family(self.root / "kept").plain)), len(PADS))
+        finally:
+            LIBRARY = saved
+
+    def test_member_never_extracted(self):
+        global LIBRARY
+        saved = LIBRARY
+        # As on targets without the 8-lane backend: a member nothing references.
+        LIBRARY = {**saved, "pffft_prefetch_tu.c.o": [(".text", CODE, 0x20)]}
+        try:
+            def unlinked(pad, order):
+                return [e for e in order if e.member != "pffft_prefetch_tu.c.o"]
+            self.assertEqual(len(link_map.check_family(self.family(reorder=unlinked).plain)), len(PADS))
+
+            def once(pad, order):
+                return unlinked(pad, order) if pad == 816 else order
+            self.fails("the library's code differs from the plain build's", reorder=once)
+
+            def dropped(pad, order):
+                # Linked (its data is in the map), but its code is not.
+                order = unlinked(pad, order)
+                return order + [Entry(".rodata", "pffft/libpffft.a", "pffft_prefetch_tu.c.o", ".rodata", 8, 8)]
+            self.fails("not all code of", reorder=dropped)
+        finally:
+            LIBRARY = saved
 
     def test_missing_pad_and_wrong_pad(self):
         def reorder(pad, order):
@@ -457,7 +543,7 @@ class LayoutCheck(unittest.TestCase):
         for exe in family.paths.values():
             os.utime(exe, ns=(built, built))
             os.utime(f"{exe}.map", ns=(built, built))
-        for path in (self.root / "ns").rglob("*.o"):
+        for path in [*(self.root / "ns").rglob("*.o"), self.root / "ns/bench_fft-pads-recipe.txt"]:
             os.utime(path, ns=(built, built))
         os.utime(self.root / "ns/pffft/libpffft.a", ns=(built + 50, built + 50))
         with self.assertRaisesRegex(ValueError, "older than the library"):
