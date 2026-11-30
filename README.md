@@ -236,9 +236,10 @@ Both builds get the same inputs: for each real and complex size up to
 `--max` (default 65536), 2 seeds (`--seeds`, `--seed-base`) of at least 8192
 points each. Each size runs on the native lanes, on the 8-lane backend where
 the build and CPU have it (forced, whatever the dispatch tables say), with
-the forced depth-first, breadth-first and split schedules where they apply
-(the split rows must also give the bits of a breadth-first setup), and as
-`pffft_new_setup()` picks (`--backends`). A case is a backend, kind, size,
+the forced depth-first, breadth-first and split schedules where they apply,
+and as `pffft_new_setup()` picks (`--backends`); every row whose setup runs
+split, at one level or two, must also give the bits of a breadth-first
+setup. A case is a backend, kind, size,
 direction and ordering. The report lists which cases give the same bits (a
 hash of inputs and outputs) and, for the others, the pass factors and the
 pooled relative RMS errors of both builds.

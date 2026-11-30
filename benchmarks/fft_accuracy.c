@@ -38,8 +38,9 @@
     limit      no input's error exceeds TOL_FFT * eps * log2(N), the limit
                of tests/test_pffft_accuracy.c
     lanes      the setup has the lanes of its backend
-    split      a split setup's results (-split backends) have the bits of
-               a breadth-first setup's on the same lanes
+    split      the results of a setup that runs split (one or two levels,
+               whatever its backend) have the bits of a breadth-first,
+               unsplit setup's on the same lanes
 
   Backends (pffft_internal_new_setup()):
     native     PFFFT_BACKEND_NATIVE, pffft_simd_size() lanes
@@ -311,18 +312,19 @@ case_setup(const options* opt, const backend_def* b, int N, int cplx, int* error
 #endif
 }
 
-/* For a -split backend's setup s: the breadth-first, unsplit setup of the
-   same lanes to compare it with, else NULL. Sets *error when it is
-   missing. */
+/* For a setup s that runs split, whichever backend made it: the
+   breadth-first, unsplit setup of the same lanes to compare it with, else
+   NULL. Sets *error when it is missing. */
 static PFFFT_Setup*
-reference_setup(const backend_def* b, const PFFFT_Setup* s, int N, int cplx, int* error) {
+reference_setup(const PFFFT_Setup* s, int N, int cplx, int* error) {
 #ifdef PFFFT_BACKEND_SPLIT
     PFFFT_Setup* r;
-    if (!s || b->schedule != SCHED_SPLIT) {
+    if (!s || !pffft_internal_split_levels(s)) {
         return NULL;
     }
     r = pffft_internal_new_setup(N, cplx ? PFFFT_COMPLEX : PFFFT_REAL,
-                                 b->backend | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT);
+                                 (pffft_setup_simd_size(s) == 8 ? PFFFT_BACKEND_W8 : PFFFT_BACKEND_NATIVE)
+                                     | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT);
     if (!r || pffft_internal_split_levels(r) || pffft_internal_depth_first_levels(r)
         || pffft_setup_simd_size(r) != pffft_setup_simd_size(s)) {
         pffft_destroy_setup(r);
@@ -331,7 +333,6 @@ reference_setup(const backend_def* b, const PFFFT_Setup* s, int N, int cplx, int
     }
     return r;
 #else
-    (void)b;
     (void)s;
     (void)N;
     (void)cplx;
@@ -393,7 +394,7 @@ run_case(const options* opt, int cplx, int N) {
     const double limit = TOL_FFT * FLT_EPSILON * log2N(N);
     const int measure = !opt->hash_only;
     PFFFT_Setup* setups[NUM_BACKENDS];
-    PFFFT_Setup* refs[NUM_BACKENDS];  /* the breadth-first setups of the -split backends */
+    PFFFT_Setup* refs[NUM_BACKENDS];  /* the breadth-first setups of those that run split */
     row_acc rows[NUM_BACKENDS][2][2]; /* [backend][forward, backward][ordered, unordered] */
     unsigned long long ref_hash[NUM_BACKENDS][2][2];
     float *x, *y, *z, *w, *t, *work;
@@ -409,7 +410,7 @@ run_case(const options* opt, int cplx, int N) {
             ++failures;
         }
         error = 0;
-        refs[b] = reference_setup(&backends[b], setups[b], N, cplx, &error);
+        refs[b] = reference_setup(setups[b], N, cplx, &error);
         if (error) {
             (void)printf("# error: %s %s %d: no breadth-first setup to compare with\n", backends[b].name,
                          cplx ? "complex" : "real", N);
