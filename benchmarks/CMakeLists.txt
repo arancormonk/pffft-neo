@@ -53,20 +53,39 @@ else()
             endif()
         endif()
     endforeach()
+    # Identical-code folding moves code between objects, which the layout
+    # check cannot follow: any --icf option (even --icf=none) is refused.
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" config)
+    set(link_flags
+        "${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_EXE_LINKER_FLAGS_${config}} ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${config}}"
+    )
+    if(link_flags MATCHES "(^|[ ,:])--?icf([=, ]|$)")
+        set(pads_supported FALSE)
+    endif()
     if(
         NOT pads_supported
         OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
         OR NOT CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF"
+        OR NOT CMAKE_SYSTEM_PROCESSOR
+            MATCHES
+            "^(x86_64|AMD64|amd64|i[3-6]86|x86|aarch64|arm64|ARM64)$"
         OR NOT CMAKE_CURRENT_BINARY_DIR STREQUAL CMAKE_BINARY_DIR
         OR multi_config
     )
         message(
             FATAL_ERROR
-            "PFFFT_BENCH_PADS needs Linux (ELF) with GCC or Clang as C and C++ "
-            "compiler, benchmarks/ as the top-level project, a single-configuration "
+            "PFFFT_BENCH_PADS needs Linux (ELF) on x86 or AArch64 with GCC or "
+            "Clang as C and C++ compiler, no identical-code folding (--icf), "
+            "benchmarks/ as the top-level project, a single-configuration "
             "generator and the executables in the build directory"
         )
     endif()
+    # Unity builds would give the archive two members named unity_0_c.c.o.
+    foreach(library PFFFT pffft_prefetch_object)
+        if(TARGET ${library})
+            set_target_properties(${library} PROPERTIES UNITY_BUILD OFF)
+        endif()
+    endforeach()
     # Assemble the pad with the C compiler (with its arguments, such as the
     # -m32 of CC="gcc -m32") and target, and with the machine, ABI and
     # protection options of the C flags (-m..., -fcf-protection, --target), so
@@ -82,7 +101,6 @@ else()
         endif()
     endforeach()
     enable_language(ASM)
-    string(TOUPPER "${CMAKE_BUILD_TYPE}" config)
     separate_arguments(
         c_flags
         UNIX_COMMAND
@@ -90,8 +108,14 @@ else()
     )
     set(pad_flags "")
     set(take_next FALSE)
+    set(skip_next FALSE)
     foreach(flag IN LISTS c_flags)
-        if(take_next OR flag MATCHES "^(-m|-fcf-protection|--target=)")
+        if(skip_next)
+            set(skip_next FALSE)
+        elseif(flag STREQUAL "-mllvm")
+            # A code generator option and its operand: not for the pad.
+            set(skip_next TRUE)
+        elseif(take_next OR flag MATCHES "^(-m|-fcf-protection|--target=)")
             list(APPEND pad_flags "${flag}")
             set(take_next FALSE)
         elseif(flag STREQUAL "-target")
