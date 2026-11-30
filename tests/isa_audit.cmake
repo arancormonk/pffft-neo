@@ -138,7 +138,11 @@ endif()
 # compiler predefines a macro for without the instruction sets around it
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     include(CheckCCompilerFlag)
-    foreach(flag IN ITEMS -mcrc32 -maes -madx)
+    foreach(
+        flag
+        IN
+        ITEMS -mcrc32 -maes -madx -mapxf -mcmpccxadd -mavxvnniint8 -musermsr
+    )
         string(REPLACE "-m" "" name "${flag}")
         check_c_compiler_flag(${flag} PFFFT_HAVE_FLAG_${name})
         if(PFFFT_HAVE_FLAG_${name})

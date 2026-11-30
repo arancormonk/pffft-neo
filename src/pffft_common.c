@@ -12,7 +12,9 @@
    this marker from the built library: it skips where the marker says so,
    and fails where the marker is missing. Data only, kept in the linked
    image (used, and retain against the linker's garbage collection where
-   the compiler has it; /include for MSVC's linker). */
+   the compiler has it; /include for MSVC's linker). A GNU PE/COFF link
+   (MinGW) with --gc-sections drops it: the audit then fails with "no ISA
+   marker", on the safe side. */
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
 #if defined(__SSE3__) || defined(__SSSE3__) || defined(__SSE4_1__) || defined(__SSE4_2__) || defined(__SSE4A__)        \
     || defined(__CRC32__) || defined(__POPCNT__) || defined(__LZCNT__) || defined(__ABM__) || defined(__MOVBE__)       \
@@ -22,8 +24,9 @@
     || defined(__RDRND__) || defined(__RDSEED__) || defined(__F16C__) || defined(__FMA__) || defined(__FMA4__)         \
     || defined(__XOP__) || defined(__AVX__) || defined(__AVX2__) || defined(__AVX512F__) || defined(__AVX10_1__)       \
     || defined(__VAES__) || defined(__VPCLMULQDQ__) || defined(__GFNI__) || defined(__AVXVNNI__)                       \
-    || defined(__AVXIFMA__) || defined(__AVXNECONVERT__) || defined(__SHA512__) || defined(__SM3__)                    \
-    || defined(__SM4__) || defined(__AMX_TILE__)
+    || defined(__AVXIFMA__) || defined(__AVXNECONVERT__) || defined(__AVXVNNIINT8__) || defined(__AVXVNNIINT16__)      \
+    || defined(__SHA512__) || defined(__SM3__) || defined(__SM4__) || defined(__AMX_TILE__) || defined(__APX_F__)      \
+    || defined(__CMPCCXADD__) || defined(__USER_MSR__) || defined(__USERMSR__)
 #define PFFFT_ISA_MARKER "pffft-isa-x86-64:above-baseline"
 #else
 #define PFFFT_ISA_MARKER "pffft-isa-x86-64:baseline"

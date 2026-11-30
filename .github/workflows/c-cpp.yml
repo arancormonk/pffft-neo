@@ -22,6 +22,8 @@ jobs:
         with:
           persist-credentials: false
       - run: tools/quality.sh
+        env:
+          PFFFT_REQUIRE_ISA_AUDIT: "1"
 
   sanitizers:
     name: Linux ASan and UBSan
@@ -45,7 +47,7 @@ jobs:
           - {name: Scalar, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DPFFFT_USE_SCALAR_VECT=OFF", isa: "1"}
           - {name: Four scalar lanes, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF", isa: "1"}
           - {name: Split limit expression, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_REAL=4096+4096 -DT_SPLIT_LIMIT_EXPECTED=8192'", wide: "1", isa: "1"}
-          - {name: Split limits zero, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL=0 -DPFFFT_SPLIT_MAX_BYTES_REAL_INTEL=0 -DPFFFT_SPLIT_MAX_BYTES_REAL_AMD=0'", wide: "1", isa: "1", two_levels: "1"}
+          - {name: Split limits zero, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL=0 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD=0 -DPFFFT_SPLIT_MAX_BYTES_REAL_INTEL=0 -DPFFFT_SPLIT_MAX_BYTES_REAL_AMD=0'", wide: "1", isa: "1", two_levels: "1"}
           - {name: Four scalar lanes contracted, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DCMAKE_C_FLAGS=-march=x86-64-v3 '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG -ffp-contract=fast'"}
           - {name: Linux Arm64, os: ubuntu-24.04-arm}
           - {name: Linux Arm64 class split limits, os: ubuntu-24.04-arm, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53=65536 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53=262144'"}
@@ -80,13 +82,29 @@ jobs:
           # baseline x86-64 builds: the ISA audit must run, not skip
           PFFFT_REQUIRE_ISA_AUDIT: ${{ matrix.isa || '0' }}
         run: ctest --test-dir build -C ${{ matrix.config || 'Release' }} --parallel 4 --output-on-failure --no-tests=error
+      - name: Require the ISA audit
+        # a baseline build whose audit is not registered fails here
+        if: matrix.isa == '1'
+        env:
+          PFFFT_REQUIRE_ISA_AUDIT: "1"
+        run: ctest --test-dir build -C ${{ matrix.config || 'Release' }} -R '^check_isa_baseline$' --output-on-failure --no-tests=error
       - name: Accuracy rows of two-level splits
-        # sizes the zero limits split twice (real 2048 on 4 and 8 lanes,
-        # complex 1920 on 4), each compared with a breadth-first setup
+        # setups that the zero limits split twice (real 2048 on 4 and 8
+        # lanes, complex 1920 on 4), each compared with a breadth-first
+        # setup; --split-levels fails a setup that runs with fewer levels
         if: matrix.two_levels == '1'
         run: |
-          build/tests/test_fft_accuracy --sizes 1920,2048 --backends native,w8,auto --seeds 1 --hash-only > "$RUNNER_TEMP/two-levels.csv" || { grep '^#' "$RUNNER_TEMP/two-levels.csv"; exit 1; }
-          tail -n 1 "$RUNNER_TEMP/two-levels.csv"
+          check() {
+            out="$RUNNER_TEMP/two-levels-$1.csv"
+            shift
+            if ! build/tests/test_fft_accuracy --seeds 1 --hash-only --split-levels 2 "$@" > "$out"; then
+              grep -Ev ',$' "$out" # the metadata, errors and rows with failed checks
+              return 1
+            fi
+            tail -n 1 "$out"
+          }
+          check real --sizes 2048 --kinds real --backends native,w8,auto
+          check complex --sizes 1920 --kinds complex --backends native
 
   legacy-x86:
     runs-on: ubuntu-24.04
@@ -96,3 +114,5 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y qemu-user
       - run: tests/run_emulated_cpu_tests.sh "$RUNNER_TEMP/pffft-qemu"
+        env:
+          PFFFT_REQUIRE_ISA_AUDIT: "1"

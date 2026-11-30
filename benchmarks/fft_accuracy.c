@@ -61,8 +61,10 @@
 
   usage: fft_accuracy [--max N] [--sizes N,...] [--kinds real,complex]
                       [--backends LIST] [--seeds K] [--seed-base S]
-                      [--shard I/K] [--hash-only]
+                      [--shard I/K] [--hash-only] [--split-levels L]
   Writes a CSV with '#' metadata lines to stdout. Exits 1 if a check fails.
+  --split-levels L requires every setup made to run split at L levels (1
+  or 2), so that a run meant to compare split setups cannot pass unsplit.
 */
 
 #include "pffft/pffft.h"
@@ -130,6 +132,7 @@ typedef struct {
     int seeds, seed_base;
     int shard, shards;
     int hash_only;
+    int split_levels; /* the split levels every setup must have, 0: any */
     int w8_available; /* the probe found the 8-lane backend */
 } options;
 
@@ -416,6 +419,13 @@ run_case(const options* opt, int cplx, int N) {
                          cplx ? "complex" : "real", N);
             ++failures;
         }
+#ifdef PFFFT_BACKEND_SPLIT
+        if (opt->split_levels && setups[b] && pffft_internal_split_levels(setups[b]) != opt->split_levels) {
+            (void)printf("# error: %s %s %d: %d split levels, %d required\n", backends[b].name,
+                         cplx ? "complex" : "real", N, pffft_internal_split_levels(setups[b]), opt->split_levels);
+            ++failures;
+        }
+#endif
         num_setups += setups[b] != NULL;
         for (dir = 0; dir < 2; ++dir) {
             for (ord = 0; ord < 2; ++ord) {
@@ -590,7 +600,7 @@ static int
 usage(const char* argv0) {
     (void)fprintf(stderr,
                   "usage: %s [--max N] [--sizes N,...] [--kinds real,complex] [--backends LIST]\n"
-                  "       [--seeds K] [--seed-base S] [--shard I/K] [--hash-only]\n"
+                  "       [--seeds K] [--seed-base S] [--shard I/K] [--hash-only] [--split-levels L]\n"
                   "LIST: comma-separated, of",
                   argv0);
     for (int b = 0; b < NUM_BACKENDS; ++b) {
@@ -770,6 +780,8 @@ parse_args(int argc, char** argv, options* opt) {
             ok = (opt->seed_base = parse_test_size(value, 1 << 20)) != 0;
         } else if (strcmp(arg, "--shard") == 0) {
             ok = parse_shard(value, opt);
+        } else if (strcmp(arg, "--split-levels") == 0) {
+            ok = (opt->split_levels = parse_test_size(value, 2)) != 0;
         } else {
             ok = 0;
         }

@@ -30,7 +30,13 @@ check.
 
 For the Linux ASan and UBSan checks, run the following with Clang and Ninja.
 The ordinary build owns the instruction-set audit of the compiled library.
-The sanitizer preset still runs the audit's assembly fixtures.
+The sanitizer preset still runs the audit's assembly fixtures. The library
+records whether its code outside the 8-lane backend was compiled for more
+than baseline x86-64 (a marker in `src/pffft_common.c`); the audit skips
+such a build, or fails it with `PFFFT_REQUIRE_ISA_AUDIT=1` in the
+environment, as the CI jobs for baseline builds set. A MinGW (GNU
+PE/COFF) link with `--gc-sections` drops the marker, and the audit then
+fails with "no ISA marker".
 
 ```sh
 cmake --preset asan-ubsan-debug
