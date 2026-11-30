@@ -140,6 +140,8 @@ def main():
             csv.writer(stream).writerow(("df0", "float", "NEON-x4", "complex", "forward", 256, 1, 10, 0.1, 150.0, 0))
         rc, text = run(out)
         check("a repeat twice is incomplete", rc == 1 and "df0 has repeats ['0', '1', '1', '2']" in text, text)
+        check("the summary names the repeat rule",
+              "FAIL 1 cases lack exactly one row per expected repeat (0 .. 2) per build" in text, text)
 
         out = base / "row-order"
         write_run(out)

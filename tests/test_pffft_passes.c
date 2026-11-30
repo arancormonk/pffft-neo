@@ -524,20 +524,48 @@ test_public_inplace_misaligned(void) {
 }
 #endif
 
+/* whether the 8-lane codelets of this translation unit can be tested: 1
+   if so; else 0, and a failure added to *fails where
+   PFFFT_TEST_REQUIRE_WIDE=1 requires them (with PFFFT_WIDE_SEPARATE the
+   codelets are in another translation unit; the public round trips cover
+   the backend) */
+static int
+t_wide_testable(int* fails) {
+#if T_TEST_W8
+    unsigned long long l2;
+    int vendor;
+    if (pffft_wide_cpu_class(&l2, &vendor) >= 0) {
+        return 1;
+    }
+    if (t_require_wide()) {
+        printf("FAIL: the 8-lane backend is not supported by this CPU, and PFFFT_TEST_REQUIRE_WIDE=1 requires its "
+               "tests\n");
+        ++*fails;
+    } else {
+        printf("8-lane backend: not supported by this CPU, its tests are skipped\n");
+    }
+#elif !defined(PFFFT_WIDE_SEPARATE)
+    if (t_require_wide()) {
+        printf("FAIL: the 8-lane backend is not in this build, and PFFFT_TEST_REQUIRE_WIDE=1 requires its tests\n");
+        ++*fails;
+    }
+#else
+    (void)fails;
+#endif
+    return 0;
+}
+
 /* --twiddles: only twiddle_cos_sin() against the long double evaluation
-   of every backend here (all rounding modes in the T_STRICT_FP build) */
+   of every backend here (all rounding modes in the T_STRICT_FP build),
+   with the 8-lane one required as by the full test */
 static int
 test_twiddles_only(void) {
     int fails = t_test_twiddles(twiddle_cos_sin);
+    if (t_wide_testable(&fails)) {
 #if T_TEST_W8
-    {
-        unsigned long long l2;
-        int vendor;
-        if (pffft_wide_cpu_class(&l2, &vendor) >= 0) {
-            fails += t_test_twiddles(pffft_w8_twiddle_cos_sin);
-        }
-    }
+        fails += t_test_twiddles(pffft_w8_twiddle_cos_sin);
 #endif
+    }
     printf("%s\n", fails ? "twiddle check(s) failed" : "all twiddle checks passed");
     return fails ? 1 : 0;
 }
@@ -556,28 +584,11 @@ main(int argc, char** argv) {
            PFFFT_INPLACE_FIRST_PASS, VARCH, SIMD_SZ);
     fails += test_tolerance();
     fails += run_backend_tests_native();
+    if (t_wide_testable(&fails)) {
 #if T_TEST_W8
-    {
-        unsigned long long l2;
-        int vendor;
-        if (pffft_wide_cpu_class(&l2, &vendor) >= 0) {
-            fails += run_backend_tests_w8();
-        } else if (t_require_wide()) {
-            printf("FAIL: the 8-lane backend is not supported by this CPU, and PFFFT_TEST_REQUIRE_WIDE=1 requires its "
-                   "tests\n");
-            ++fails;
-        } else {
-            printf("8-lane backend: not supported by this CPU, its tests are skipped\n");
-        }
-    }
-#elif !defined(PFFFT_WIDE_SEPARATE)
-    /* (with PFFFT_WIDE_SEPARATE the codelets are in another translation
-     unit; the public round trips cover the backend) */
-    if (t_require_wide()) {
-        printf("FAIL: the 8-lane backend is not in this build, and PFFFT_TEST_REQUIRE_WIDE=1 requires its tests\n");
-        ++fails;
-    }
+        fails += run_backend_tests_w8();
 #endif
+    }
     fails += test_public_round_trip();
 #if defined(PFFFT_WIDE) && PFFFT_WIDE
     fails += test_public_inplace_misaligned();

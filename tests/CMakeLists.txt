@@ -79,51 +79,83 @@ add_test(NAME test_pffft_passes_float COMMAND test_pffft_passes_float)
 
 # twiddle_cos_sin() in every rounding mode (test_pffft_passes.c --twiddles):
 # the same source with floating-point semantics that keep the rounding mode
-# set at run time
-add_executable(
-    test_pffft_twiddles_strict
-    test_pffft_passes.c
-    ../src/pffft_common.c
-)
-target_include_directories(
-    test_pffft_twiddles_strict
-    PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
-)
-target_compile_definitions(
-    test_pffft_twiddles_strict
-    PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS> T_STRICT_FP=1
-)
-target_compile_options(
-    test_pffft_twiddles_strict
-    PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>
-)
+# set at run time, where the compiler supports them for the target with
+# warnings as errors (Clang diagnoses -frounding-math as unsupported on
+# 32-bit Arm, for one); the default-mode cases run in test_pffft_passes_float
+# everywhere
 if(MSVC)
-    target_compile_options(test_pffft_twiddles_strict PRIVATE /fp:strict)
+    set(pffft_strict_fp_flags /fp:strict)
+    set(pffft_strict_fp_werror /WX)
 elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    set(pffft_strict_fp_flags -frounding-math -fno-fast-math)
+    set(pffft_strict_fp_werror -Werror)
+endif()
+if(DEFINED pffft_strict_fp_flags)
+    include(CheckCSourceCompiles)
+    list(JOIN pffft_strict_fp_flags " " pffft_strict_fp_joined)
+    set(CMAKE_REQUIRED_FLAGS
+        "${pffft_strict_fp_joined} ${pffft_strict_fp_werror}"
+    )
+    if(UNIX AND NOT APPLE)
+        set(CMAKE_REQUIRED_LIBRARIES m)
+    endif()
+    check_c_source_compiles(
+        "
+    #include <fenv.h>
+    #include <math.h>
+    int main(void) {
+        volatile double x = 0.5;
+        (void)fesetround(FE_UPWARD);
+        return (int)(cos(x) * 0.0);
+    }
+  "
+        PFFFT_STRICT_FP_SUPPORTED
+    )
+    unset(CMAKE_REQUIRED_FLAGS)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+endif()
+if(PFFFT_STRICT_FP_SUPPORTED)
+    add_executable(
+        test_pffft_twiddles_strict
+        test_pffft_passes.c
+        ../src/pffft_common.c
+    )
+    target_include_directories(
+        test_pffft_twiddles_strict
+        PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+    )
+    target_compile_definitions(
+        test_pffft_twiddles_strict
+        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS> T_STRICT_FP=1
+    )
     target_compile_options(
         test_pffft_twiddles_strict
-        PRIVATE -frounding-math -fno-fast-math
+        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>
     )
-endif()
-if(UNIX AND NOT APPLE)
-    target_link_libraries(test_pffft_twiddles_strict PRIVATE m)
-endif()
-if(TARGET pffft_prefetch_object)
-    target_sources(
+    target_compile_options(
         test_pffft_twiddles_strict
-        PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>
+        PRIVATE ${pffft_strict_fp_flags}
+    )
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(test_pffft_twiddles_strict PRIVATE m)
+    endif()
+    if(TARGET pffft_prefetch_object)
+        target_sources(
+            test_pffft_twiddles_strict
+            PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>
+        )
+    endif()
+    if(TARGET pffft_wide_object)
+        target_sources(
+            test_pffft_twiddles_strict
+            PRIVATE $<TARGET_OBJECTS:pffft_wide_object>
+        )
+    endif()
+    add_test(
+        NAME test_pffft_twiddles_strict
+        COMMAND test_pffft_twiddles_strict --twiddles
     )
 endif()
-if(TARGET pffft_wide_object)
-    target_sources(
-        test_pffft_twiddles_strict
-        PRIVATE $<TARGET_OBJECTS:pffft_wide_object>
-    )
-endif()
-add_test(
-    NAME test_pffft_twiddles_strict
-    COMMAND test_pffft_twiddles_strict --twiddles
-)
 
 add_executable(test_pffft_pass_config test_pffft_pass_config.c)
 target_include_directories(test_pffft_pass_config PRIVATE ../src)

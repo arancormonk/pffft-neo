@@ -321,7 +321,8 @@ def main():
         print("\n".join(timing_lines))
         if incomplete:
             failures.append(f"{incomplete} incomplete cases")
-            print(f"FAIL {incomplete} cases have fewer pairs than samples asked for")
+            print(f"FAIL {incomplete} cases lack exactly one row per expected repeat (0 .. "
+                  f"{expected['samples'] - 1}) per build")
     return 1 if failures else 0
 
 
