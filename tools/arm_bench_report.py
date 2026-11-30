@@ -4,15 +4,18 @@
 """Report of a tools/arm_bench.sh run: the schedule checks and the paired timings.
 
 Schedules (OUTDIR/schedule/LABEL.csv, fft_accuracy --backends auto): every requested case
-must be there; breadth first ("bf"), real transforms and plans with a radix-3 or radix-5 pass
-never run depth first; a build "dfV" runs depth first exactly from V bytes per buffer on, for
-the 4-lane complex sizes from 2048 points whose plan has only radix-4 passes and one last
-radix-4, 6 or 8 pass. A failed check makes the exit status 1.
+must be there with four lanes; real transforms and plans that cannot run depth first never
+do; a build "bf" never, a build "dfV" exactly from V bytes per buffer on, and the default build
+from the threshold of the Arm CPU class it recorded (PFFFT_ARM_CLASS_*: the defaults of
+src/pffft_pass_config.h, as that build has no overrides; not checked without a class). A plan
+can run depth first as cfft_df_top() decides with four lanes: at least three passes, the first
+of radix 4. A failed check makes the exit status 1.
 
 Timings (OUTDIR/timing/BASE-CAND-KIND-N.csv, tools/bench_compare.py): per case the median of
 the paired ratios CAND/BASE (samples of the same repeat index ran next to each other), a 90%
-bootstrap interval of it and the number of pairs. A size counts as "faster" for a comparison
-when every mode's interval lies below 1, "slower" when every mode's lies above it. The A/A
+bootstrap interval of it and the number of pairs (no interval with fewer than 3 pairs). A size
+counts as "faster" for a comparison when every mode's interval lies below 1, "slower" when
+every mode's lies above it, and has no verdict when a mode has no interval. The A/A
 comparison ("bf-bf2") gives the noise floor. The run is exploratory: a threshold for a CPU
 needs these results confirmed near the boundary on other machines with the same MIDR.
 """
@@ -28,6 +31,9 @@ import sys
 COLUMNS = ("build", "precision", "backend", "kind", "operation", "n", "repeat",
            "iterations", "seconds", "ns_per_call", "checksum")
 NEVER = 1 << 40  # the threshold of the breadth-first build
+# the default thresholds of src/pffft_pass_config.h by Arm CPU class (other CPUs, A53/A55)
+DEFAULT_BY_CLASS = {0: 8 << 20, 1: 512 << 10}
+MIN_PAIRS = 3
 
 
 def read_schedule(path):
@@ -50,11 +56,11 @@ def read_schedule(path):
     return meta, cases
 
 
-def eligible(n, factors, lanes):
-    """whether the default schedule may be depth first: 4 lanes, a plan of radix-4 passes
-    and one last radix-4, 6 or 8 pass, at least 2048 points"""
+def eligible(factors, lanes):
+    """whether the plan can run depth first (cfft_df_top() with one top pass, 4 lanes): at
+    least three passes, the first of radix 4"""
     f = factors.split("x")
-    return lanes == 4 and n >= 2048 and len(f) >= 3 and all(x == "4" for x in f[:-1]) and f[-1] in "468"
+    return lanes == 4 and len(f) >= 3 and f[0] == "4"
 
 
 def check_schedules(out, labels, kinds, sizes):
@@ -65,7 +71,12 @@ def check_schedules(out, labels, kinds, sizes):
             failures.append(f"{label}: no schedule file")
             continue
         meta, cases = read_schedule(path)
-        threshold = NEVER if label == "bf" else int(label[2:]) if label.startswith("df") else None
+        if label == "bf":
+            threshold = NEVER
+        elif label.startswith("df"):
+            threshold = int(label[2:])
+        else:
+            threshold = DEFAULT_BY_CLASS.get(int(meta.get("arm_class", "-1")))
         depth_first = []
         for kind in kinds:
             for n in sizes:
@@ -79,18 +90,21 @@ def check_schedules(out, labels, kinds, sizes):
                     failures.append(f"{label}: {kind} {n}: {len(rows)} rows, expected 4")
                 for row in rows:
                     df, lanes = int(row["df"]), int(row["lanes"])
+                    if lanes != 4:
+                        failures.append(f"{label}: {kind} {n}: {lanes} lanes, the sweep needs 4")
                     if row["checks"]:
                         failures.append(f"{label}: {kind} {n} {row['direction']} {row['order']}: {row['checks']}")
-                    if df and (kind == "real" or not eligible(n, row["factors"], 4) and lanes == 4):
+                    if df and (kind == "real" or not eligible(row["factors"], lanes)):
                         failures.append(f"{label}: {kind} {n} ({row['factors']}) depth first")
-                    if threshold is not None and kind == "complex" and lanes == 4:
-                        expected = eligible(n, row["factors"], lanes) and 8 * n >= threshold
+                    if threshold is not None and kind == "complex":
+                        expected = eligible(row["factors"], lanes) and 8 * n >= threshold
                         if bool(df) != expected:
                             failures.append(f"{label}: complex {n} ({row['factors']}): df {df}, expected "
                                             f"{'> 0' if expected else '0'}")
                 if kind == "complex" and int(rows[0]["df"]):
                     depth_first.append(f"{n} (x{rows[0]['lanes']})")
         lines.append(f"{label}: Arm class {meta.get('arm_class', 'not recorded')}, "
+                     f"{'threshold not checked' if threshold is None else f'threshold {threshold} bytes'}, "
                      f"{meta.get('simd_arch')}, complex sizes depth first (lanes): "
                      f"{' '.join(depth_first) or 'none'}")
     return failures, lines
@@ -107,6 +121,8 @@ def paired(rows, base, cand):
     """{(kind, operation, n): [ratios]} of matched repeats, and the backends seen"""
     times, backends = {}, {}
     for row in rows:
+        if not row["backend"].endswith("-x4"):
+            raise ValueError(f"{row['build']}: {row['kind']} {row['n']} ran on {row['backend']}, the sweep needs 4 lanes")
         key = (row["kind"], row["operation"], int(row["n"]))
         times.setdefault(key, {}).setdefault(row["build"], {})[row["repeat"]] = float(row["ns_per_call"])
         backends.setdefault(row["build"], set()).add(row["backend"])
@@ -149,8 +165,13 @@ def report_timings(out):
                 by_size.setdefault(key[::2], []).append(None)
                 continue
             r = median(rs)
-            lo, hi = interval(rs, rng) if len(rs) > 1 else (r, r)
             medians.append(r)
+            if len(rs) < MIN_PAIRS:
+                by_size.setdefault(key[::2], []).append(None)
+                lines.append(f"{key[0]:7} {key[2]:8} {key[1]:25} {100 * (r - 1):+7.1f}% "
+                             f"(no interval: {len(rs)} pairs) n={len(rs)}")
+                continue
+            lo, hi = interval(rs, rng)
             by_size.setdefault(key[::2], []).append((lo, hi))
             lines.append(f"{key[0]:7} {key[2]:8} {key[1]:25} {100 * (r - 1):+7.1f}% "
                          f"[{100 * (lo - 1):+6.1f}, {100 * (hi - 1):+6.1f}] n={len(rs)}")
@@ -164,7 +185,7 @@ def report_timings(out):
         lines.append("per size: faster = every mode's interval below 0, slower = every mode's above 0")
         for (kind, n), cells in sorted(by_size.items()):
             if any(c is None for c in cells):
-                verdict = "incomplete"
+                verdict = f"no verdict (fewer than {MIN_PAIRS} pairs in a mode)"
             elif all(hi < 1 for _, hi in cells):
                 verdict = "faster"
             elif all(lo > 1 for lo, _ in cells):

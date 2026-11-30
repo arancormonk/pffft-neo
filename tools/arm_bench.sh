@@ -27,7 +27,9 @@
 #   BENCH_JOBS        parallel build jobs (default: the available CPUs)
 # The breadth-first build ("bf") has the depth-first schedule compiled in
 # with a threshold above every buffer, so that it differs from the others
-# only in that constant.
+# only in that constant. Every build has four lanes (the 8-lane x86
+# backend, with a threshold of its own, is left out), and the report
+# requires them in every case.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -39,6 +41,29 @@ die() {
 [ $# -eq 1 ] || die "usage: tools/arm_bench.sh OUTDIR"
 out=$1
 [ ! -e "$out" ] || die "$out exists"
+# the output directory and its status first, so that a failed check is
+# recorded there too
+mkdir -p "$out/timing" "$out/schedule"
+work=
+# the step running, in status.txt too, which says where a run that was
+# stopped from outside got to
+at() {
+  step=$1
+  echo "stopped in step: $step" > "$out/status.txt"
+}
+at settings
+finish() {
+  local rc=$?
+  if [ $rc -eq 0 ]; then
+    echo complete > "$out/status.txt"
+  else
+    echo "failed in step: $step (exit status $rc)" > "$out/status.txt"
+  fi
+  if [ -n "$work" ]; then
+    rm -rf "$work"
+  fi
+}
+trap finish EXIT
 
 all_ops="forward backward ordered-forward ordered-backward inplace-forward inplace-backward inplace-ordered-forward inplace-ordered-backward"
 default_sizes="2048 4096 8192 16384 24576 32768 48000 49152 65536 98304 131072 196608 262144 393216 524288 786432 1048576 1572864 2097152"
@@ -89,6 +114,19 @@ uint "$jobs" && [ "$jobs" -ge 1 ] && [ "$jobs" -le 256 ] || die "BENCH_JOBS: 1 t
 for t in "$cc" "$cxx" cmake python3; do
   command -v "$t" > /dev/null || die "$t is needed"
 done
+# every list without repeats (each case writes files of its own)
+unique() {
+  local name=$1 seen=" " v
+  shift
+  for v in "$@"; do
+    [[ $seen != *" $v "* ]] || die "$name: $v given twice"
+    seen+="$v "
+  done
+}
+unique BENCH_KINDS "${kinds[@]}"
+unique BENCH_OPERATIONS "${ops[@]}"
+unique BENCH_SIZES "${sizes[@]}"
+unique BENCH_MIN_BYTES "${min_bytes[@]}"
 
 # n is a size of the library for kind: 16 (complex) or 32 (real) times 2^a 3^b 5^c
 valid() {
@@ -110,20 +148,8 @@ for n in "${sizes[@]}"; do
 done
 
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/arm-bench.XXXXXX")
-mkdir -p "$out/timing" "$out/schedule"
-step=start
-finish() {
-  local rc=$?
-  if [ $rc -eq 0 ]; then
-    echo complete > "$out/status.txt"
-  else
-    echo "failed in step: $step (exit status $rc)" > "$out/status.txt"
-  fi
-  rm -rf "$work"
-}
-trap finish EXIT
 
-step=machine
+at "machine"
 {
   echo "commit: $(git -C "$root" rev-parse HEAD 2> /dev/null || echo unknown)"
   echo "system: $(uname -srm)"
@@ -170,12 +196,13 @@ if [ "$with_default" = 1 ]; then
   cflags[default]=
 fi
 for label in "${labels[@]}"; do
-  step="build $label"
+  at "build $label"
   cmake -S "$root/benchmarks" -B "$work/$label" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$cc" \
+    -DPFFFT_ENABLE_WIDE_DISPATCH=OFF \
     -DCMAKE_CXX_COMPILER="$cxx" "-DCMAKE_C_FLAGS=${cflags[$label]}" > "$work/$label.log"
   cmake --build "$work/$label" --parallel "$jobs" >> "$work/$label.log"
 done
-step="smoke tests"
+at "smoke tests"
 ctest --test-dir "$work/bf" --output-on-failure --no-tests=error > "$out/smoke.txt"
 
 # the schedule of every case in every build
@@ -184,7 +211,7 @@ csv() {
   echo "$*"
 }
 for label in "${labels[@]}"; do
-  step="schedule $label"
+  at "schedule $label"
   "$work/$label/fft_accuracy" --backends auto --kinds "$(csv "${kinds[@]}")" --sizes "$(csv "${sizes[@]}")" \
     --seeds 1 --hash-only > "$out/schedule/$label.csv"
 done
@@ -199,7 +226,7 @@ compare() {
   for k in "${kinds[@]}"; do
     for n in "${sizes[@]}"; do
       valid "$n" "$k" || continue
-      step="timing $base_label $cand_label $k $n"
+      at "timing $base_label $cand_label $k $n"
       "${pin[@]}" python3 "$root/tools/bench_compare.py" "$work/$base/bench_fft" "$work/$cand/bench_fft" \
         --labels "$base_label" "$cand_label" --kinds "$k" --sizes "$n" --operations "${ops[@]}" \
         --samples "$samples" --seconds "$seconds" --output "$out/timing/$base_label-$cand_label-$k-$n.csv" \
@@ -219,7 +246,7 @@ if [ "$with_default" = 1 ]; then
 fi
 echo "timing: $(($(date +%s) - start)) s" >> "$out/machine.txt"
 
-step=report
+at "report"
 python3 "$root/tools/arm_bench_report.py" "$out" --min-bytes "${min_bytes[@]}" --kinds "${kinds[@]}" \
   --sizes "${sizes[@]}" > "$out/report.txt"
 cat "$out/report.txt"

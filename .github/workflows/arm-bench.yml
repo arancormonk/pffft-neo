@@ -72,6 +72,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Sweep
+        # stops before the job does, so that the finished cases are uploaded
+        timeout-minutes: 130
         env:
           BENCH_COMPILER: ${{ inputs.compiler }}
           BENCH_KINDS: ${{ inputs.kinds }}
