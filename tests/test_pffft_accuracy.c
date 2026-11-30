@@ -945,7 +945,20 @@ test_split_rules(void) {
         const int by_size = d && pffft_internal_depth_first_levels(d) > 0;
         pffft_destroy_setup(d);
         check_split_rule("limit 0", 1024, 1, nat, 1, 0, 2 * (s4 && !df4), by_size);
-        check_split_rule("SPLIT", 1024, 1, nat | PFFFT_BACKEND_SPLIT, 0, 0, s4 && !by_size, by_size);
+        /* a forced split comes before the depth-first choice by size */
+        check_split_rule("SPLIT", 1024, 1, nat | PFFFT_BACKEND_SPLIT, 0, 0, s4, 0);
+    }
+    {
+        /* the same where the default threshold of every CPU makes the
+           size depth first: 2^21 points, 16 MiB */
+        PFFFT_Setup* d = pffft_internal_new_setup(1 << 21, PFFFT_COMPLEX, nat);
+        const int by_size = d && pffft_internal_depth_first_levels(d) > 0;
+        pffft_destroy_setup(d);
+        if (by_size) {
+            check_split_rule("SPLIT where the size is depth first", 1 << 21, 1, nat | PFFFT_BACKEND_SPLIT, 0, 0, s4, 0);
+            check_split_rule("DEPTH_FIRST, SPLIT where the size is depth first", 1 << 21, 1,
+                             nat | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_SPLIT, 0, 0, 0, 1);
+        }
     }
     check_split_rule("DEPTH_FIRST, SPLIT", 1024, 1, nat | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_SPLIT, 0, 0,
                      s4 && !df4, df4);

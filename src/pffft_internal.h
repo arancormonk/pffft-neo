@@ -48,9 +48,10 @@ PFFFT_EXPORT int validate_pffft_simd_ex(FILE* out);
    transform size. PFFFT_BACKEND_SPLIT splits wherever the plan allows it
    (more than two passes; real transforms on 4 and 8 lanes, complex ones
    on 4), at any size, one level, also plans that the depth-first schedule
-   would take at another size; PFFFT_BACKEND_NO_SPLIT never splits, nor does
-   PFFFT_BACKEND_BREADTH_FIRST without PFFFT_BACKEND_SPLIT. A setup that is
-   depth first (PFFFT_BACKEND_DEPTH_FIRST, or by its size) is not split.
+   would take at another size or at this one: only an explicit
+   PFFFT_BACKEND_DEPTH_FIRST keeps those depth first. PFFFT_BACKEND_NO_SPLIT
+   never splits, nor does PFFFT_BACKEND_BREADTH_FIRST without
+   PFFFT_BACKEND_SPLIT. A setup that is depth first is not split.
    The split gives the results of the breadth-first schedule, bit for bit. */
 #define PFFFT_BACKEND_SPLIT         0x1000
 #define PFFFT_BACKEND_NO_SPLIT      0x2000

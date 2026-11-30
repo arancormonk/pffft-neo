@@ -293,6 +293,15 @@ pffft_backend_split(int backend) {
                                                                                 : PFFFT_SPLIT_AUTO;
 }
 
+/* the PFFFT_DF_* value of the flags in their order (pffft_internal.h): an
+   explicit PFFFT_BACKEND_DEPTH_FIRST first, then a forced split, which
+   leaves out the depth-first choice by size, then the others */
+static int
+pffft_backend_schedule(int backend) {
+    const int depth_first = pffft_backend_depth_first(backend);
+    return depth_first == PFFFT_DF_AUTO && pffft_backend_split(backend) == PFFFT_SPLIT_ON ? PFFFT_DF_OFF : depth_first;
+}
+
 /* the flags added to a PFFFT_BACKEND_* backend */
 #define PFFFT_BACKEND_MODIFIERS                                                                                        \
     (PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH | PFFFT_BACKEND_NO_PREFETCH      \
@@ -583,7 +592,7 @@ pffft_x86_split(int N, pffft_transform_t transform, int split, const pffft_split
 
 static PFFFT_Setup*
 pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pffft_split_limit* limit) {
-    const int depth_first = pffft_backend_depth_first(backend), prefetch = pffft_backend_prefetch(backend);
+    const int depth_first = pffft_backend_schedule(backend), prefetch = pffft_backend_prefetch(backend);
     int split = pffft_backend_split(backend);
     int vendor = -1; /* PFFFT_X86_VENDOR_* once the CPU is probed */
     unsigned long long max_bytes;
@@ -735,7 +744,7 @@ pffft_native_setup(int N, pffft_transform_t transform, int depth_first, int spli
 
 static PFFFT_Setup*
 pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pffft_split_limit* limit) {
-    const int depth_first = pffft_backend_depth_first(backend), prefetch = pffft_backend_prefetch(backend);
+    const int depth_first = pffft_backend_schedule(backend), prefetch = pffft_backend_prefetch(backend);
     int split = pffft_backend_split(backend);
     /* the values of other CPUs, unless the probe finds a class */
     unsigned long long df_min_bytes = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES);
