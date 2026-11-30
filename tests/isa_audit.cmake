@@ -122,6 +122,15 @@ else()
     )
     set(assembler "${CMAKE_C_COMPILER}")
 endif()
+# the audit exits 77 where the library's marker (src/pffft_common.c) says
+# its baseline code was compiled for more than baseline x86-64
+set_tests_properties(check_isa_baseline PROPERTIES SKIP_RETURN_CODE 77)
+if(MSVC)
+    set_tests_properties(
+        check_isa_baseline_image
+        PROPERTIES SKIP_RETURN_CODE 77
+    )
+endif()
 if(assembler)
     add_test(
         NAME check_isa_baseline_selftest
