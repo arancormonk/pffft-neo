@@ -2218,23 +2218,28 @@ terminal_merge_plan(int* ifac, int radix6) {
 }
 #endif /* PFFFT_TERMINAL_RADIX8 */
 
+/* the factors of the real plan of n vectors of 'lanes' floats, as
+   rffti1_ps stores them in ifac; returns their number */
+static int
+rffti1_factors(int n, int lanes, int* ifac) {
+    static const int ntryh[] = {4, 2, 3, 5, 0};
+#if PFFFT_TERMINAL_RADIX8
+    decompose(n, ifac, ntryh);
+    /* radix 6 up to the limit of the lane count (bytes of an array: n
+       vectors, 4 N bytes, with any number of lanes) */
+    return terminal_merge_plan(ifac, (unsigned long long)n * (unsigned)lanes * sizeof(float)
+                                         <= (lanes == 8 ? (unsigned long long)(PFFFT_REAL_RADIX6_MAX_BYTES_WIDE)
+                                                        : (unsigned long long)(PFFFT_REAL_RADIX6_MAX_BYTES)));
+#else
+    (void)lanes;
+    return decompose(n, ifac, ntryh);
+#endif
+}
+
 static void
 rffti1_ps(int n, float* wa, int* ifac) {
-    static const int ntryh[] = {4, 2, 3, 5, 0};
     int k1, j, ii;
-
-#if PFFFT_TERMINAL_RADIX8
-    int nf;
-    decompose(n, ifac, ntryh);
-    /* radix 6 up to the limit of this backend's lane count (bytes of an
-       array: n vectors, 4 N bytes, with any number of lanes) */
-    nf = terminal_merge_plan(ifac, (unsigned long long)n * sizeof(v4sf)
-                                       <= (sizeof(v4sf) == 8 * sizeof(float)
-                                               ? (unsigned long long)(PFFFT_REAL_RADIX6_MAX_BYTES_WIDE)
-                                               : (unsigned long long)(PFFFT_REAL_RADIX6_MAX_BYTES)));
-#else
-    int nf = decompose(n, ifac, ntryh);
-#endif
+    const int nf = rffti1_factors(n, (int)(sizeof(v4sf) / sizeof(float)), ifac);
     int is = 0;
     int nfm1 = nf - 1;
     int l1 = 1;

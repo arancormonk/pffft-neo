@@ -13,9 +13,10 @@
   the Arm class of the Arm CPU probe (pffft_cpu_arm.h) that has limits of
   its own. A probe for other CPUs adds its kinds after them, a column of
   limits to the table of pffft_split_max_bytes() (with their macros in
-  pffft_pass_config.h), and asks for its class where the setup of its
-  build does (pffft_impl.h), only when pffft_split_kind_needed() says the
-  decision depends on it.
+  pffft_pass_config.h), and passes its kinds and its probe where the
+  setup of its build chooses the limit (pffft_split_limit_for() in
+  pffft_impl.h), which probes only when the kinds can give the setup
+  different split levels.
 */
 
 #ifndef PFFFT_SPLIT_SELECT_H
@@ -75,18 +76,27 @@ pffft_split_by_size(int N, pffft_transform_t transform, int split, unsigned long
     return split;
 }
 
-/* nonzero when the split of a setup of N may depend on which of the
-   kinds a and b its CPU is: PFFFT_SPLIT_AUTO for an array larger than the
-   smaller of their limits and not larger than the larger. A probe asks
-   for the CPU only then. */
+/* the split levels of PFFFT_SPLIT_AUTO for an array of 'bytes' on a CPU
+   with the limit max_bytes, whose plan has nf passes and the first factor
+   p, where the split may take the plan ('eligible'), as the setups count
+   them: one level above the limit and a second where a block is larger
+   too (and a block's plan has more than two passes) */
 static PFFFT_SPLIT_INLINE int
-pffft_split_kind_needed(int N, pffft_transform_t transform, int split, int a, int b) {
-    const unsigned long long bytes = pffft_array_bytes(N, transform);
-    const unsigned long long la = pffft_split_max_bytes(transform, a), lb = pffft_split_max_bytes(transform, b);
-    if (split != PFFFT_SPLIT_AUTO || N <= 0) {
+pffft_split_depth(unsigned long long bytes, int nf, int p, int eligible, unsigned long long max_bytes) {
+    if (!eligible || nf <= 2 || bytes <= max_bytes) {
         return 0;
     }
-    return la < lb ? bytes > la && bytes <= lb : bytes > lb && bytes <= la;
+    return nf > 3 && bytes / (unsigned)p > max_bytes ? 2 : 1;
+}
+
+/* what max_bytes decides for an array of 'bytes' with any plan: bit 0 the
+   first level, bits 1 to 4 a second one after a first factor of 2 to 5.
+   Two limits with the same signature give every plan the same split. */
+static PFFFT_SPLIT_INLINE unsigned
+pffft_split_signature(unsigned long long bytes, unsigned long long max_bytes) {
+    return (unsigned)(bytes > max_bytes) | (unsigned)(bytes / 2 > max_bytes) << 1
+           | (unsigned)(bytes / 3 > max_bytes) << 2 | (unsigned)(bytes / 4 > max_bytes) << 3
+           | (unsigned)(bytes / 5 > max_bytes) << 4;
 }
 
 #endif /* PFFFT_SPLIT_SELECT_H */

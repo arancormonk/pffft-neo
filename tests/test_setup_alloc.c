@@ -152,16 +152,30 @@ t_plan_allows(const PFFFT_Setup* s) {
     return pffft_setup_simd_size(s) == 4 && count >= 3 && f[0] == 4;
 }
 
-/* whether the plan of a complex setup of N can run depth first (from a
-   setup that opens no CPU file) */
+/* the plan of the setup of N on 4 lanes, from a setup that cannot need
+   the class (forced breadth first, unsplit): its number of passes and
+   first factor, and whether it can run depth first (in builds with that
+   schedule) */
+static int
+t_plan(int n, pffft_transform_t t, int* first, int* df) {
+    PFFFT_Setup* s =
+        pffft_internal_new_setup(n, t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT);
+    int count;
+    const int* f;
+    assert(s);
+    f = pffft_internal_plan(s, &count);
+    *first = f[0];
+    *df = PFFFT_DEPTH_FIRST && t == PFFFT_COMPLEX && t_plan_allows(s);
+    pffft_destroy_setup(s);
+    return count;
+}
+
+/* whether the complex plan of N runs depth first where its size allows */
 static int
 t_df_plan(int n) {
-    PFFFT_Setup* s = pffft_internal_new_setup(n, PFFFT_COMPLEX, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST);
-    int ok;
-    assert(s);
-    ok = t_plan_allows(s);
-    pffft_destroy_setup(s);
-    return ok;
+    int first, df;
+    (void)t_plan(n, PFFFT_COMPLEX, &first, &df);
+    return df;
 }
 
 /* the split limits' kind of an Arm class, as pffft_impl.h maps it */
@@ -170,13 +184,21 @@ t_split_kind(int cls) {
     return cls == PFFFT_ARM_CLASS_A53 ? PFFFT_SPLIT_CPU_ARM_A53 : PFFFT_SPLIT_CPU_OTHER;
 }
 
-/* whether the split of the default setup of N may depend on the class: a
-   plan the split takes (real; complex not depth first) and an array
-   between the limits of the classes */
+/* the split levels of the default setup of N on a system of split kind
+   'kind', as the setups count them (pffft_split_depth()): real plans, and
+   complex ones that do not run depth first */
+static int
+t_split_depth(int n, pffft_transform_t t, int kind) {
+    int first, df;
+    const int nf = t_plan(n, t, &first, &df);
+    return PFFFT_SPLIT ? pffft_split_depth(pffft_array_bytes(n, t), nf, first, !df, pffft_split_max_bytes(t, kind)) : 0;
+}
+
+/* whether the split of the default setup of N depends on the class: the
+   classes give it different split levels */
 static int
 t_split_needed(int n, pffft_transform_t t) {
-    return (t == PFFFT_REAL || !t_df_plan(n))
-           && pffft_split_kind_needed(n, t, PFFFT_SPLIT_AUTO, PFFFT_SPLIT_CPU_OTHER, PFFFT_SPLIT_CPU_ARM_A53);
+    return t_split_depth(n, t, PFFFT_SPLIT_CPU_OTHER) != t_split_depth(n, t, PFFFT_SPLIT_CPU_ARM_A53);
 }
 
 /* whether the default setup of N may use the class: depth first or split */
@@ -248,11 +270,12 @@ check_first_scan(void) {
     for (i = 0; i < 2 * T_SIZE_COUNT; ++i) {
         const int n = t_sizes[i / 2], before = cpu_opens;
         const pffft_transform_t t = i & 1 ? PFFFT_REAL : PFFFT_COMPLEX;
-        const int needed = T_PROBE && t_class_needed(n, t);
         PFFFT_Setup* s;
+        int needed;
         if (t == PFFFT_REAL && (n < pffft_min_fft_size(PFFFT_REAL) || n % 32)) {
             continue;
         }
+        needed = T_PROBE && t_class_needed(n, t);
         calls = 0;
         s = pffft_new_setup(n, t);
         assert(s && calls == 2); /* the setup's two allocations, none of the scan */
@@ -274,20 +297,10 @@ check_first_scan(void) {
     }
 }
 
-/* whether setup s is split where its plan allows it (more than two
-   passes) and its array is larger than max_bytes */
-static int
-t_split_as_limited(const PFFFT_Setup* s, int n, pffft_transform_t t, unsigned long long max_bytes) {
-    int count;
-    (void)pffft_internal_plan(s, &count);
-    return (pffft_internal_split_levels(s) > 0) == (PFFFT_SPLIT && count > 2 && pffft_array_bytes(n, t) > max_bytes);
-}
-
 /* every complex and real setup: depth first exactly where the plan allows
-   it and the buffer reaches the threshold of class cls, split exactly
-   where the plan allows it (complex: not depth first) and the array is
-   larger than the split limit of the class (cls >= 0: with the probe;
-   else checked only for zero CPU files) */
+   it and the buffer reaches the threshold of class cls, and split into as
+   many levels as the limit of the class gives its plan (cls >= 0: with
+   the probe; else checked only for zero CPU files) */
 static void
 check_setups(int cls) {
     const unsigned long long min_bytes = pffft_arm_row(cls)->df_min_bytes;
@@ -295,23 +308,20 @@ check_setups(int cls) {
     int i;
     for (i = 0; i < T_SIZE_COUNT; ++i) {
         const int n = t_sizes[i];
+        const int df_plan = t_df_plan(n);
         PFFFT_Setup* s = pffft_new_setup(n, PFFFT_COMPLEX);
         assert(s);
         if (cls >= 0) {
-            const int df_plan = t_plan_allows(s);
-            const int expected = PFFFT_DEPTH_FIRST && df_plan && 8ULL * (unsigned long long)n >= min_bytes;
+            const int expected = df_plan && 8ULL * (unsigned long long)n >= min_bytes;
             assert((pffft_internal_depth_first_levels(s) > 0) == expected);
-            if (!df_plan) {
-                assert(
-                    t_split_as_limited(s, n, PFFFT_COMPLEX, pffft_split_max_bytes(PFFFT_COMPLEX, t_split_kind(cls))));
-            }
+            assert(pffft_internal_split_levels(s) == t_split_depth(n, PFFFT_COMPLEX, t_split_kind(cls)));
         }
         pffft_destroy_setup(s);
         if (n >= pffft_min_fft_size(PFFFT_REAL) && n % 32 == 0) {
             s = pffft_new_setup(n, PFFFT_REAL);
             assert(s && pffft_internal_depth_first_levels(s) == 0);
             if (cls >= 0) {
-                assert(t_split_as_limited(s, n, PFFFT_REAL, pffft_split_max_bytes(PFFFT_REAL, t_split_kind(cls))));
+                assert(pffft_internal_split_levels(s) == t_split_depth(n, PFFFT_REAL, t_split_kind(cls)));
             }
             pffft_destroy_setup(s);
         }
@@ -387,16 +397,18 @@ main(int argc, char** argv) {
     }
     assert(argc == 1);
     (void)argv;
+    /* unsplit real setups, which never ask for the class, so that the
+       checks of the CPU files below start before the first scan */
     for (n = 256; n <= 512; n *= 2) {
         for (point = 1; point <= 2; ++point) {
             PFFFT_Setup* s;
             calls = 0;
             fail_at = point;
-            s = pffft_new_setup(n, PFFFT_REAL);
+            s = pffft_internal_new_setup(n, PFFFT_REAL, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_SPLIT);
             assert(!s && calls == point && live == 0);
             calls = 0;
             fail_at = 0;
-            s = pffft_new_setup(n, PFFFT_REAL);
+            s = pffft_internal_new_setup(n, PFFFT_REAL, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_SPLIT);
             assert(s && calls == 2);
             pffft_destroy_setup(s);
             assert(live == 0);
@@ -404,14 +416,14 @@ main(int argc, char** argv) {
          without falling back to (and allocating for) the 4-lane setup */
             calls = 0;
             fail_at = 0;
-            s = pffft_internal_new_setup(n, PFFFT_REAL, PFFFT_BACKEND_W8);
+            s = pffft_internal_new_setup(n, PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_NO_SPLIT);
             if (s) {
                 assert(calls == 2 && pffft_setup_simd_size(s) == 8);
                 pffft_destroy_setup(s);
                 assert(live == 0);
                 calls = 0;
                 fail_at = point;
-                s = pffft_internal_new_setup(n, PFFFT_REAL, PFFFT_BACKEND_W8);
+                s = pffft_internal_new_setup(n, PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_NO_SPLIT);
                 assert(!s && calls == point && live == 0);
             }
         }

@@ -172,6 +172,7 @@ typedef __m256 pffft_v8sf __attribute__((aligned(16)));
 #define twiddle_cos_sin         pffft_w8_twiddle_cos_sin
 #define terminal_merge_plan     pffft_w8_terminal_merge_plan
 #define rffti1_ps               pffft_w8_rffti1_ps
+#define rffti1_factors          pffft_w8_rffti1_factors
 #define cffti1_ps               pffft_w8_cffti1_ps
 #define cffti1_factors          pffft_w8_cffti1_factors
 #define cfft_df_top             pffft_w8_cfft_df_top
@@ -1402,6 +1403,7 @@ pffft_w8_new_setup(int N, pffft_transform_t transform, int depth_first, int spli
 #undef twiddle_cos_sin
 #undef terminal_merge_plan
 #undef rffti1_ps
+#undef rffti1_factors
 #undef cffti1_ps
 #undef cffti1_factors
 #undef cfft_df_top
