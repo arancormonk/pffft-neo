@@ -50,14 +50,25 @@ option(
     OFF
 )
 
+# The warning options and definitions of every target of this directory
+# and tests/, set on each target (pffft_target_options()): the library, its
+# object libraries and the tests. A project that adds this directory keeps
+# its own targets' flags.
+set(pffft_target_compile_options "")
+set(pffft_target_compile_definitions "")
 if(MSVC)
-    add_compile_options(/W4 /wd4244 /wd4305)
-    add_compile_definitions(_CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+    list(APPEND pffft_target_compile_options /W4 /wd4244 /wd4305)
+    list(
+        APPEND pffft_target_compile_definitions
+        _CRT_SECURE_NO_WARNINGS
+        _USE_MATH_DEFINES
+    )
     if(PFFFT_WARNINGS_AS_ERRORS)
-        add_compile_options(/WX)
+        list(APPEND pffft_target_compile_options /WX)
     endif()
 elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    add_compile_options(
+    list(
+        APPEND pffft_target_compile_options
         -Wall
         -Wextra
         -Wpedantic
@@ -68,12 +79,20 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         -Wvla
     )
     if(PFFFT_WARNINGS_AS_ERRORS)
-        add_compile_options(-Werror)
+        list(APPEND pffft_target_compile_options -Werror)
     endif()
 endif()
+function(pffft_target_options target)
+    target_compile_options(${target} PRIVATE ${pffft_target_compile_options})
+    target_compile_definitions(
+        ${target}
+        PRIVATE ${pffft_target_compile_definitions}
+    )
+endfunction()
 
 add_library(PFFFT STATIC src/pffft.c src/pffft_common.c)
 add_library(PFFFT::PFFFT ALIAS PFFFT)
+pffft_target_options(PFFFT)
 set_target_properties(
     PFFFT
     PROPERTIES
@@ -176,6 +195,7 @@ if(
     )
     if(PFFFT_MSVC_X64)
         add_library(pffft_wide_object OBJECT src/pffft_wide_tu.c)
+        pffft_target_options(pffft_wide_object)
         set_target_properties(
             pffft_wide_object
             PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF
@@ -213,6 +233,7 @@ endif()
 # IPO off for it, so that pffft.c's code stays that of a build without them.
 if(PFFFT_USE_SIMD AND PFFFT_ENABLE_WIDE_DISPATCH AND NOT PFFFT_DISABLE_PREFETCH)
     add_library(pffft_prefetch_object OBJECT src/pffft_prefetch_tu.c)
+    pffft_target_options(pffft_prefetch_object)
     set_target_properties(
         pffft_prefetch_object
         PROPERTIES

@@ -16,7 +16,8 @@
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "PFFFT_BUILD_TESTS": "ON",
         "PFFFT_WARNINGS_AS_ERRORS": "ON"
-      }
+      },
+      "errors": { "dev": true }
     },
     {
       "name": "asan-ubsan-debug",

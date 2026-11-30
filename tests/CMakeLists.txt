@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later AND LicenseRef-PFFFT
 add_executable(test_pffft_float test_pffft.c)
+pffft_target_options(test_pffft_float)
 add_executable(test_pffft_accuracy_float test_pffft_accuracy.c)
+pffft_target_options(test_pffft_accuracy_float)
 add_executable(test_pffft_wide test_pffft_wide.c)
+pffft_target_options(test_pffft_wide)
 add_executable(test_fft_factors test_fft_factors.c)
+pffft_target_options(test_fft_factors)
 foreach(
     test
     IN
@@ -21,6 +25,7 @@ add_test(NAME test_pffft_simd_macros COMMAND test_pffft_float --test-simd)
 # The accuracy A/B driver of benchmarks/, built here too so that every
 # configuration compiles and runs it.
 add_executable(test_fft_accuracy ../benchmarks/fft_accuracy.c)
+pffft_target_options(test_fft_accuracy)
 target_link_libraries(test_fft_accuracy PRIVATE PFFFT)
 target_include_directories(test_fft_accuracy PRIVATE ../src .)
 add_test(
@@ -47,6 +52,7 @@ add_executable(
     test_pffft_passes.c
     ../src/pffft_common.c
 )
+pffft_target_options(test_pffft_passes_float)
 target_include_directories(
     test_pffft_passes_float
     PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
@@ -120,6 +126,7 @@ if(PFFFT_STRICT_FP_SUPPORTED)
         test_pffft_passes.c
         ../src/pffft_common.c
     )
+    pffft_target_options(test_pffft_twiddles_strict)
     target_include_directories(
         test_pffft_twiddles_strict
         PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
@@ -158,6 +165,7 @@ if(PFFFT_STRICT_FP_SUPPORTED)
 endif()
 
 add_executable(test_pffft_pass_config test_pffft_pass_config.c)
+pffft_target_options(test_pffft_pass_config)
 target_include_directories(test_pffft_pass_config PRIVATE ../src)
 add_test(NAME test_pffft_pass_config COMMAND test_pffft_pass_config)
 
@@ -248,6 +256,7 @@ foreach(
 endforeach()
 
 add_executable(test_pffft_cpu_arm test_pffft_cpu_arm.c)
+pffft_target_options(test_pffft_cpu_arm)
 target_link_libraries(test_pffft_cpu_arm PRIVATE PFFFT)
 target_include_directories(test_pffft_cpu_arm PRIVATE ../src)
 target_compile_definitions(
@@ -264,6 +273,7 @@ add_test(NAME test_pffft_cpu_arm COMMAND test_pffft_cpu_arm)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_setup_alloc test_setup_alloc.c)
+    pffft_target_options(test_setup_alloc)
     target_link_libraries(test_setup_alloc PRIVATE PFFFT)
     target_include_directories(test_setup_alloc PRIVATE ../src)
     # the library's definitions tell the test whether the build has the
@@ -302,6 +312,7 @@ endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     add_executable(test_simd_unfused test_simd_unfused.c)
+    pffft_target_options(test_simd_unfused)
     target_include_directories(test_simd_unfused PRIVATE ../src)
     target_compile_definitions(test_simd_unfused PRIVATE PFFFT_DISABLE_FMA=1)
     target_compile_options(test_simd_unfused PRIVATE -ffp-contract=off -UNDEBUG)

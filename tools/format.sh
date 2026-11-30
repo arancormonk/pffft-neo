@@ -40,8 +40,9 @@ format() {
   case "$tool/$mode" in
     clang-format/--write) args=(-i) ;;
     clang-format/*) args=(--dry-run --Werror) ;;
-    gersemi/--write) args=(-i) ;;
-    gersemi/*) args=(--check --diff) ;;
+    # the project's own CMake commands (pffft_target_options)
+    gersemi/--write) args=(-i --definitions CMakeLists.txt --) ;;
+    gersemi/*) args=(--check --diff --definitions CMakeLists.txt --) ;;
     shfmt/--write) args=(-w -i 2 -ci -sr) ;;
     shfmt/*) args=(-d -i 2 -ci -sr) ;;
   esac
