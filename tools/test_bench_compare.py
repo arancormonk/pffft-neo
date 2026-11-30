@@ -502,34 +502,47 @@ class LayoutCheck(unittest.TestCase):
             link_map.check_family(family.plain)
 
     def test_group_section_left_out(self):
-        global LIBRARY
-        saved = LIBRARY
-        global DRIVER
-        saved_driver = DRIVER
+        global LIBRARY, DRIVER
+        saved_library, saved_driver = LIBRARY, DRIVER
         # i686 PIC thunks: COMDAT code in each object, the linker keeps one copy.
         thunk = (".text.__x86.get_pc_thunk.bx", CODE | 0x200, 4, "__x86.get_pc_thunk.bx")
-        LIBRARY = {**saved, "pffft_common.c.o": saved["pffft_common.c.o"] + [thunk]}
+        LIBRARY = {**saved_library, "pffft_common.c.o": saved_library["pffft_common.c.o"] + [thunk]}
+        DRIVER = saved_driver + [thunk]
+
+        def drop(*owners):
+            def reorder(pad, order):
+                return [e for e in order if not (e.section == thunk[0] and (e.member or "driver") in owners)]
+            return reorder
         try:
-            # Both copies linked.
+            # Both copies linked: both owners are in the map.
             kept = Family(self.root / "both")
             lines = Path(f"{kept.plain}.map").read_text().splitlines()
-            self.assertTrue(lines[lines.index(" " + thunk[0]) + 1].endswith("libpffft.a(pffft_common.c.o)"))
+            owners = [lines[i + 1].rsplit(" ", 1)[1] for i, line in enumerate(lines) if line == " " + thunk[0]]
+            self.assertEqual(owners, ["CMakeFiles/bench_fft_driver.dir/bench_fft.cpp.o",
+                                      "pffft/libpffft.a(pffft_common.c.o)"])
             self.assertEqual(len(link_map.check_family(kept.plain)), len(PADS))
-
-            def library_copy(e):
-                return e.section == thunk[0] and e.member
-
-            def without(pad, order):
-                return [e for e in order if not library_copy(e)]
-            # The library's copy discarded with no copy left: refused (as identical-code folding).
-            self.fails("not all code of", reorder=without)
-            # The driver keeps a copy of the same group: the library's may be discarded.
-            DRIVER = saved_driver + [thunk]
-            family = self.family(reorder=without)
-            self.assertIn(thunk[0], Path(f"{family.plain}.map").read_text())
-            self.assertEqual(len(link_map.check_family(family.plain)), len(PADS))
+            # The library's copy discarded, the driver's kept: accepted.
+            self.assertEqual(len(link_map.check_family(Family(self.root / "one", reorder=drop(
+                "pffft_common.c.o")).plain)), len(PADS))
+            # Both copies discarded (folded away): refused.
+            self.fails("not all code of", reorder=drop("pffft_common.c.o", "driver"))
         finally:
-            LIBRARY, DRIVER = saved, saved_driver
+            LIBRARY, DRIVER = saved_library, saved_driver
+
+    def test_group_partly_kept_in_one_object_fails(self):
+        global DRIVER
+        saved = DRIVER
+        # Two equal functions in one group of the driver; identical-code folding
+        # keeps one: the group's other copy is from the same object, so no excuse.
+        DRIVER = saved + [(".text._Z1fv", CODE | 0x200, 0x10, "grp"), (".text._Z1gv", CODE | 0x200, 0x10, "grp")]
+        try:
+            self.assertEqual(len(link_map.check_family(self.family().plain)), len(PADS))
+
+            def reorder(pad, order):
+                return [e for e in order if e.section != ".text._Z1gv"]
+            self.fails("not all code of", reorder=reorder)
+        finally:
+            DRIVER = saved
 
     def test_member_never_extracted(self):
         global LIBRARY

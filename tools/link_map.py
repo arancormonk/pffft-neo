@@ -368,12 +368,21 @@ def check_executable(family, executable, driver, pad, names):
     linked = {r.member for r in records if r.path and family.resolve(r.path) == family.archive}
     expected = {(family.archive, m): c for m, c in family.members.items() if c and m in linked}
     expected.update({(p,): family.code_of(p) for p in driver | pad})
-    kept = {k[2] for counts in found.values() for k in counts if k[2]}
-    if any(k[2] and k[2] not in kept and found[key][k] < n for key, code in expected.items() for k, n in code.items()):
-        kept |= {family.groups_of(family.resolve(r.path), r.member).get((r.section, r.size))
-                 for r in roles["other"]}
+    # {group signature: the inputs whose copy of the group the link kept}
+    kept = collections.defaultdict(set)
+    for key, counts in found.items():
+        for k in counts:
+            kept[k[2]].add(key)
+    if any(k[2] and found[key][k] < n for key, code in expected.items() for k, n in code.items()):
+        for r in roles["other"]:
+            other = (family.resolve(r.path), r.member)
+            kept[family.groups_of(*other).get((r.section, r.size))].add(other)
+
+    def excused(key, k):
+        # A discarded COMDAT copy, whose group the link keeps from another input.
+        return k[2] is not None and bool(kept[k[2]] - {key})
     for key, code in expected.items():
-        missing = {k for k, n in code.items() if found[key][k] < n and not (k[2] and k[2] in kept)}
+        missing = {k for k, n in code.items() if found[key][k] < n and not excused(key, k)}
         if missing or any(n > code[k] for k, n in found[key].items()):
             what = f"{key[0]}({key[1]})" if len(key) == 2 else key[0]
             raise ValueError(f"{executable.map}: not all code of {what} is in the map "
