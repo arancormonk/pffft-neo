@@ -718,6 +718,10 @@ main(int argc, char** argv) {
                  pffft_simd_size(), opt.w8_available, LDBL_MANT_DIG);
     (void)printf("# seeds=%d..%d\n# points_per_seed=%d\n# hash_only=%d\n", opt.seed_base, opt.seed_base + opt.seeds - 1,
                  POINTS_PER_SEED, opt.hash_only);
+#ifdef PFFFT_INTERNAL_HAS_ARM_CLASS
+    /* the CPU class of the Arm probe, -1 without it */
+    (void)printf("# arm_class=%d\n", pffft_internal_arm_class());
+#endif
     if (!opt.hash_only) {
         unsigned long long state = 0x9E3779B97F4A7C15ull;
         const double worst = reference_self_check(&state);

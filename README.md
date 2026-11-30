@@ -162,6 +162,30 @@ for a known board can set the threshold itself:
 `-DCMAKE_C_FLAGS=-DPFFFT_DEPTH_FIRST_MIN_BYTES=524288` for every CPU, or
 `-DPFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53=...` for the A53 and A55 alone.
 
+### Measure on Arm runners
+
+The `Arm benchmark` workflow (`.github/workflows/arm-bench.yml`) runs only
+when started by hand (Actions, Arm benchmark, Run workflow, or `gh workflow
+run arm-bench.yml -f runner=ubuntu-24.04-arm`). It runs `tools/arm_bench.sh`
+on one of GitHub's Arm64 Linux runners and uploads its output as an
+artifact. The script records the CPU (`lscpu`, selected fields of
+`/proc/cpuinfo`, the MIDR of every CPU and the cache sizes), builds
+`benchmarks/` once with a depth-first threshold above every buffer (`bf`)
+and once per value of `min_bytes` (`dfV`, by default 0, depth first wherever
+the plan allows), and times each against `bf` with `tools/bench_compare.py`,
+one fresh process per sample, on CPU 1. It also times `bf` against itself
+(the noise floor) and against the default build, and checks with
+`fft_accuracy` that every build ran the schedule it should. `report.txt`
+has, per case, the median of the paired ratios with a 90% interval, and per
+size whether every mode was faster. The script runs on any Linux host the
+same way (`BENCH_*` variables, listed in the script; `BENCH_JOBS=2` for a
+small board). The runners are virtual machines on shared hosts, timed in
+nanoseconds without a cycle counter, so a crossover found there needs
+confirming near the boundary on other runs with the same MIDR before it
+becomes a threshold. With the defaults (complex, eight modes, 19 sizes up to
+2^21 points, 5 samples) the script took 16 minutes on a Ryzen 9 5950X;
+expect 15 to 40 minutes on a runner (the job stops after 150).
+
 ## Compare FFT accuracy
 
 `benchmarks/` also builds `fft_accuracy`, which measures every transform

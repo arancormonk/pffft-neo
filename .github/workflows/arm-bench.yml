@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Depth-first threshold sweep on GitHub's Arm64 Linux runners, started by
+# hand (tools/arm_bench.sh; README "Measure on Arm runners"). The results,
+# the schedules and the machine's CPU identification are uploaded as an
+# artifact.
+name: Arm benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner
+        type: choice
+        options:
+          - ubuntu-24.04-arm
+          - ubuntu-22.04-arm
+        default: ubuntu-24.04-arm
+      compiler:
+        description: Compiler
+        type: choice
+        options:
+          - gcc
+          - clang
+        default: gcc
+      kinds:
+        description: Transform kinds (complex, real)
+        type: string
+        default: complex
+      operations:
+        description: bench_fft operations
+        type: string
+        default: forward backward ordered-forward ordered-backward inplace-forward inplace-backward inplace-ordered-forward inplace-ordered-backward
+      sizes:
+        description: Transform sizes (16 to 4194304)
+        type: string
+        default: 2048 4096 8192 16384 24576 32768 48000 49152 65536 98304 131072 196608 262144 393216 524288 786432 1048576 1572864 2097152
+      min_bytes:
+        description: Depth-first thresholds to compare with breadth first, bytes per buffer
+        type: string
+        default: "0"
+      default_build:
+        description: Also time the default build
+        type: boolean
+        default: true
+      aa:
+        description: Also time breadth first against itself (noise floor)
+        type: boolean
+        default: true
+      samples:
+        description: Paired samples per case (1 to 20)
+        type: string
+        default: "5"
+      seconds:
+        description: Seconds per sample (up to 1)
+        type: string
+        default: "0.05"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.runner }}
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    name: sweep (${{ inputs.runner }}, ${{ inputs.compiler }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sweep
+        env:
+          BENCH_COMPILER: ${{ inputs.compiler }}
+          BENCH_KINDS: ${{ inputs.kinds }}
+          BENCH_OPERATIONS: ${{ inputs.operations }}
+          BENCH_SIZES: ${{ inputs.sizes }}
+          BENCH_MIN_BYTES: ${{ inputs.min_bytes }}
+          BENCH_DEFAULT: ${{ inputs.default_build && '1' || '0' }}
+          BENCH_AA: ${{ inputs.aa && '1' || '0' }}
+          BENCH_SAMPLES: ${{ inputs.samples }}
+          BENCH_SECONDS: ${{ inputs.seconds }}
+          BENCH_CPU: "1"
+        run: tools/arm_bench.sh "$RUNNER_TEMP/arm-bench"
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm-bench-${{ inputs.runner }}-${{ inputs.compiler }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/arm-bench
+          if-no-files-found: error
+          retention-days: 30
