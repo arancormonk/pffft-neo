@@ -364,10 +364,15 @@
 #undef PFFFT_SPLIT
 #define PFFFT_SPLIT 0
 #endif
-#if (PFFFT_SPLIT_MAX_BYTES_REAL) < -1 || (PFFFT_SPLIT_MAX_BYTES_REAL_INTEL) < -1                                       \
-    || (PFFFT_SPLIT_MAX_BYTES_REAL_AMD) < -1 || (PFFFT_SPLIT_MAX_BYTES_COMPLEX) < -1                                   \
-    || (PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL) < -1 || (PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD) < -1                          \
-    || (PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53) < -1 || (PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53) < -1
+/* negative, other than PFFFT_SPLIT_NEVER (an unsigned value never is) */
+#if ((PFFFT_SPLIT_MAX_BYTES_REAL) < 0 && (PFFFT_SPLIT_MAX_BYTES_REAL) != -1)                                           \
+    || ((PFFFT_SPLIT_MAX_BYTES_REAL_INTEL) < 0 && (PFFFT_SPLIT_MAX_BYTES_REAL_INTEL) != -1)                            \
+    || ((PFFFT_SPLIT_MAX_BYTES_REAL_AMD) < 0 && (PFFFT_SPLIT_MAX_BYTES_REAL_AMD) != -1)                                \
+    || ((PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53) < 0 && (PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53) != -1)                        \
+    || ((PFFFT_SPLIT_MAX_BYTES_COMPLEX) < 0 && (PFFFT_SPLIT_MAX_BYTES_COMPLEX) != -1)                                  \
+    || ((PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL) < 0 && (PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL) != -1)                      \
+    || ((PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD) < 0 && (PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD) != -1)                          \
+    || ((PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53) < 0 && (PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53) != -1)
 #error "PFFFT_SPLIT_MAX_BYTES_* must be PFFFT_SPLIT_NEVER (-1) or not negative"
 #endif
 #if (PFFFT_DEPTH_FIRST_MIN_BYTES) < 0 || (PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE) < 0 || (PFFFT_DEPTH_FIRST_LEAF_BYTES) < 0

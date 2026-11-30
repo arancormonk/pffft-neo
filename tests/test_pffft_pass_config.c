@@ -499,6 +499,16 @@ typedef struct {
       (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD)},                                                                 \
      2 * PFFFT_SPLIT_MAX_BYTES_REAL_INTEL}
 
+/* a build that defines PFFFT_SPLIT_MAX_BYTES_REAL, as an expression
+   without parentheses too (-DPFFFT_SPLIT_MAX_BYTES_REAL=4096+4096), and
+   T_SPLIT_LIMIT_EXPECTED, its value: the header, included above, keeps
+   it for every vendor and groups it as one value */
+#if defined(T_SPLIT_LIMIT_EXPECTED)
+static const t_split_case t_split_case_0 =
+    T_SPLIT_CAPTURE("split, the build's PFFFT_SPLIT_MAX_BYTES_REAL", 1, T_SPLIT_LIMIT_EXPECTED, T_SPLIT_LIMIT_EXPECTED,
+                    T_SPLIT_LIMIT_EXPECTED, -1, 18000LL * 1024, 12800LL * 1024);
+#endif
+
 #undef PFFFT_PASS_CONFIG_H
 #undef PFFFT_SPLIT
 #undef PFFFT_SPLIT_MAX_BYTES_REAL
@@ -520,14 +530,37 @@ static const t_split_case t_split_case_1 =
 #undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL
 #undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD
 #define PFFFT_SPLIT                       1 ? 0 : 1
-// NOLINTNEXTLINE(bugprone-macro-parentheses) -- deliberately unparenthesized build definition.
-#define PFFFT_SPLIT_MAX_BYTES_REAL        4096 + 4096
+#define PFFFT_SPLIT_MAX_BYTES_REAL        8192
 #define PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD 0
 #include "pffft_pass_config.h"
 static const t_split_case t_split_case_2 =
-    T_SPLIT_CAPTURE("split 1 ? 0 : 1, real 4096 + 4096, complex AMD 0", 0, 8192, 8192, 8192, -1, 18000LL * 1024, 0);
+    T_SPLIT_CAPTURE("split 1 ? 0 : 1, real 8192, complex AMD 0", 0, 8192, 8192, 8192, -1, 18000LL * 1024, 0);
 
-static const t_split_case* const t_split_cases[] = {&t_split_case_1, &t_split_case_2};
+#undef PFFFT_PASS_CONFIG_H
+#undef PFFFT_SPLIT
+#undef PFFFT_SPLIT_MAX_BYTES_REAL
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_INTEL
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD
+#undef PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53
+/* unsigned constants: accepted, not taken for negative ones */
+#define PFFFT_SPLIT_MAX_BYTES_REAL          65536ULL
+#define PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL 131072U
+#include "pffft_pass_config.h"
+static const t_split_case t_split_case_3 =
+    T_SPLIT_CAPTURE("split, real 65536ULL, complex Intel 131072U", 1, 65536, 65536, 65536, -1, 131072, 12800LL * 1024);
+
+static const t_split_case* const t_split_cases[] = {
+#if defined(T_SPLIT_LIMIT_EXPECTED)
+    &t_split_case_0,
+#endif
+    &t_split_case_1,
+    &t_split_case_2,
+    &t_split_case_3,
+};
 
 static const t_case* const t_cases[] = {
     &t_case_1, &t_case_2, &t_case_3, &t_case_4, &t_case_5, &t_case_6, &t_case_7, &t_case_8, &t_case_9, &t_case_10,
