@@ -35,6 +35,9 @@ jobs:
       - run: cmake --preset asan-ubsan-debug
       - run: cmake --build --preset asan-ubsan-debug --parallel 4
       - run: ctest --preset asan-ubsan-debug --parallel 4
+        env:
+          # a Linux Debug job that must run the 8-lane code and its assertions
+          PFFFT_TEST_REQUIRE_WIDE: "1"
 
   fft:
     name: ${{ matrix.name }}
@@ -46,10 +49,13 @@ jobs:
           - {name: Clang x64 unfused, os: ubuntu-24.04, args: "-DCMAKE_C_COMPILER=clang -DPFFFT_DISABLE_FMA=ON", wide: "1", isa: "1"}
           - {name: Scalar, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DPFFFT_USE_SCALAR_VECT=OFF", isa: "1"}
           - {name: Four scalar lanes, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF", isa: "1"}
+          - {name: Four scalar lanes Debug, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF", config: Debug}
+          - {name: Scalar Debug, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DPFFFT_USE_SCALAR_VECT=OFF", config: Debug}
           - {name: Split limit expression, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_REAL=4096+4096 -DT_SPLIT_LIMIT_EXPECTED=8192'", wide: "1", isa: "1"}
           - {name: Split limits zero, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL=0 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD=0 -DPFFFT_SPLIT_MAX_BYTES_REAL_INTEL=0 -DPFFFT_SPLIT_MAX_BYTES_REAL_AMD=0'", wide: "1", isa: "1", two_levels: "1"}
           - {name: Four scalar lanes contracted, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DCMAKE_C_FLAGS=-march=x86-64-v3 '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG -ffp-contract=fast'"}
           - {name: Linux Arm64, os: ubuntu-24.04-arm}
+          - {name: Linux Arm64 Debug, os: ubuntu-24.04-arm, config: Debug}
           - {name: Linux Arm64 class split limits, os: ubuntu-24.04-arm, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53=65536 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53=262144'"}
           - {name: Apple Arm64, os: macos-latest}
           - {name: MSVC x64, os: windows-latest, args: "-A x64", wide: "1", isa: "1"}
