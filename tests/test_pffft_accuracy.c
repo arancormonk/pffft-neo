@@ -30,6 +30,13 @@
   usage: test_pffft_accuracy_float [max_N]
 */
 
+/* tests/private_definitions gives the library a private definition,
+   T_PARENT_PRIVATE_DEFINITION, and this test T_EXPECT_PARENT_PRIVATE_DEFINITION:
+   the library's private definitions must reach this test's sources */
+#if defined(T_EXPECT_PARENT_PRIVATE_DEFINITION) && !defined(T_PARENT_PRIVATE_DEFINITION)
+#error "the library's private definitions did not reach this test"
+#endif
+
 #include "pffft/pffft.h"
 #include "pffft_internal.h"
 #include "pffft_setup.h"

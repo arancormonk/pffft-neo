@@ -20,6 +20,21 @@ foreach(
     target_include_directories(${test} PRIVATE ../src)
     add_test(NAME ${test} COMMAND ${test})
 endforeach()
+# test_pffft_accuracy_float and test_pffft_wide read the library's tuning
+# switches and limits (pffft_pass_config.h, pffft_wide_select.h,
+# pffft_split_select.h) to know which schedule and backend each setup must
+# get: they compile with the library's own definitions, the private ones
+# too (those a parent project or this file gives PFFFT alone, the build
+# options among them), as test_setup_alloc, test_pffft_cpu_arm and
+# test_pffft_accuracy_lines (below) do. The others of the list read none. test_pffft_pass_config and
+# test_simd_unfused test the headers with definitions of their own, and
+# do not take the library's.
+foreach(test IN ITEMS test_pffft_accuracy_float test_pffft_wide)
+    target_compile_definitions(
+        ${test}
+        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
+    )
+endforeach()
 add_test(NAME test_pffft_simd_macros COMMAND test_pffft_float --test-simd)
 
 # The alignment assertions of the public entries, in builds with assertions
@@ -47,11 +62,6 @@ add_test(
     NAME fft_accuracy_smoke
     COMMAND test_fft_accuracy --max 320 --seeds 1
 )
-
-# test_pffft_wide checks that the prefetching passes are there or not
-if(PFFFT_DISABLE_PREFETCH)
-    target_compile_definitions(test_pffft_wide PRIVATE PFFFT_DISABLE_PREFETCH=1)
-endif()
 
 if(NOT WIN32)
     find_package(Threads)
@@ -150,9 +160,7 @@ target_include_directories(
 )
 target_compile_definitions(
     test_pffft_accuracy_lines
-    PRIVATE
-        T_LINES_ONLY=1
-        $<TARGET_PROPERTY:PFFFT,INTERFACE_COMPILE_DEFINITIONS>
+    PRIVATE T_LINES_ONLY=1 $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
 )
 if(TARGET pffft_lines_instrumented)
     target_link_libraries(

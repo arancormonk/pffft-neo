@@ -16,6 +16,13 @@ ctest --parallel 4 --test-dir build/quality --output-on-failure --no-tests=error
 cmake -S tests/consumer -B build/consumer -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build/consumer --parallel 4
 ctest --test-dir build/consumer --output-on-failure --no-tests=error
+# The tests that check the library's choices against its tuning, with
+# definitions that a parent project gives the library alone
+cmake -S tests/private_definitions -B build/private-definitions -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/private-definitions --parallel 4 --target test_pffft_accuracy_float test_pffft_wide \
+  test_pffft_accuracy_lines
+ctest --test-dir build/private-definitions -R '^(test_pffft_accuracy_float|test_pffft_wide|test_pffft_accuracy_lines)$' \
+  --output-on-failure --no-tests=error
 # The layout pads (bench_compare.py --pads) build on Linux only.
 pads=OFF
 if [[ $(uname -s) == Linux ]]; then pads=ON; fi
