@@ -107,32 +107,32 @@ static ALWAYS_INLINE(v4sf) LD_PS1(vsfscalar v) {
 /* INTERLEAVE2() */
 #define INTERLEAVE2(A, B, C, D)                                                                                        \
     do {                                                                                                               \
-        v4sf Cr = {A.a, B.a, A.b, B.b};                                                                                \
-        v4sf Dr = {A.c, B.c, A.d, B.d};                                                                                \
-        C = Cr;                                                                                                        \
-        D = Dr;                                                                                                        \
+        v4sf Cr = {(A).a, (B).a, (A).b, (B).b};                                                                        \
+        v4sf Dr = {(A).c, (B).c, (A).d, (B).d};                                                                        \
+        (C) = Cr;                                                                                                      \
+        (D) = Dr;                                                                                                      \
     } while (0)
 
 /* UNINTERLEAVE2() */
 #define UNINTERLEAVE2(A, B, C, D)                                                                                      \
     do {                                                                                                               \
-        v4sf Cr = {A.a, A.c, B.a, B.c};                                                                                \
-        v4sf Dr = {A.b, A.d, B.b, B.d};                                                                                \
-        C = Cr;                                                                                                        \
-        D = Dr;                                                                                                        \
+        v4sf Cr = {(A).a, (A).c, (B).a, (B).c};                                                                        \
+        v4sf Dr = {(A).b, (A).d, (B).b, (B).d};                                                                        \
+        (C) = Cr;                                                                                                      \
+        (D) = Dr;                                                                                                      \
     } while (0)
 
 /* VTRANSPOSE4() */
 #define VTRANSPOSE4(A, B, C, D)                                                                                        \
     do {                                                                                                               \
-        v4sf Ar = {A.a, B.a, C.a, D.a};                                                                                \
-        v4sf Br = {A.b, B.b, C.b, D.b};                                                                                \
-        v4sf Cr = {A.c, B.c, C.c, D.c};                                                                                \
-        v4sf Dr = {A.d, B.d, C.d, D.d};                                                                                \
-        A = Ar;                                                                                                        \
-        B = Br;                                                                                                        \
-        C = Cr;                                                                                                        \
-        D = Dr;                                                                                                        \
+        v4sf Ar = {(A).a, (B).a, (C).a, (D).a};                                                                        \
+        v4sf Br = {(A).b, (B).b, (C).b, (D).b};                                                                        \
+        v4sf Cr = {(A).c, (B).c, (C).c, (D).c};                                                                        \
+        v4sf Dr = {(A).d, (B).d, (C).d, (D).d};                                                                        \
+        (A) = Ar;                                                                                                      \
+        (B) = Br;                                                                                                      \
+        (C) = Cr;                                                                                                      \
+        (D) = Dr;                                                                                                      \
     } while (0)
 
 /* VSWAPHL() */
