@@ -97,15 +97,15 @@ typedef union PF_MAY_ALIAS v4sf_union {
 #define VLOAD_ALIGNED(ptr)   vld1q_f32((const float*)(ptr))
 #define INTERLEAVE2(in1, in2, out1, out2)                                                                              \
     {                                                                                                                  \
-        float32x4x2_t tmp__ = vzipq_f32(in1, in2);                                                                     \
-        out1 = tmp__.val[0];                                                                                           \
-        out2 = tmp__.val[1];                                                                                           \
+        float32x4x2_t tmp__ = vzipq_f32((in1), (in2));                                                                 \
+        (out1) = tmp__.val[0];                                                                                         \
+        (out2) = tmp__.val[1];                                                                                         \
     }
 #define UNINTERLEAVE2(in1, in2, out1, out2)                                                                            \
     {                                                                                                                  \
-        float32x4x2_t tmp__ = vuzpq_f32(in1, in2);                                                                     \
-        out1 = tmp__.val[0];                                                                                           \
-        out2 = tmp__.val[1];                                                                                           \
+        float32x4x2_t tmp__ = vuzpq_f32((in1), (in2));                                                                 \
+        (out1) = tmp__.val[0];                                                                                         \
+        (out2) = tmp__.val[1];                                                                                         \
     }
 /* ARMv7: use inline asm (vtrn+vswp) which is faster than intrinsics.
    AArch64: use intrinsics (the 32-bit asm syntax is invalid there). */
@@ -123,27 +123,27 @@ typedef union PF_MAY_ALIAS v4sf_union {
    Step 2: trn1/trn2.2d (via f64 reinterpret) swap 64-bit halves. */
 #define VTRANSPOSE4(x0, x1, x2, x3)                                                                                    \
     {                                                                                                                  \
-        float32x4_t t0_ = vtrn1q_f32(x0, x1);                                                                          \
-        float32x4_t t1_ = vtrn2q_f32(x0, x1);                                                                          \
-        float32x4_t t2_ = vtrn1q_f32(x2, x3);                                                                          \
-        float32x4_t t3_ = vtrn2q_f32(x2, x3);                                                                          \
-        x0 = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(t0_), vreinterpretq_f64_f32(t2_)));                \
-        x2 = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(t0_), vreinterpretq_f64_f32(t2_)));                \
-        x1 = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(t1_), vreinterpretq_f64_f32(t3_)));                \
-        x3 = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(t1_), vreinterpretq_f64_f32(t3_)));                \
+        float32x4_t t0_ = vtrn1q_f32((x0), (x1));                                                                      \
+        float32x4_t t1_ = vtrn2q_f32((x0), (x1));                                                                      \
+        float32x4_t t2_ = vtrn1q_f32((x2), (x3));                                                                      \
+        float32x4_t t3_ = vtrn2q_f32((x2), (x3));                                                                      \
+        (x0) = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(t0_), vreinterpretq_f64_f32(t2_)));              \
+        (x2) = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(t0_), vreinterpretq_f64_f32(t2_)));              \
+        (x1) = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(t1_), vreinterpretq_f64_f32(t3_)));              \
+        (x3) = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(t1_), vreinterpretq_f64_f32(t3_)));              \
     }
 #else
 /* Fallback for compilers without the ARMv7 inline asm or AArch64 intrinsics paths */
 #define VTRANSPOSE4(x0, x1, x2, x3)                                                                                    \
     {                                                                                                                  \
-        float32x4x2_t t0_ = vzipq_f32(x0, x2);                                                                         \
-        float32x4x2_t t1_ = vzipq_f32(x1, x3);                                                                         \
+        float32x4x2_t t0_ = vzipq_f32((x0), (x2));                                                                     \
+        float32x4x2_t t1_ = vzipq_f32((x1), (x3));                                                                     \
         float32x4x2_t u0_ = vzipq_f32(t0_.val[0], t1_.val[0]);                                                         \
         float32x4x2_t u1_ = vzipq_f32(t0_.val[1], t1_.val[1]);                                                         \
-        x0 = u0_.val[0];                                                                                               \
-        x1 = u0_.val[1];                                                                                               \
-        x2 = u1_.val[0];                                                                                               \
-        x3 = u1_.val[1];                                                                                               \
+        (x0) = u0_.val[0];                                                                                             \
+        (x1) = u0_.val[1];                                                                                             \
+        (x2) = u1_.val[0];                                                                                             \
+        (x3) = u1_.val[1];                                                                                             \
     }
 #endif
 #define VSWAPHL(a, b) vcombine_f32(vget_low_f32(b), vget_high_f32(a))
