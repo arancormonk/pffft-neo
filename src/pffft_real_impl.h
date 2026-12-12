@@ -173,9 +173,9 @@ static NEVER_INLINE(void) PFFFT_REAL_PREPROCESS(int Ncvec, const v4sf* in, v4sf*
     for (k = 1; k < dk; ++k) {
 #if PFFFT_REAL_ORDERED
         pffft_real_load_ordered(in, block, dk, k);
-        FUNC_REAL_PREPROCESS_4X4(block, e + k * 6, out - 1 + k * 8, 0);
+        FUNC_REAL_PREPROCESS_4X4(block, e + k * 6, out + (8 * k - 1), 0);
 #else
-        FUNC_REAL_PREPROCESS_4X4(in + 8 * k, e + k * 6, out - 1 + k * 8, 0);
+        FUNC_REAL_PREPROCESS_4X4(in + 8 * k, e + k * 6, out + (8 * k - 1), 0);
 #endif
     }
 

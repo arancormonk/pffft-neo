@@ -354,13 +354,14 @@ reversed_copy(int N, const v4sf* in, int in_stride, v4sf* out) {
     v4sf g0, g1;
     int k;
     INTERLEAVE2(in[0], in[1], g0, g1);
-    in += in_stride;
 
     *--out = VSWAPHL(g0, g1); /* [g0l, g0h], [g1l g1h] -> [g1l, g0h] */
     for (k = 1; k < N; ++k) {
         v4sf h0, h1;
-        INTERLEAVE2(in[0], in[1], h0, h1);
-        in += in_stride;
+        /* indexed, not advanced past the last read: the callers start a few
+           vectors into the buffer, so the pointer would end beyond it */
+        const v4sf* row = in + k * in_stride;
+        INTERLEAVE2(row[0], row[1], h0, h1);
         *--out = VSWAPHL(g1, h0);
         *--out = VSWAPHL(h0, h1);
         g1 = h1;
