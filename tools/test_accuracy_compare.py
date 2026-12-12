@@ -140,11 +140,108 @@ class Verdicts(unittest.TestCase):
         failed, _ = verdict(rows(), b)
         self.assertTrue(any("different inputs" in f for f in failed))
 
+    def test_mapped_backend_compares_with_the_base(self):
+        # --map native-base=native: the candidate's native SSE rows against
+        # an older build's native rows
+        b = accuracy_compare.rename(rows("native-base"), {"native-base": "native"})
+        self.assertEqual(set(b), set(rows()))
+        self.assertTrue(all(r["backend"] == "native" for r in b.values()))
+        failed, merged = verdict(rows(), b, bits=True, backends=["native"])
+        self.assertEqual(failed, [])
+        self.assertTrue(all(m["identical"] for m in merged))
+        del b[("native", "complex", 64, "forward", "ordered")]
+        failed, _ = verdict(rows(), b, backends=["native"], mapped=True)
+        self.assertTrue(any("only in the baseline" in f for f in failed))
+
+    def test_repeated_list_options_add_up(self):
+        _, args = accuracy_compare.arguments(["a", "b", "--map", "native-v3=native", "--map", "w8=w8",
+                                              "--sizes", "128", "--sizes", "256", "--kinds", "real",
+                                              "--kinds", "complex"])
+        self.assertEqual((args.map, args.sizes, args.kinds),
+                         (["native-v3=native", "w8=w8"], [128, 256], ["real", "complex"]))
+        _, args = accuracy_compare.arguments(["a", "b", "--backends", "native", "--backends", "w8"])
+        self.assertEqual(args.backends, ["native", "w8"])
+
+    def test_rename_takes_only_the_mapped_backends(self):
+        with self.assertRaises(accuracy_compare.Error):
+            accuracy_compare.rename(rows("native"), {"native-v3": "native"})
+        both = dict(rows("native-v3"))
+        both.update(rows("native-v3-bf"))
+        with self.assertRaises(accuracy_compare.Error):
+            accuracy_compare.rename(both, {"native-v3": "native", "native-v3-bf": "native"})
+        with self.assertRaises(accuracy_compare.Error):
+            accuracy_compare.requested_only(rows("w8"), ["native"], "baseline")
+        accuracy_compare.requested_only(rows("native"), ["native"], "baseline")
+
+    def test_mapped_pair_needs_the_same_cases(self):
+        # a case only the candidate made fails a mapped comparison; an
+        # unmapped one notes it, as before
+        a = rows()
+        b = accuracy_compare.rename(rows("native-base"), {"native-base": "native"})
+        del a[("native", "complex", 64, "forward", "ordered")]
+        failed, _ = verdict(a, b, bits=True, backends=["native"], mapped=True)
+        self.assertTrue(any("only in the candidate of a mapped comparison" in f for f in failed))
+        failed, _ = verdict(a, rows(), bits=True, backends=["native"])
+        self.assertEqual(failed, [])
+        failed, _ = verdict(rows(), b, bits=True, backends=["native"], mapped=True)
+        self.assertEqual(failed, [])
+
+    def test_v3_column_is_optional(self):
+        def output(columns, extra):
+            lines = ["# simd_arch=SSE1", ",".join(columns)]
+            for row in rows().values():
+                lines.append(",".join(str(row[c]) for c in accuracy_compare.COLUMNS) + extra)
+            lines.append("# end cases=6 failures=0")
+            return "\n".join(lines)
+
+        _, old, _ = accuracy_compare.parse([output(accuracy_compare.COLUMNS, "")], "old")
+        _, new, _ = accuracy_compare.parse([output(accuracy_compare.COLUMNS_V3, ",1")], "new")
+        self.assertEqual(set(old), set(new))
+        self.assertEqual(next(iter(new.values()))["v3"], "1")
+        with self.assertRaises(accuracy_compare.Error):
+            accuracy_compare.parse([output(accuracy_compare.COLUMNS_V3, "")], "short rows")
+
     def test_lane_change_fails_outside_auto(self):
         b = rows()
         change(b, 64, lanes=8)
         failed, _ = verdict(rows(), b)
         self.assertTrue(any("lanes in the baseline" in f for f in failed))
+
+    def test_mapped_auto_keeps_its_dispatch(self):
+        # --map auto=native: the candidate's automatic rows (8 lanes at a
+        # size) against the baseline's native ones; and the reverse,
+        # --map native=auto; a mapped pair without auto must keep its lanes
+        auto = rows("auto")
+        for key in auto:
+            if key[2] == 64:
+                auto[key]["lanes"] = 8
+        b = accuracy_compare.rename(auto, {"auto": "native"})
+        self.assertTrue(all(r["mapped_from"] == "auto" for r in b.values()))
+        failed, _ = verdict(rows(), b, backends=["native"], mapped=True)
+        self.assertEqual(failed, [])
+        a = {("auto",) + k[1:]: dict(r, backend="auto") for k, r in b.items()}
+        b = accuracy_compare.rename(rows("native"), {"native": "auto"})
+        failed, _ = verdict(a, b, backends=["auto"], mapped=True)
+        self.assertEqual(failed, [])
+        b = rows("native-v3")
+        for key in b:
+            if key[2] == 64:
+                b[key]["lanes"] = 8
+        failed, _ = verdict(rows(), accuracy_compare.rename(b, {"native-v3": "native"}), backends=["native"],
+                            mapped=True)
+        self.assertTrue(any("lanes in the baseline" in f for f in failed))
+
+    def test_repeated_values_reach_the_driver_once(self):
+        _, args = accuracy_compare.arguments(["a", "b", "--sizes", "128", "256", "--sizes", "256", "512",
+                                              "--kinds", "real", "--kinds", "real", "complex"])
+        options = accuracy_compare.driver_options(args)
+        self.assertEqual(options[options.index("--sizes") + 1], "128,256,512")
+        self.assertEqual(options[options.index("--kinds") + 1], "real,complex")
+        # a case the driver still makes twice is rejected
+        line = ",".join(str(rows()[("native", "complex", 16, "forward", "ordered")][c])
+                        for c in accuracy_compare.COLUMNS)
+        with self.assertRaises(accuracy_compare.Error):
+            accuracy_compare.parse(["\n".join([",".join(accuracy_compare.COLUMNS), line, line])], "twice")
 
 
 # A stand-in for fft_accuracy: it prints the rows of rows("native") and,
@@ -178,7 +275,7 @@ FAKE = textwrap.dedent("""\
 class TopLevel(unittest.TestCase):
     """The command itself: a fault that fft_accuracy reports makes it fail."""
 
-    def run_compare(self, fault):
+    def run_compare(self, fault, *options):
         tools = str(Path(__file__).resolve().parent)
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "fake_fft_accuracy.py"
@@ -189,10 +286,19 @@ class TopLevel(unittest.TestCase):
                                encoding="utf-8")
             wrapper.chmod(0o755)
             command = [sys.executable, str(Path(tools) / "accuracy_compare.py"), str(wrapper), str(wrapper),
-                       "--jobs", "2"]
+                       "--jobs", "2", *options]
             env = dict(os.environ, FAKE_ACCURACY_FAULT=fault)
             return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
                                   check=False)
+
+    @unittest.skipIf(os.name != "posix", "needs a POSIX shell for the stand-in executable")
+    def test_mapped_backend_the_driver_lacks_fails(self):
+        # the stand-in has only native rows: a pair that asks for native-v3
+        # must not pass on them
+        result = self.run_compare("", "--map", "native-v3=native", "--bits")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("which --map did not ask for", result.stdout)
+        self.assertNotIn("PASSED", result.stdout)
 
     @unittest.skipIf(os.name != "posix", "needs a POSIX shell for the stand-in executable")
     def test_clean_run_passes(self):

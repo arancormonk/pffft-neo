@@ -40,7 +40,10 @@
     lanes      the setup has the lanes of its backend
     split      the results of a setup that runs split (one or two levels,
                whatever its backend) have the bits of a breadth-first,
-               unsplit setup's on the same lanes
+               unsplit setup's on the same lanes and 4-lane transforms
+    df         the forward results of a depth-first setup have the bits of
+               a breadth-first setup's on the same lanes and 4-lane
+               transforms (backward ones may differ in the last bits)
 
   Backends (pffft_internal_new_setup()):
     native     PFFFT_BACKEND_NATIVE, pffft_simd_size() lanes
@@ -55,9 +58,15 @@
                the depth-first one; rows only where the plan allows it
                (8 lanes: real sizes). A missing breadth-first setup to
                compare it with is an error.
+    native-base, native-v3   the native 4-lane transforms (PFFFT_BACKEND_NO_V3)
+               or those compiled for AVX2 and FMA (PFFFT_BACKEND_V3) forced
+               at every size (no native-v3 rows where the build or the CPU
+               lacks them); with -df, -bf and -split as above
     auto       pffft_new_setup()'s choice
   The -df and -bf backends need a library of 29493da or later, the -split
-  ones one with PFFFT_BACKEND_SPLIT.
+  ones one with PFFFT_BACKEND_SPLIT, native-base and native-v3 one with
+  PFFFT_INTERNAL_HAS_V3, which also adds the column v3: 1 for a setup that
+  runs the 4-lane FMA transforms.
 
   usage: fft_accuracy [--max N] [--sizes N,...] [--kinds real,complex]
                       [--backends LIST] [--seeds K] [--seed-base S]
@@ -88,9 +97,17 @@
 
 enum { SCHED_DEFAULT, SCHED_DEPTH_FIRST, SCHED_BREADTH_FIRST, SCHED_SPLIT };
 
+#ifdef PFFFT_INTERNAL_HAS_V3
+#define ARITH_V3    PFFFT_BACKEND_V3
+#define ARITH_NO_V3 PFFFT_BACKEND_NO_V3
+#else
+#define ARITH_V3    0
+#define ARITH_NO_V3 0
+#endif
+
 typedef struct {
     const char* name;
-    int backend;  /* PFFFT_BACKEND_* without schedule flags */
+    int backend;  /* PFFFT_BACKEND_* without schedule flags, with PFFFT_BACKEND_V3 or _NO_V3 */
     int schedule; /* SCHED_* */
     int wide;     /* 1: 8 lanes, 0: pffft_simd_size(), -1: either */
 } backend_def;
@@ -108,12 +125,30 @@ static const backend_def backends[] = {
     {"native-split", PFFFT_BACKEND_NATIVE, SCHED_SPLIT, 0},
     {"w8-split", PFFFT_BACKEND_W8, SCHED_SPLIT, 1},
 #endif
+#ifdef PFFFT_INTERNAL_HAS_V3
+    {"native-base", PFFFT_BACKEND_NATIVE | ARITH_NO_V3, SCHED_DEFAULT, 0},
+    {"native-v3", PFFFT_BACKEND_NATIVE | ARITH_V3, SCHED_DEFAULT, 0},
+    {"native-base-df", PFFFT_BACKEND_NATIVE | ARITH_NO_V3, SCHED_DEPTH_FIRST, 0},
+    {"native-v3-df", PFFFT_BACKEND_NATIVE | ARITH_V3, SCHED_DEPTH_FIRST, 0},
+    {"native-base-bf", PFFFT_BACKEND_NATIVE | ARITH_NO_V3, SCHED_BREADTH_FIRST, 0},
+    {"native-v3-bf", PFFFT_BACKEND_NATIVE | ARITH_V3, SCHED_BREADTH_FIRST, 0},
+    {"native-base-split", PFFFT_BACKEND_NATIVE | ARITH_NO_V3, SCHED_SPLIT, 0},
+    {"native-v3-split", PFFFT_BACKEND_NATIVE | ARITH_V3, SCHED_SPLIT, 0},
+#endif
     {"auto", PFFFT_BACKEND_AUTO, SCHED_DEFAULT, -1},
 };
 
 #define NUM_BACKENDS ((int)(sizeof(backends) / sizeof(backends[0])))
 
-enum { CHECK_REORDER = 1, CHECK_INPLACE = 2, CHECK_NONFINITE = 4, CHECK_LIMIT = 8, CHECK_LANES = 16, CHECK_SPLIT = 32 };
+enum {
+    CHECK_REORDER = 1,
+    CHECK_INPLACE = 2,
+    CHECK_NONFINITE = 4,
+    CHECK_LIMIT = 8,
+    CHECK_LANES = 16,
+    CHECK_SPLIT = 32,
+    CHECK_DF = 64
+};
 
 /* one output row: a backend, direction and ordering of one case */
 typedef struct {
@@ -134,6 +169,7 @@ typedef struct {
     int hash_only;
     int split_levels; /* the split levels every setup must have, 0: any */
     int w8_available; /* the probe found the 8-lane backend */
+    int v3_available; /* the build and CPU have the 4-lane FMA transforms */
 } options;
 
 /* ---------------- hashing and inputs ---------------- */
@@ -261,7 +297,9 @@ w8_size(int N, int cplx) {
 static PFFFT_Setup*
 case_setup(const options* opt, const backend_def* b, int N, int cplx, int* error) {
     const pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
-    const int required = b->backend != PFFFT_BACKEND_W8 || (opt->w8_available && w8_size(N, cplx));
+    const int base = b->backend & ~(ARITH_V3 | ARITH_NO_V3);
+    const int required = (base != PFFFT_BACKEND_W8 || (opt->w8_available && w8_size(N, cplx)))
+                         && (!(b->backend & ARITH_V3) || opt->v3_available);
     PFFFT_Setup* s;
     if (b->schedule == SCHED_DEFAULT) {
         s = pffft_internal_new_setup(N, tt, b->backend);
@@ -315,21 +353,51 @@ case_setup(const options* opt, const backend_def* b, int N, int cplx, int* error
 #endif
 }
 
-/* For a setup s that runs split, whichever backend made it: the
-   breadth-first, unsplit setup of the same lanes to compare it with, else
-   NULL. Sets *error when it is missing. */
+/* whether a setup runs the 4-lane FMA transforms */
+static int
+v3_passes(const PFFFT_Setup* s) {
+#ifdef PFFFT_INTERNAL_HAS_V3
+    return pffft_internal_v3_passes(s);
+#else
+    (void)s;
+    return 0;
+#endif
+}
+
+/* the split levels of a setup, 0 with a library without the split
+   schedule */
+static int
+split_levels(const PFFFT_Setup* s) {
+#ifdef PFFFT_BACKEND_SPLIT
+    return pffft_internal_split_levels(s);
+#else
+    (void)s;
+    return 0;
+#endif
+}
+
+/* For a setup s that runs split, or depth first, whichever backend made
+   it: the breadth-first, unsplit setup of the same lanes and 4-lane
+   transforms to compare it with, else NULL. Sets *error when it is
+   missing. */
 static PFFFT_Setup*
 reference_setup(const PFFFT_Setup* s, int N, int cplx, int* error) {
-#ifdef PFFFT_BACKEND_SPLIT
+#ifdef PFFFT_BACKEND_DEPTH_FIRST
+    /* breadth first and, where the library has the split schedule, not
+       split */
+    int flags = PFFFT_BACKEND_BREADTH_FIRST;
     PFFFT_Setup* r;
-    if (!s || !pffft_internal_split_levels(s)) {
+#ifdef PFFFT_BACKEND_SPLIT
+    flags |= PFFFT_BACKEND_NO_SPLIT;
+#endif
+    if (!s || (!split_levels(s) && !pffft_internal_depth_first_levels(s))) {
         return NULL;
     }
     r = pffft_internal_new_setup(N, cplx ? PFFFT_COMPLEX : PFFFT_REAL,
                                  (pffft_setup_simd_size(s) == 8 ? PFFFT_BACKEND_W8 : PFFFT_BACKEND_NATIVE)
-                                     | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT);
-    if (!r || pffft_internal_split_levels(r) || pffft_internal_depth_first_levels(r)
-        || pffft_setup_simd_size(r) != pffft_setup_simd_size(s)) {
+                                     | (v3_passes(s) ? ARITH_V3 : ARITH_NO_V3) | flags);
+    if (!r || split_levels(r) || pffft_internal_depth_first_levels(r)
+        || pffft_setup_simd_size(r) != pffft_setup_simd_size(s) || v3_passes(r) != v3_passes(s)) {
         pffft_destroy_setup(r);
         *error = 1;
         return NULL;
@@ -376,9 +444,9 @@ print_factors(const PFFFT_Setup* s) {
 
 static void
 print_checks(int checks) {
-    static const char* const names[] = {"reorder", "inplace", "nonfinite", "limit", "lanes", "split"};
+    static const char* const names[] = {"reorder", "inplace", "nonfinite", "limit", "lanes", "split", "df"};
     int k, first = 1;
-    for (k = 0; k < 6; ++k) {
+    for (k = 0; k < 7; ++k) {
         if (checks & (1 << k)) {
             (void)printf("%s%s", first ? "" : "+", names[k]);
             first = 0;
@@ -397,7 +465,7 @@ run_case(const options* opt, int cplx, int N) {
     const double limit = TOL_FFT * FLT_EPSILON * log2N(N);
     const int measure = !opt->hash_only;
     PFFFT_Setup* setups[NUM_BACKENDS];
-    PFFFT_Setup* refs[NUM_BACKENDS];  /* the breadth-first setups of those that run split */
+    PFFFT_Setup* refs[NUM_BACKENDS];  /* the breadth-first setups of those that run split or depth first */
     row_acc rows[NUM_BACKENDS][2][2]; /* [backend][forward, backward][ordered, unordered] */
     unsigned long long ref_hash[NUM_BACKENDS][2][2];
     float *x, *y, *z, *w, *t, *work;
@@ -435,7 +503,9 @@ run_case(const options* opt, int cplx, int N) {
         }
         if (setups[b]) {
             const int lanes = pffft_setup_simd_size(setups[b]);
-            if ((backends[b].wide == 0 && lanes != pffft_simd_size()) || (backends[b].wide == 1 && lanes != 8)) {
+            if ((backends[b].wide == 0 && lanes != pffft_simd_size()) || (backends[b].wide == 1 && lanes != 8)
+                || ((backends[b].backend & ARITH_V3) && !v3_passes(setups[b]))
+                || ((backends[b].backend & ARITH_NO_V3) && v3_passes(setups[b]))) {
                 rows[b][0][0].checks |= CHECK_LANES;
             }
         }
@@ -555,7 +625,11 @@ run_case(const options* opt, int cplx, int N) {
             for (ord = 0; ord < 2; ++ord) {
                 row_acc* r = &rows[b][dir][ord];
                 if (refs[b] && ref_hash[b][dir][ord] != r->hash) {
-                    r->checks |= CHECK_SPLIT;
+                    if (split_levels(setups[b])) {
+                        r->checks |= CHECK_SPLIT;
+                    } else if (!dir) {
+                        r->checks |= CHECK_DF; /* depth first: forward only */
+                    }
                 }
                 (void)printf("%s,%d,%s,%d,%s,%s,", backends[b].name, pffft_setup_simd_size(setups[b]),
                              cplx ? "complex" : "real", N, dir ? "backward" : "forward", ord ? "unordered" : "ordered");
@@ -573,6 +647,9 @@ run_case(const options* opt, int cplx, int N) {
                 }
                 (void)printf(",%016llx,%016llx,", r->in_hash, r->hash);
                 print_checks(r->checks);
+#ifdef PFFFT_INTERNAL_HAS_V3
+                (void)printf(",%d", v3_passes(setups[b]));
+#endif
                 (void)printf("\n");
                 failures += r->checks != 0;
             }
@@ -781,7 +858,12 @@ parse_args(int argc, char** argv, options* opt) {
         } else if (strcmp(arg, "--shard") == 0) {
             ok = parse_shard(value, opt);
         } else if (strcmp(arg, "--split-levels") == 0) {
+#ifdef PFFFT_BACKEND_SPLIT
             ok = (opt->split_levels = parse_test_size(value, 2)) != 0;
+#else
+            (void)fprintf(stderr, "--split-levels needs a library with the split schedule\n");
+            ok = 0;
+#endif
         } else {
             ok = 0;
         }
@@ -814,8 +896,14 @@ main(int argc, char** argv) {
         opt.w8_available = probe != NULL;
         pffft_destroy_setup(probe);
     }
+#ifdef PFFFT_INTERNAL_HAS_V3
+    opt.v3_available = pffft_internal_v3_available();
+#endif
     (void)printf("# fft_accuracy 1\n# simd_arch=%s\n# simd_size=%d\n# w8=%d\n# ldbl_mant_dig=%d\n", pffft_simd_arch(),
                  pffft_simd_size(), opt.w8_available, LDBL_MANT_DIG);
+#ifdef PFFFT_INTERNAL_HAS_V3
+    (void)printf("# v3=%d\n", opt.v3_available);
+#endif
     (void)printf("# seeds=%d..%d\n# points_per_seed=%d\n# hash_only=%d\n", opt.seed_base, opt.seed_base + opt.seeds - 1,
                  POINTS_PER_SEED, opt.hash_only);
 #ifdef PFFFT_INTERNAL_HAS_ARM_CLASS
@@ -831,7 +919,11 @@ main(int argc, char** argv) {
             ++failures;
         }
     }
+#ifdef PFFFT_INTERNAL_HAS_V3
+    (void)printf("backend,lanes,kind,n,direction,order,factors,df,inputs,rms,max,in_hash,hash,checks,v3\n");
+#else
     (void)printf("backend,lanes,kind,n,direction,order,factors,df,inputs,rms,max,in_hash,hash,checks\n");
+#endif
 
     for (cplx = 0; cplx < 2; ++cplx) {
         const pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;

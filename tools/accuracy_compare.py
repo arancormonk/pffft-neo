@@ -19,6 +19,12 @@ size, direction and ordering. The comparison fails if
     or with a factor 3, 5 or 15), forward and backward alike;
   * with --bits, a case differs in one bit (hash of inputs and outputs).
 
+--map CAND=BASE compares the candidate's rows of backend CAND with the
+baseline's rows of BASE (each build runs only its side's backends), for
+example --map native-base=native to compare the native 4-lane transforms
+of a build that also has the FMA ones with an older build's: the two
+backends must then have made the same cases.
+
 Accuracy is judged on the ordered transforms: the unordered ones must give
 the same values in another layout (a check), so their errors are equal.
 """
@@ -36,11 +42,17 @@ import sys
 
 COLUMNS = ("backend", "lanes", "kind", "n", "direction", "order", "factors", "df", "inputs",
            "rms", "max", "in_hash", "hash", "checks")
+# builds with the 4-lane FMA transforms add whether a setup runs them
+COLUMNS_V3 = COLUMNS + ("v3",)
 KEY = ("backend", "kind", "n", "direction", "order")
 MERGED = KEY + ("coverage", "lanes_a", "lanes_b", "factors_a", "factors_b", "rms_a", "rms_b", "ratio",
                 "max_a", "max_b", "identical")
-BACKENDS = ("native", "w8", "native-df", "w8-df", "native-bf", "w8-bf", "native-split", "w8-split", "auto")
-SCHEDULED = ("native-df", "w8-df", "native-bf", "w8-bf", "native-split", "w8-split")
+BACKENDS = ("native", "w8", "native-df", "w8-df", "native-bf", "w8-bf", "native-split", "w8-split",
+            "native-base", "native-v3", "native-base-df", "native-v3-df", "native-base-bf", "native-v3-bf",
+            "native-base-split", "native-v3-split", "auto")
+SCHEDULED = ("native-df", "w8-df", "native-bf", "w8-bf", "native-split", "w8-split",
+             "native-base-df", "native-v3-df", "native-base-bf", "native-v3-bf", "native-base-split",
+             "native-v3-split")
 # Starting from upstream pffft's calibration (accuracy.py, b58f839) and
 # checked on this library: see README.md, "Compare FFT accuracy".
 CASE_TOL = 0.05
@@ -83,12 +95,13 @@ def parse(texts, label):
             else:
                 body.append(line)
         reader = csv.reader(body)
-        if tuple(next(reader, ())) != COLUMNS:
+        columns = tuple(next(reader, ()))
+        if columns not in (COLUMNS, COLUMNS_V3):
             raise Error(f"{label}: fft_accuracy wrote no CSV of this format")
         for fields in reader:
-            if len(fields) != len(COLUMNS):
+            if len(fields) != len(columns):
                 raise Error(f"{label}: malformed row {fields}")
-            row = dict(zip(COLUMNS, fields))
+            row = dict(zip(columns, fields))
             row["n"], row["lanes"], row["inputs"] = int(row["n"]), int(row["lanes"]), int(row["inputs"])
             for name in ("rms", "max"):
                 row[name] = float(row[name]) if row[name] else None
@@ -97,6 +110,29 @@ def parse(texts, label):
                 raise Error(f"{label}: duplicate case {key}")
             rows[key] = row
     return meta, rows, errors
+
+
+def rename(rows, mapping):
+    """rows with their backends renamed by mapping (candidate -> baseline
+    names), each keeping the backend it was made with (mapped_from); only
+    rows of the mapped backends, each case once"""
+    out = {}
+    for key, row in rows.items():
+        if key[0] not in mapping:
+            raise Error(f"candidate: rows of backend {key[0]}, which --map did not ask for")
+        name = mapping[key[0]]
+        new = (name,) + key[1:]
+        if new in out:
+            raise Error(f"candidate: two rows for {describe(new)} after --map")
+        out[new] = dict(row, backend=name, mapped_from=key[0])
+    return out
+
+
+def requested_only(rows, wanted, label):
+    """raises Error for rows of a backend that was not asked for"""
+    extra = sorted({key[0] for key in rows} - set(wanted))
+    if extra:
+        raise Error(f"{label}: rows of backends {', '.join(extra)}, which --map did not ask for")
 
 
 def family(n):
@@ -145,7 +181,7 @@ def print_differ(differ, a_rows, b_rows, verbose):
 def compare(a_meta, a_rows, a_errors, b_meta, b_rows, b_errors, args):
     """Prints the report; returns (failure messages, merged rows)."""
     failed, merged = [], []
-    for name in ("simd_arch", "simd_size", "w8", "ldbl_mant_dig", "seeds", "points_per_seed", "hash_only"):
+    for name in ("simd_arch", "simd_size", "w8", "v3", "ldbl_mant_dig", "seeds", "points_per_seed", "hash_only"):
         if a_meta.get(name) != b_meta.get(name):
             print(f"note: the builds differ in {name}: {a_meta.get(name)} / {b_meta.get(name)}")
     if a_meta.get("w8") != b_meta.get("w8"):
@@ -170,6 +206,10 @@ def compare(a_meta, a_rows, a_errors, b_meta, b_rows, b_errors, args):
         failed.append(f"{len(lost)} cases only in the baseline")
     elif only_a:
         print("  (rows of a forced schedule, which the candidate's plans no longer allow at those sizes)")
+    # a mapped pair (--map) compares one backend with another: both must
+    # have made the same cases, the candidate no more than the baseline
+    if getattr(args, "mapped", False) and only_b:
+        failed.append(f"{len(only_b)} cases only in the candidate of a mapped comparison")
 
     common = sorted(set(a_rows) & set(b_rows), key=lambda k: (BACKENDS.index(k[0]) if k[0] in BACKENDS else 99,
                                                               k[1], k[3], k[4], k[2]))
@@ -195,10 +235,13 @@ def compare(a_meta, a_rows, a_errors, b_meta, b_rows, b_errors, args):
         # unordered backward inputs come from each build's own zreorder()
         if a["in_hash"] != b["in_hash"] and not (order == "unordered" and direction == "backward"):
             failed.append(f"{describe(k)}: different inputs")
-        if a["lanes"] != b["lanes"] and backend != "auto":
+        # automatic dispatch on either side (also a mapped one) picks its
+        # lanes by CPU and size: they may differ
+        automatic = "auto" in (backend, b.get("mapped_from", backend))
+        if a["lanes"] != b["lanes"] and not automatic:
             failed.append(f"{describe(k)}: {a['lanes']} lanes in the baseline, {b['lanes']} in the candidate")
         identical = a["in_hash"] == b["in_hash"] and a["hash"] == b["hash"]
-        dispatch += a["lanes"] != b["lanes"] and backend == "auto"
+        dispatch += a["lanes"] != b["lanes"] and automatic
         ratio = None
         if a["rms"] is not None and b["rms"] is not None:
             if a["rms"] > 0 and b["rms"] > 0:
@@ -276,14 +319,19 @@ def compare(a_meta, a_rows, a_errors, b_meta, b_rows, b_errors, args):
     return failed, merged
 
 
-def main():
+def arguments(argv=None):
+    """(parser, parsed arguments); list options given more than once add up"""
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("baseline", type=Path, help="fft_accuracy built against the baseline library")
     parser.add_argument("candidate", type=Path, help="fft_accuracy built against the candidate library")
     parser.add_argument("--max", type=int, help="largest size (fft_accuracy's default: 65536)")
-    parser.add_argument("--sizes", nargs="+", type=int, help="these sizes instead of all up to --max")
-    parser.add_argument("--kinds", nargs="+", choices=["real", "complex"])
-    parser.add_argument("--backends", nargs="+", choices=BACKENDS, help="default: all the builds have")
+    parser.add_argument("--sizes", nargs="+", action="extend", type=int,
+                        help="these sizes instead of all up to --max")
+    parser.add_argument("--kinds", nargs="+", action="extend", choices=["real", "complex"])
+    parser.add_argument("--backends", nargs="+", action="extend", choices=BACKENDS,
+                        help="default: all the builds have")
+    parser.add_argument("--map", nargs="+", action="extend", metavar="CAND=BASE",
+                        help="compare the candidate's backend CAND with the baseline's BASE (instead of --backends)")
     parser.add_argument("--seeds", type=int, help="seeds per case, 8192 points each (default 2)")
     parser.add_argument("--seed-base", type=int, help="first seed (default 1)")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="parallel processes")
@@ -295,28 +343,59 @@ def main():
                         help=f"accepted increase of the geometric mean of B/A over a class (default {CLASS_TOL})")
     parser.add_argument("--output", type=Path, help="new CSV of every case of both builds")
     parser.add_argument("-v", "--verbose", action="store_true", help="list every case that differs")
-    args = parser.parse_args()
-    if args.jobs < 1 or not all(math.isfinite(t) and t >= 0 for t in (args.case_tol, args.class_tol)):
-        parser.error("expected positive --jobs and finite nonnegative tolerances")
-    if args.output and (args.output.exists() or not args.output.parent.is_dir()):
-        parser.error("--output must be a new file in an existing directory")
+    return parser, parser.parse_args(argv)
+
+
+def driver_options(args):
+    """fft_accuracy's options of both builds; repeated list options add up,
+    each value once, in its first place (fft_accuracy would make a case
+    twice, which parse() rejects)"""
     options = []
     for name in ("max", "seeds", "seed_base"):
         if getattr(args, name) is not None:
             options += [f"--{name.replace('_', '-')}", str(getattr(args, name))]
     for name in ("sizes", "kinds", "backends"):
         if getattr(args, name):
-            options += [f"--{name}", ",".join(str(v) for v in getattr(args, name))]
+            options += [f"--{name}", ",".join(str(v) for v in dict.fromkeys(getattr(args, name)))]
     if args.hash_only:
         options.append("--hash-only")
+    return options
+
+
+def main():
+    parser, args = arguments()
+    if args.jobs < 1 or not all(math.isfinite(t) and t >= 0 for t in (args.case_tol, args.class_tol)):
+        parser.error("expected positive --jobs and finite nonnegative tolerances")
+    if args.output and (args.output.exists() or not args.output.parent.is_dir()):
+        parser.error("--output must be a new file in an existing directory")
+    mapping = {}
+    for pair in args.map or ():
+        cand, sep, base = pair.partition("=")
+        if not sep or cand not in BACKENDS or base not in BACKENDS or cand in mapping:
+            parser.error(f"--map takes CAND=BASE with backends of {', '.join(BACKENDS)}, each CAND once")
+        mapping[cand] = base
+    if mapping and args.backends:
+        parser.error("--map and --backends exclude each other")
+    if mapping and len(set(mapping.values())) != len(mapping):
+        parser.error("--map: each BASE once")
+    options = driver_options(args)
+    sides = [list(options), list(options)]
+    if mapping:
+        sides[0] += ["--backends", ",".join(mapping.values())]
+        sides[1] += ["--backends", ",".join(mapping)]
+        args.backends = list(mapping.values())  # every mapped case must be in both builds
+        args.mapped = True
 
     builds = (args.baseline.resolve(), args.candidate.resolve())
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = [[pool.submit(run_shard, exe, options, shard, args.jobs) for shard in range(args.jobs)]
-                   for exe in builds]
+        futures = [[pool.submit(run_shard, exe, side, shard, args.jobs) for shard in range(args.jobs)]
+                   for exe, side in zip(builds, sides)]
         outputs = [[f.result() for f in shards] for shards in futures]
     a_meta, a_rows, a_errors = parse(outputs[0], "baseline")
     b_meta, b_rows, b_errors = parse(outputs[1], "candidate")
+    if mapping:
+        requested_only(a_rows, mapping.values(), "baseline")
+        b_rows = rename(b_rows, mapping)
     print(f"A = {builds[0]}\nB = {builds[1]}")
     print(f"{a_meta.get('simd_arch')} x{a_meta.get('simd_size')}, 8 lanes {'available' if a_meta.get('w8') == '1' else 'unavailable'}; "
           f"reference: long double of {a_meta.get('ldbl_mant_dig')} bits; seeds {a_meta.get('seeds')}, "

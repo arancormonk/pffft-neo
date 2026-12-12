@@ -766,8 +766,8 @@ class LayoutCheck(unittest.TestCase):
 
 def fake_launcher(calls, slow=None):
     """A sample() stand-in: times from slow(label, pad, repeat), else 100 ns."""
-    def run(executable, label, kind, operation, size, seconds, repeat):
-        calls.append((str(executable), label))
+    def run(executable, label, kind, operation, size, seconds, repeat, backend=None):
+        calls.append((str(executable), label) + ((backend,) if backend else ()))
         name = Path(executable).name
         pad = int(name.rsplit("-pad", 1)[1]) if "-pad" in name else 0
         ns = slow(label, pad, repeat) if slow else 100.0
@@ -826,6 +826,15 @@ class Runs(unittest.TestCase):
         self.assertIn("baseline ns   candidate ns     change  backends", text)
         self.assertIn("real         96  forward                        101.00         106.00     +4.95%", text)
         self.assertNotIn("pad", text)
+
+    def test_backend_requests_per_build(self):
+        a, b = self.families()
+        calls, _ = self.run_tool(a.plain, b.plain, "--output", self.root / "req.csv", "--sizes", "96", "--kinds",
+                                 "real", "--operations", "forward", "setup", "--samples", "2", "--backend",
+                                 "native", "native+no-v3")
+        self.assertEqual(sorted(set(calls)), sorted({(str(a.plain), "baseline", "native"),
+                                                     (str(b.plain), "candidate", "native+no-v3")}))
+        self.assertEqual(len(calls), 2 * 2 * 2)
 
     def test_pads_run_rows_and_verdicts(self):
         a, b = self.families()
@@ -929,6 +938,66 @@ class Runs(unittest.TestCase):
                 first.update(p for p, f in order if f)
             for pad in PADS:
                 self.assertLessEqual(abs(2 * first[pad] - 5), 1)
+
+
+
+class Arguments(unittest.TestCase):
+    """list options given more than once add up; the pairs may be given once"""
+
+    def test_lists_add_up(self):
+        _, args = bench_compare.arguments(["a", "b", "--output", "o.csv", "--sizes", "96", "--sizes", "128", "256",
+                                           "--kinds", "real", "--kinds", "complex", "--operations", "forward",
+                                           "--operations", "setup"])
+        self.assertEqual((args.sizes, args.kinds, args.operations),
+                         ([96, 128, 256], ["real", "complex"], ["forward", "setup"]))
+
+    def test_defaults(self):
+        _, args = bench_compare.arguments(["a", "b", "--output", "o.csv"])
+        self.assertEqual((args.sizes, args.kinds, args.operations, args.labels),
+                         ([96, 320, 1024], ["real", "complex"], ["forward", "pipeline"], ["baseline", "candidate"]))
+
+    def test_pairs_once(self):
+        for option in ("--backend", "--labels"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                bench_compare.arguments(["a", "b", "--output", "o.csv", option, "x", "y", option, "z", "w"])
+        _, args = bench_compare.arguments(["a", "b", "--output", "o.csv", "--backend", "native", "native+v3"])
+        self.assertEqual(args.backend, ["native", "native+v3"])
+
+
+class Backends(unittest.TestCase):
+    """The backend each build reports against the BACKEND request it was given."""
+
+    def test_reports_that_match(self):
+        for request, reported in [("native+v3+split0", "SSE1+v3+split2-x4"), ("w8", "SSE1-x8"),
+                                  ("w8+split0", "SSE1+split1-x8"), ("native", "SSE1+pf-x4"),
+                                  ("native", "SSE1+v3-x4"), ("native+no-v3", "SSE1+pf+df-x4"),
+                                  ("auto", "SSE1-x8"), (None, "4xScalar-x4"), ("native", "NEON-x4")]:
+            bench_compare.check_backend(request, reported)
+
+    def test_reports_that_do_not_match(self):
+        for request, reported in [("native+v3+split0", "SSE1-x4"), ("native+v3+split0", "SSE1+split1-x4"),
+                                  ("native+v3", "SSE1+pf-x4"), ("native+no-v3", "SSE1+v3-x4"),
+                                  ("native+split0", "SSE1+v3-x4"), ("w8", "SSE1-x4"), ("native", "SSE1-x8"),
+                                  ("w8+split0", "SSE1+split0-x8"), ("native+fast", "SSE1-x4"),
+                                  ("native", "SSE1"), ("native", "SSE1-x"), (None, "-x4"),
+                                  ("native+split0", "SSE1+split3-x4"), (None, "SSE1+split3-x4"),
+                                  ("auto", "SSE1+split0-x4"), ("native+split0", "SSE1+splitx-x4"),
+                                  ("native+v3", "SSE1+v3-x1"), ("w8", "SSE1+v3-x8"), ("auto", "SSE1+v3-x8"),
+                                  (None, "SSE1+v3-x8"), ("native", "SSE1+v3-x1")]:
+            with self.assertRaises(ValueError, msg=f"{request} {reported}"):
+                bench_compare.check_backend(request, reported)
+
+    def test_sample_checks_the_driver_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = Path(tmp) / "bench_fft"
+            driver.write_text("#!/bin/sh\necho float,SSE1-x4,real,forward,96,0,10,0.1,100.0,0\n")
+            driver.chmod(0o755)
+            row = bench_compare.sample(driver, "baseline", "real", "forward", 96, 0.1, 0, "native+no-v3")
+            self.assertEqual(row["backend"], "SSE1-x4")
+            with self.assertRaisesRegex(ValueError, "4-lane FMA transforms"):
+                bench_compare.sample(driver, "baseline", "real", "forward", 96, 0.1, 0, "native+v3")
+            with self.assertRaisesRegex(ValueError, "split levels"):
+                bench_compare.sample(driver, "baseline", "real", "forward", 96, 0.1, 0, "native+split0")
 
 
 if __name__ == "__main__":

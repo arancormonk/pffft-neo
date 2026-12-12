@@ -3,6 +3,7 @@
 // Float FFT driver adapted from the PFFFT fork's bench_hotloops.cpp.
 // Allocation, round-trip validation and checksums stay outside the timed loops.
 #include "pffft/pffft.h"
+#include "pffft_internal.h"
 
 #include <algorithm>
 #include <chrono>
@@ -94,17 +95,137 @@ check_equal(const float* a, const float* b, int n, double scale) {
     }
 }
 
+// A BACKEND request: "auto" (pffft_new_setup()), or "native" or "w8",
+// each optionally followed by "+v3" or "+no-v3" (the 4-lane transforms
+// compiled for AVX2 and FMA, or the native ones) and "+split0" (the split
+// limit 0: as many split levels as the plan allows), where the library
+// has them (PFFFT_INTERNAL_HAS_V3, PFFFT_BACKEND_SPLIT): a request that
+// needs a feature the library lacks is an error. Parsed once, before any
+// allocation, over the argument's characters: a valid request allocates
+// nothing, so that every request leaves the heap as main's driver does
+// (the setup's tables land at the same addresses; an error may allocate).
+struct backend_request {
+    bool automatic = true;
+    int backend = 0;
+    bool split0 = false;
+};
+
+// whether [begin, end) spells word
+bool
+spells(const char* begin, const char* end, const char* word) {
+    const std::size_t length = std::strlen(word);
+    return static_cast<std::size_t>(end - begin) == length && std::strncmp(begin, word, length) == 0;
+}
+
+backend_request
+parse_request(const char* request) {
+    backend_request r;
+    if (std::strcmp(request, "auto") == 0) {
+        return r;
+    }
+    r.automatic = false;
+    const char* rest = request;
+    if (std::strncmp(rest, "native", 6) == 0) {
+        r.backend = PFFFT_BACKEND_NATIVE;
+        rest += 6;
+    } else if (std::strncmp(rest, "w8", 2) == 0) {
+        r.backend = PFFFT_BACKEND_W8;
+        rest += 2;
+    } else {
+        throw std::runtime_error(std::string("invalid arguments: unknown BACKEND ") + request);
+    }
+    while (*rest != '\0') {
+        // a token: '+' and the characters up to the next '+'
+        const char* end = std::strchr(rest + 1, '+');
+        if (end == nullptr) {
+            end = rest + std::strlen(rest);
+        }
+        if (spells(rest, end, "+split0")) {
+#ifdef PFFFT_BACKEND_SPLIT
+            r.split0 = true;
+#else
+            throw std::runtime_error("invalid arguments: +split0 needs a library with the split schedule");
+#endif
+        } else if (spells(rest, end, "+v3") || spells(rest, end, "+no-v3")) {
+#ifdef PFFFT_INTERNAL_HAS_V3
+            r.backend |= spells(rest, end, "+v3") ? PFFFT_BACKEND_V3 : PFFFT_BACKEND_NO_V3;
+#else
+            throw std::runtime_error("invalid arguments: " + std::string(rest, end)
+                                     + " needs a library with the 4-lane FMA transforms");
+#endif
+        } else {
+            throw std::runtime_error(std::string("invalid arguments: unknown BACKEND ") + request);
+        }
+        rest = end;
+    }
+    return r;
+}
+
+// the setup of a parsed request; nullptr where the library cannot make it
+PFFFT_Setup*
+make_setup(int n, pffft_transform_t transform, const backend_request& r) {
+    if (r.automatic) {
+        return pffft_new_setup(n, transform);
+    }
+#ifdef PFFFT_BACKEND_SPLIT
+    if (r.split0) {
+        return pffft_internal_new_setup_split(n, transform, r.backend, 0);
+    }
+#endif
+    return pffft_internal_new_setup(n, transform, r.backend);
+}
+
+// the timed setup operations: a setup that cannot be made ends the run
+PFFFT_Setup*
+timed_setup(int n, pffft_transform_t transform, const backend_request& r) {
+    PFFFT_Setup* setup = make_setup(n, transform, r);
+    if (setup == nullptr) {
+        throw std::runtime_error("a timed setup returned NULL (out of memory?)");
+    }
+    return setup;
+}
+
+// the backend column: the SIMD architecture, what the setup runs (+v3: the
+// 4-lane FMA transforms, +pf: prefetching passes, +df: depth first,
+// +splitL: L split levels) and its lanes (-xN, which the tools parse)
+std::string
+describe(const PFFFT_Setup* setup) {
+    std::string text = pffft_simd_arch();
+#ifdef PFFFT_INTERNAL_HAS_V3
+    if (pffft_internal_v3_passes(setup) != 0) {
+        text += "+v3";
+    }
+#endif
+#ifdef PFFFT_BACKEND_PREFETCH
+    if (pffft_internal_prefetch_passes(setup) != 0) {
+        text += "+pf";
+    }
+#endif
+#ifdef PFFFT_BACKEND_DEPTH_FIRST
+    if (pffft_internal_depth_first_levels(setup) != 0) {
+        text += "+df";
+    }
+#endif
+#ifdef PFFFT_BACKEND_SPLIT
+    if (pffft_internal_split_levels(setup) != 0) {
+        text += "+split" + std::to_string(pffft_internal_split_levels(setup));
+    }
+#endif
+    return text + "-x" + std::to_string(pffft_setup_simd_size(setup));
+}
+
 } // namespace
 
 int
 main(int argc, char** argv) {
-    if (argc != 6) {
+    if (argc != 6 && argc != 7) {
         (void)std::fprintf(stderr,
-                           "usage: %s real|complex OP N REPEATS SECONDS\n"
+                           "usage: %s real|complex OP N REPEATS SECONDS [BACKEND]\n"
                            "OP: forward backward ordered-forward ordered-backward reorder "
                            "inplace-forward inplace-backward inplace-ordered-forward "
                            "inplace-ordered-backward zconv "
-                           "pipeline\n",
+                           "pipeline setup setup-transform\n"
+                           "BACKEND: auto (default), or native or w8 with +v3, +no-v3, +split0\n",
                            argv[0]);
         return 2;
     }
@@ -124,6 +245,7 @@ main(int argc, char** argv) {
                                      "supports up to 2^26, REPEATS 1 to 100, SECONDS above 0 up to 60");
         }
         const int count = complex ? 2 * n : n;
+        const backend_request request = parse_request(argc == 7 ? argv[6] : "auto");
         // Allocate buffers before creating the setup. Their page offsets affect FFT timings.
         auto input = make_buffer(count);
         auto spectrum = make_buffer(count);
@@ -135,14 +257,32 @@ main(int argc, char** argv) {
 
         fill(input.get(), count);
 
-        const std::unique_ptr<PFFFT_Setup, decltype(&pffft_destroy_setup)> plan(
-            pffft_new_setup(n, complex ? PFFFT_COMPLEX : PFFFT_REAL), pffft_destroy_setup);
+        const pffft_transform_t transform = complex ? PFFFT_COMPLEX : PFFFT_REAL;
+        std::unique_ptr<PFFFT_Setup, decltype(&pffft_destroy_setup)> plan(make_setup(n, transform, request),
+                                                                          pffft_destroy_setup);
         PFFFT_Setup* setup = plan.get();
         if (setup == nullptr) {
-            throw std::runtime_error("invalid arguments: no FFT setup for this KIND and N");
+            throw std::runtime_error("invalid arguments: no FFT setup for this KIND, N and BACKEND");
         }
-        const std::string backend =
-            std::string(pffft_simd_arch()) + "-x" + std::to_string(pffft_setup_simd_size(setup));
+#ifdef PFFFT_BACKEND_SPLIT
+        if (request.split0 && pffft_internal_split_levels(setup) == 0) {
+            throw std::runtime_error("invalid arguments: the plan of this N does not split");
+        }
+#ifdef PFFFT_INTERNAL_HAS_PLAN
+        if (request.split0) {
+            // the split limit 0 splits as deep as the plan allows: twice
+            // where it has more than three passes, else once
+            int passes = 0;
+            (void)pffft_internal_plan(setup, &passes);
+            const int levels = pffft_internal_split_levels(setup), want = passes > 3 ? 2 : 1;
+            if (levels != want) {
+                throw std::runtime_error("+split0: " + std::to_string(levels) + " split levels, a plan of "
+                                         + std::to_string(passes) + " passes takes " + std::to_string(want));
+            }
+        }
+#endif
+#endif
+        const std::string backend = describe(setup);
         pffft_transform(setup, input.get(), spectrum.get(), work.get(), PFFFT_FORWARD);
         pffft_transform(setup, spectrum.get(), output.get(), work.get(), PFFFT_BACKWARD);
         check_equal(output.get(), input.get(), count, 1.0 / n);
@@ -191,6 +331,18 @@ main(int argc, char** argv) {
             MEASURE(pffft_zreorder(setup, spectrum.get(), output.get(), PFFFT_FORWARD));
         } else if (op == "zconv") {
             MEASURE(pffft_zconvolve(setup, spectrum.get(), filter.get(), output.get()));
+        } else if (op == "setup" || op == "setup-transform") {
+            // the validated setup is released first: the timed ones are the
+            // only setups then
+            plan.reset();
+            setup = nullptr;
+            if (op == "setup") {
+                MEASURE(pffft_destroy_setup(timed_setup(n, transform, request)));
+            } else {
+                MEASURE(PFFFT_Setup* s = timed_setup(n, transform, request);
+                        pffft_transform(s, input.get(), output.get(), work.get(), PFFFT_FORWARD);
+                        pffft_destroy_setup(s));
+            }
         } else if (op == "pipeline") {
             MEASURE(pffft_transform(setup, input.get(), spectrum.get(), work.get(), PFFFT_FORWARD);
                     pffft_zconvolve(setup, spectrum.get(), filter.get(), product.get());

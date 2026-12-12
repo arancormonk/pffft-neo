@@ -25,6 +25,8 @@ if(NOT PFFFT_BENCH_PADS)
     add_executable(bench_fft bench_fft.cpp)
     target_compile_features(bench_fft PRIVATE cxx_std_11)
     target_link_libraries(bench_fft PRIVATE PFFFT::PFFFT)
+    # the internal header of the library it is built against (BACKEND requests)
+    target_include_directories(bench_fft PRIVATE "${PFFFT_SOURCE_DIR}/src")
     # A tree switched back to OFF keeps its old variants; without the
     # manifest, --pads refuses it.
     file(REMOVE "${pads_manifest}")
@@ -167,6 +169,10 @@ else()
     )
     target_compile_features(bench_fft_driver PRIVATE cxx_std_11)
     target_link_libraries(bench_fft_driver PRIVATE PFFFT::PFFFT)
+    target_include_directories(
+        bench_fft_driver
+        PRIVATE "${PFFFT_SOURCE_DIR}/src"
+    )
     set(manifest
         "archive\t$<TARGET_FILE:PFFFT>\nlinkdir\t${CMAKE_BINARY_DIR}\nstamp\t${stamp}\n"
     )
