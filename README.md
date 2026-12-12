@@ -159,6 +159,44 @@ lacks them on Intel) and builds that compile `pffft.c` without
 same bits for finite input (the payload of a NaN may differ, as between any
 two compilations).
 
+These builds also compile the 4-lane transforms a second time for AVX2 and
+FMA (`src/pffft_v3_tu.c`): the same SSE code, VEX-encoded, with fused
+multiply-adds, which runs only after the CPU check of the 8-lane backend.
+`pffft_new_setup()` uses them for a 4-lane setup on a CPU with AVX2 and
+FMA from 512 bytes per array on (real 128, complex 64 points): at every
+larger size on Zen 3 desktop CPUs (Vermeer), and on other CPUs below 16
+KiB per array, where the SSE code would not prefetch. Over the transform
+modes and the 4-lane sizes from 512 bytes per array on, they took a median
+15% (up to 28%) off the transforms on a Ryzen 9 5950X and 9% (up to 19%)
+on a Xeon E5-2697 v3 (Haswell), with GCC 16 and Clang 23. Below that size
+the call into them cost about what they saved, and on the Xeon without
+prefetching they were 3 to 5% slower than the SSE code out of the caches;
+other CPUs were not measured. The choice is made per
+setup before the schedule, so depth-first, split and prefetching requests
+do not change it; such setups never prefetch. Their results differ from
+those of the SSE code in the last bits, as those of the 8-lane backend do
+(over the sizes and inputs of `fft_accuracy` up to 65536 points, the
+pooled relative RMS error was lower in every case, by 5% in the geometric
+mean), and within either code the schedules keep the guarantees above.
+`-DPFFFT_DISABLE_V3=ON`, `-DPFFFT_DISABLE_FMA=ON` and
+`-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` leave them out. A build whose own
+flags for `src/pffft.c` enable FMA already (`-mfma` or an `-march` level
+with it, MSVC's `/arch:AVX2` and later) never uses them, as its native
+code is fused: `pffft.c` decides from its own predefined macros and does
+not reference the copy, but the archive still carries the unused copy's
+object (`src/pffft_v3_tu.c` compiles it whatever the flags). Options or
+definitions that a parent project sets on `src/pffft.c` or
+`src/pffft_common.c` alone (source-file properties) do not reach the
+prefetching, line-store and 4-lane FMA objects or the tests' copies of
+`pffft.c`, so such a build fails the tests and the ISA audit: set them on
+the `PFFFT` target instead. The internal flags
+`PFFFT_BACKEND_V3` and `PFFFT_BACKEND_NO_V3` (`src/pffft_internal.h`)
+force either code, and `bench_fft` takes them as an optional sixth
+argument (`native+v3`, `native+no-v3`; `bench_compare.py --backend BASE
+CAND` passes one per build; `+split0` asks for the split limit 0), and
+times setups with the operations `setup` and `setup-transform`;
+`bench_compare.py` checks each build's reported backend against its request.
+
 Large real transforms, and complex ones whose plan the depth-first schedule
 does not take (lengths with a factor 5, or with 3s that do not form the
 last radix-6 pass), are split (`PFFFT_SPLIT` in `src/pffft_pass_config.h`):
@@ -311,7 +349,12 @@ the build and CPU have it (forced, whatever the dispatch tables say), with
 the forced depth-first, breadth-first and split schedules where they apply,
 and as `pffft_new_setup()` picks (`--backends`); every row whose setup runs
 split, at one level or two, must also give the bits of a breadth-first
-setup. A case is a backend, kind, size,
+setup, and the forward rows of a depth-first setup too. Builds with the
+4-lane FMA transforms add rows for the native transforms and those forced
+(`native-base`, `native-v3`, each also `-df`, `-bf` and `-split`), and a
+column `v3`; `--map native-base=native` compares the native rows of such a
+build with an older build's `native` rows, and fails unless both made the
+same cases. A case is a backend, kind, size,
 direction and ordering. The report lists which cases give the same bits (a
 hash of inputs and outputs) and, for the others, the pass factors and the
 pooled relative RMS errors of both builds.
