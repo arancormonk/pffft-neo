@@ -88,6 +88,7 @@ usage: check_isa_baseline.py [--objdump PATH] [--no-fma] [--no-transitions] [--w
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -337,8 +338,46 @@ RELOC_INLINE = re.compile(r"\t([0-9a-f]+): ((?:R_X86_64|IMAGE_REL_AMD64)_[A-Z0-9
 RELOC_LINE = re.compile(r"^\s+([0-9a-f]+): ((?:R_X86_64|IMAGE_REL_AMD64)_[A-Z0-9_]+)\t(\S+)")
 
 
+# the environment of the binutils this script parses: their messages and
+# headers in the C locale, whatever the caller's locale (LANGUAGE, which
+# overrides LC_ALL for messages in GNU gettext, unset)
+TOOL_ENV = {k: v for k, v in os.environ.items() if k != "LANGUAGE"}
+TOOL_ENV["LC_ALL"] = "C"
+
+
+def file_header(line):
+    """the object or archive member that an objdump 'file format' header
+    line names, or None; a member's name may start with whitespace"""
+    m = re.match(r"^(.+?):\s+file format \S+$", line)
+    return m.group(1) if m else None
+
+
 def run(objdump, *args):
-    return subprocess.run([objdump, *args], check=True, capture_output=True, text=True).stdout
+    return subprocess.run([objdump, *args], check=True, capture_output=True, text=True, env=TOOL_ENV).stdout
+
+
+def unit_key(seen, name):
+    """the unit of an objdump 'file format' header: (name, occurrence), the
+    member's name and its count among the members of that name in one
+    archive (a CMake unity build names the object of every target
+    unity_0_c.c.o); a file of its own is (path, 1). Every parser counts the
+    headers of its own objdump run in a dictionary 'seen' of its own, so
+    that all give a member one key."""
+    n = seen.get(name, 0) + 1
+    seen[name] = n
+    return (name, n)
+
+
+def objdump_header(objdump, path):
+    """the 'file format' of every object of objdump -f's output, and the
+    words of their flags lines: from those fields only, not from the whole
+    output, whose paths may contain any word"""
+    out = run(objdump, "-f", path)
+    formats = re.findall(r":\s+file format (\S+)$", out, re.M)
+    flags = set()
+    for m in re.finditer(r"flags 0x[0-9a-f]+:\n(.*)$", out, re.M):
+        flags.update(w.strip() for w in m.group(1).split(","))
+    return formats, flags
 
 
 def split_symbol(s):
@@ -349,11 +388,11 @@ def split_symbol(s):
 
 def parse(objdump, path):
     """[Function], per-unit symbol and section tables"""
-    funcs, unit, section, cur = [], path, None, None
+    funcs, unit, section, cur, seen = [], (path, 1), None, None, {}
     for line in run(objdump, "-d", "-r", "-w", path).splitlines():
-        m = re.match(r"^(\S.*):\s+file format (\S+)$", line)
-        if m:
-            unit = m.group(1); cur = None; continue
+        name = file_header(line)
+        if name is not None:
+            unit = unit_key(seen, name); cur = None; continue
         m = re.match(r"^Disassembly of section (\S+):$", line)
         if m:
             section = m.group(1); cur = None; continue
@@ -434,7 +473,7 @@ def decode_mapped(objdump, path, mapped):
     """the selected functions of a symbol-less image, each decoded from its
     own start (data between functions cannot shift the decoding) up to the
     next function of the map"""
-    out, unit = [], path
+    out, unit = [], (path, 1)
     for k, (addr, names, sel) in enumerate(mapped):
         if not sel:
             continue
@@ -1030,11 +1069,11 @@ def tables(objdump, path):
     """{unit: {symbol: (section, value)}}, {unit: {section: alignment}},
     {unit: set of local (static) symbols}, {(unit, section, value): [names]}
     of the ELF function symbols"""
-    syms, secs, local, fsyms, unit = {}, {}, {}, {}, path
+    syms, secs, local, fsyms, unit, seen = {}, {}, {}, {}, (path, 1), {}
     for line in run(objdump, "-t", "-w", path).splitlines():
-        m = re.match(r"^(\S.*):\s+file format", line)
-        if m:
-            unit = m.group(1); continue
+        name = file_header(line)
+        if name is not None:
+            unit = unit_key(seen, name); continue
         p = line.split()
         # ELF: value flags... section size name
         if len(p) >= 4 and re.fullmatch(r"[0-9a-f]{8,16}", p[0]):
@@ -1052,11 +1091,11 @@ def tables(objdump, path):
             syms.setdefault(unit, {})[m.group(4)] = (int(m.group(1)), int(m.group(3), 16))
             if m.group(2) in ("3", "6"):            # IMAGE_SYM_CLASS_STATIC, _LABEL
                 local.setdefault(unit, set()).add(m.group(4))
-    unit = path
+    unit, seen = (path, 1), {}
     for line in run(objdump, "-h", "-w", path).splitlines():
-        m = re.match(r"^(\S.*):\s+file format", line)
-        if m:
-            unit = m.group(1); continue
+        name = file_header(line)
+        if name is not None:
+            unit = unit_key(seen, name); continue
         m = re.match(r"^\s*(\d+)\s+(\S+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+[0-9a-f]+\s+[0-9a-f]+\s+2\*\*(\d+)", line)
         if m:
             d = secs.setdefault(unit, {})
@@ -1069,11 +1108,11 @@ def tables(objdump, path):
 
 def data_relocations(objdump, path):
     """{unit: {section: {offset: (type, symbol, addend)}}} of all sections"""
-    out, unit, section = {}, path, ""
+    out, unit, section, seen = {}, (path, 1), "", {}
     for line in run(objdump, "-r", "-w", path).splitlines():
-        m = re.match(r"^(\S.*):\s+file format", line)
-        if m:
-            unit = m.group(1); continue
+        name = file_header(line)
+        if name is not None:
+            unit = unit_key(seen, name); continue
         m = re.match(r"^RELOCATION RECORDS FOR \[(.+)\]:", line)
         if m:
             section = m.group(1); continue
@@ -1228,7 +1267,7 @@ def parse_coff(objdump, path):
     """functions, symbol and section tables, static names and the
     unreferenced static functions of a COFF object, from its own tables"""
     coff = Coff(path)
-    unit = path
+    unit = (path, 1)
     funcs, syms, secs, local = [], {}, {}, set()
     def key(si):
         """section symbols (named like their, often duplicated, sections)
@@ -1284,11 +1323,11 @@ def unreferenced(objdump, path, funcs, local):
     nothing calls (MSVC keeps some of its inline functions so). A relocation
     against a code section symbol, whose target this does not resolve, keeps
     every function of that section."""
-    refs, unit, whole, section = set(), path, set(), ""
+    refs, unit, whole, section, seen = set(), (path, 1), set(), "", {}
     for line in run(objdump, "-r", "-w", path).splitlines():
-        m = re.match(r"^(\S.*):\s+file format", line)
-        if m:
-            unit = m.group(1); continue
+        name = file_header(line)
+        if name is not None:
+            unit = unit_key(seen, name); continue
         m = re.match(r"^RELOCATION RECORDS FOR \[(.+)\]:", line)
         if m:
             section = m.group(1); continue
@@ -1541,13 +1580,12 @@ def rip_target(insn, syms, secs, linked):
 
 def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=None, map_objects="."):
     """(functions with instructions, findings, names of those functions)"""
-    flags = run(objdump, "-f", path)
-    if "bigobj" in flags or object_kind(path) == "bigobj":
+    formats, flags = objdump_header(objdump, path)
+    if any("bigobj" in f for f in formats) or object_kind(path) == "bigobj":
         raise SystemExit(f"{path}: /bigobj COFF objects are not supported")
     linked = "EXEC_P" in flags or "DYNAMIC" in flags
     # a single COFF object (also one without relocations); archives hold several
-    coff_object = not linked and ("pe-x86-64" in flags or "coff-x86-64" in flags) \
-        and not flags.count("file format") > 1
+    coff_object = not linked and len(formats) == 1 and formats[0] in ("pe-x86-64", "coff-x86-64")
     findings = []
     if coff_object:
         coff, funcs, syms, secs, dead = parse_coff(objdump, path)
@@ -1815,7 +1853,7 @@ def self_test(objdump, cc, cc_args, allowed, linker=None):
     with each fixture's '// expect:' lines (code and function); with linker,
     also link each COFF fixture into a DLL and audit that by its map"""
     fixdir = os.path.join(HERE, "isa_audit")
-    status, n, empty_map_checked = 0, 0, False
+    status, n, empty_map_checked, elf = 0, 0, False, False
     with tempfile.TemporaryDirectory() as tmp:
         # object headers: only MSVC /GL and LLVM bitcode objects are skipped
         anon = b"\x00\x00\xff\xff\x01\x00\x64\x86" + b"\x00" * 4
@@ -1838,7 +1876,9 @@ def self_test(objdump, cc, cc_args, allowed, linker=None):
             subprocess.run([*cc, *cc_args, "-c", src, "-o", obj], check=True)
             # "expect-coff:" lines add findings for PE/COFF objects only;
             # "expect-image:" lines, if any, replace all for the linked DLL
-            coff = "pe-" in run(objdump, "-f", obj) or "coff" in run(objdump, "-f", obj)
+            formats = objdump_header(objdump, obj)[0]
+            coff = any(f.startswith(("pe-", "pei-")) or "coff" in f for f in formats)
+            elf = any(f.startswith("elf") for f in formats)
             lines = open(src).read().splitlines()
 
             def expected(prefixes):
@@ -1881,9 +1921,45 @@ def self_test(objdump, cc, cc_args, allowed, linker=None):
                     else:
                         print("ok   empty map: nothing audited (report() fails such a run)")
                     empty_map_checked = True
+        status |= self_test_same_names(objdump, cc, cc_args, allowed, tmp, elf)
     if n == 0:
         print("no fixtures found"); status = 1
     return status
+
+
+def self_test_same_names(objdump, cc, cc_args, allowed, tmp, elf):
+    """an archive with two members of one name (as a CMake unity build makes
+    them: every target's object is unity_0_c.c.o), one whose name starts
+    with a space, and one named as a numbered name of theirs could be: a
+    baseline function at offset 0 of each but the second, which has an
+    8-lane one there; each keeps its own name and instructions. Only for
+    ELF targets ('elf': the format of the fixtures' objects), with the
+    binutils ar next to objdump (or on the PATH)."""
+    # the ar of objdump's binutils (x86_64-w64-mingw32-objdump: ...-ar), where
+    # its name says so, else the one on the PATH
+    sibling = os.path.basename(objdump).replace("objdump", "ar")
+    ar = os.path.join(os.path.dirname(objdump), sibling) if sibling != os.path.basename(objdump) else None
+    if not ar or not os.path.isfile(ar):
+        ar = shutil.which("ar")
+    if not elf or not ar:
+        print("skip archive members of one name (no ar, or not ELF)")
+        return 0
+    members = (("one", "unity_0_c.c.o", "base_fn", "movaps %xmm1, %xmm0"),
+               ("two", "unity_0_c.c.o", "w8_fn", "vaddps %ymm1, %ymm2, %ymm0\nvzeroupper"),
+               ("four", " foo.o", "base3_fn", "movaps %xmm3, %xmm0"),
+               ("three", "unity_0_c.c.o#2", "base2_fn", "movaps %xmm2, %xmm0"))
+    objs = []
+    for d, member, fn, code in members:
+        os.makedirs(os.path.join(tmp, d))
+        src, obj = os.path.join(tmp, d, "unity.S"), os.path.join(tmp, d, member)
+        with open(src, "w") as fh:
+            fh.write(f".text\n.globl {fn}\n.type {fn},@function\n{fn}:\n{code}\nret\n")
+        subprocess.run([*cc, *cc_args, "-c", src, "-o", obj], check=True)
+        objs.append(obj)
+    lib = os.path.join(tmp, "same_names.a")
+    subprocess.run([ar, "qc", lib, *objs], check=True, env=TOOL_ENV)          # q: all members kept
+    return compare("archive members of one name", [], check_file(objdump, lib, allowed),
+                   ["base_fn", "w8_fn", "base3_fn", "base2_fn"])
 
 
 def main():
