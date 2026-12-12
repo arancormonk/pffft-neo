@@ -393,6 +393,8 @@ unreversed_copy(int N, const v4sf* in, v4sf* out, int out_stride) {
 
 void
 FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_direction_t direction) {
+    assert(PFFFT_API_ALIGNED(in));
+    assert(PFFFT_API_ALIGNED(out));
     int k, N = setup->N, Ncvec = setup->Ncvec;
     const v4sf* vin = (const v4sf*)in;
     v4sf* vout = (v4sf*)out;
@@ -1128,6 +1130,9 @@ static NEVER_INLINE(void) pffft_transform_scheduled(const SETUP_STRUCT* setup, c
 #if !defined(PFFFT_PREFETCH_TU_PART) /* not in pffft_prefetch_tu.c */
 void
 FUNC_ZCONVOLVE_ACCUMULATE(const SETUP_STRUCT* s, const float* a, const float* b, float* ab, float scaling) {
+    assert(PFFFT_API_ALIGNED(a));
+    assert(PFFFT_API_ALIGNED(b));
+    assert(PFFFT_API_ALIGNED(ab));
     int Ncvec = s->Ncvec;
     const v4sf* va = (const v4sf*)a;
     const v4sf* vb = (const v4sf*)b;
@@ -1152,7 +1157,6 @@ FUNC_ZCONVOLVE_ACCUMULATE(const SETUP_STRUCT* s, const float* a, const float* b,
     v4sf vscal = LD_PS1(scaling);
     int i;
 
-    assert(VALIGNED(a) && VALIGNED(b) && VALIGNED(ab));
     ar0 = ((v4sf_union*)va)[0].f[0];
     ai0 = ((v4sf_union*)va)[1].f[0];
     br0 = ((v4sf_union*)vb)[0].f[0];
@@ -1185,6 +1189,9 @@ FUNC_ZCONVOLVE_ACCUMULATE(const SETUP_STRUCT* s, const float* a, const float* b,
 
 void
 FUNC_ZCONVOLVE_SCALE(const SETUP_STRUCT* s, const float* a, const float* b, float* ab, float scaling) {
+    assert(PFFFT_API_ALIGNED(a));
+    assert(PFFFT_API_ALIGNED(b));
+    assert(PFFFT_API_ALIGNED(ab));
     v4sf vscal = LD_PS1(scaling);
     const v4sf* va = (const v4sf*)a;
     const v4sf* vb = (const v4sf*)b;
@@ -1208,7 +1215,6 @@ FUNC_ZCONVOLVE_SCALE(const SETUP_STRUCT* s, const float* a, const float* b, floa
     __builtin_prefetch(vab + 6);
 #endif
 
-    assert(VALIGNED(a) && VALIGNED(b) && VALIGNED(ab));
     sar = ((v4sf_union*)va)[0].f[0];
     sai = ((v4sf_union*)va)[1].f[0];
     sbr = ((v4sf_union*)vb)[0].f[0];
@@ -1241,6 +1247,9 @@ FUNC_ZCONVOLVE_SCALE(const SETUP_STRUCT* s, const float* a, const float* b, floa
 
 void
 FUNC_ZCONVOLVE(const SETUP_STRUCT* s, const float* a, const float* b, float* ab) {
+    assert(PFFFT_API_ALIGNED(a));
+    assert(PFFFT_API_ALIGNED(b));
+    assert(PFFFT_API_ALIGNED(ab));
     const v4sf* va = (const v4sf*)a;
     const v4sf* vb = (const v4sf*)b;
     v4sf* vab = (v4sf*)ab;
@@ -1263,7 +1272,6 @@ FUNC_ZCONVOLVE(const SETUP_STRUCT* s, const float* a, const float* b, float* ab)
     __builtin_prefetch(vab + 6);
 #endif
 
-    assert(VALIGNED(a) && VALIGNED(b) && VALIGNED(ab));
     sar = ((v4sf_union*)va)[0].f[0];
     sai = ((v4sf_union*)va)[1].f[0];
     sbr = ((v4sf_union*)vb)[0].f[0];
@@ -1296,6 +1304,8 @@ FUNC_ZCONVOLVE(const SETUP_STRUCT* s, const float* a, const float* b, float* ab)
 
 int
 FUNC_ZCONVERT_ZP(const SETUP_STRUCT* s, const float* in, float* out, float scaling) {
+    assert(PFFFT_API_ALIGNED(in));
+    assert(PFFFT_API_ALIGNED(out));
     int j, nv = s->Ncvec * 2; /* number of simd vectors: alternating real/imag vector pairs */
     /* no RESTRICT: in may alias out by contract */
     const v4sf* vin = (const v4sf*)in;
@@ -1305,7 +1315,6 @@ FUNC_ZCONVERT_ZP(const SETUP_STRUCT* s, const float* in, float* out, float scali
     if (s->transform != PFFFT_REAL) {
         return -1;
     }
-    assert(VALIGNED(in) && VALIGNED(out));
     /*
     unordered forward REAL layout: even-indexed vectors hold the real
     parts of 4 coefficients each, odd-indexed vectors their imaginary
@@ -1337,6 +1346,9 @@ FUNC_ZCONVERT_ZP(const SETUP_STRUCT* s, const float* in, float* out, float scali
 
 int
 FUNC_ZCONVOLVE_ZP(const SETUP_STRUCT* s, const float* x, const float* hzp, float* ab) {
+    assert(PFFFT_API_ALIGNED(x));
+    assert(PFFFT_API_ALIGNED(hzp));
+    assert(PFFFT_API_ALIGNED(ab));
     int j, np = s->Ncvec; /* number of real/imag vector pairs */
     /* no RESTRICT: any pair of pointers may alias by contract */
     const v4sf* vx = (const v4sf*)x;
@@ -1345,7 +1357,6 @@ FUNC_ZCONVOLVE_ZP(const SETUP_STRUCT* s, const float* x, const float* hzp, float
     if (s->transform != PFFFT_REAL) {
         return -1;
     }
-    assert(VALIGNED(x) && VALIGNED(hzp) && VALIGNED(ab));
     /*
     with a zero-phase filter (imag vectors all zero):
     Y_re = X_re * H_re   and   Y_im = X_im * H_re.
@@ -1382,6 +1393,8 @@ FUNC_ZCONVOLVE_ZP(const SETUP_STRUCT* s, const float* x, const float* hzp, float
 
 void
 pffft_zreorder_nosimd(const SETUP_STRUCT* setup, const float* in, float* out, pffft_direction_t direction) {
+    assert(PFFFT_API_ALIGNED(in));
+    assert(PFFFT_API_ALIGNED(out));
     int k, N = setup->N;
     if (setup->transform == PFFFT_COMPLEX) {
         for (k = 0; k < 2 * N; ++k) {
@@ -1479,6 +1492,9 @@ pffft_transform_internal_nosimd(const SETUP_STRUCT* setup, const float* input, f
 
 void
 pffft_zconvolve_accumulate_nosimd(const SETUP_STRUCT* s, const float* a, const float* b, float* ab, float scaling) {
+    assert(PFFFT_API_ALIGNED(a));
+    assert(PFFFT_API_ALIGNED(b));
+    assert(PFFFT_API_ALIGNED(ab));
     int NcvecMulTwo = 2 * s->Ncvec;
     int k; /* was i -- but always used "2*i" - except at for() */
 
@@ -1507,6 +1523,9 @@ pffft_zconvolve_accumulate_nosimd(const SETUP_STRUCT* s, const float* a, const f
 
 void
 pffft_zconvolve_scale_nosimd(const SETUP_STRUCT* s, const float* a, const float* b, float* ab, float scaling) {
+    assert(PFFFT_API_ALIGNED(a));
+    assert(PFFFT_API_ALIGNED(b));
+    assert(PFFFT_API_ALIGNED(ab));
     int NcvecMulTwo = 2 * s->Ncvec;
     int k; /* was i -- but always used "2*i" - except at for() */
 
@@ -1535,6 +1554,9 @@ pffft_zconvolve_scale_nosimd(const SETUP_STRUCT* s, const float* a, const float*
 
 void
 pffft_zconvolve_nosimd(const SETUP_STRUCT* s, const float* a, const float* b, float* ab) {
+    assert(PFFFT_API_ALIGNED(a));
+    assert(PFFFT_API_ALIGNED(b));
+    assert(PFFFT_API_ALIGNED(ab));
     int NcvecMulTwo = 2 * s->Ncvec;
     int k; /* was i -- but always used "2*i" - except at for() */
 
@@ -1563,6 +1585,8 @@ pffft_zconvolve_nosimd(const SETUP_STRUCT* s, const float* a, const float* b, fl
 
 int
 pffft_zconvert_zp_nosimd(const SETUP_STRUCT* s, const float* in, float* out, float scaling) {
+    assert(PFFFT_API_ALIGNED(in));
+    assert(PFFFT_API_ALIGNED(out));
     int k, N2 = s->Ncvec * 2;
     float nscaling = scaling / (float)s->N; /* unit-gain normalization */
     if (s->transform != PFFFT_REAL) {
@@ -1581,6 +1605,9 @@ pffft_zconvert_zp_nosimd(const SETUP_STRUCT* s, const float* in, float* out, flo
 
 int
 pffft_zconvolve_zp_nosimd(const SETUP_STRUCT* s, const float* x, const float* hzp, float* ab) {
+    assert(PFFFT_API_ALIGNED(x));
+    assert(PFFFT_API_ALIGNED(hzp));
+    assert(PFFFT_API_ALIGNED(ab));
     int k, N2 = s->Ncvec * 2;
     if (s->transform != PFFFT_REAL) {
         return -1;
@@ -1600,6 +1627,9 @@ pffft_zconvolve_zp_nosimd(const SETUP_STRUCT* s, const float* x, const float* hz
 void
 FUNC_TRANSFORM_UNORDRD(const SETUP_STRUCT* setup, const float* input, float* output, float* work,
                        pffft_direction_t direction) {
+    assert(PFFFT_API_ALIGNED(input));
+    assert(PFFFT_API_ALIGNED(output));
+    assert(work == NULL || PFFFT_API_ALIGNED(work));
 #if SIMD_SZ == 4
 #if PF_SCHEDULED
     if (setup->df_levels) {
@@ -1618,6 +1648,9 @@ FUNC_TRANSFORM_UNORDRD(const SETUP_STRUCT* setup, const float* input, float* out
 void
 FUNC_TRANSFORM_ORDERED(const SETUP_STRUCT* setup, const float* input, float* output, float* work,
                        pffft_direction_t direction) {
+    assert(PFFFT_API_ALIGNED(input));
+    assert(PFFFT_API_ALIGNED(output));
+    assert(work == NULL || PFFFT_API_ALIGNED(work));
 #if SIMD_SZ == 4
 #if PF_SCHEDULED
     if (setup->df_levels) {

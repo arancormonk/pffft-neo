@@ -50,6 +50,11 @@ cmake --build --preset asan-ubsan-debug --parallel
 ctest --preset asan-ubsan-debug --parallel 4
 ```
 
+Builds with assertions (Debug) check that every buffer handed to a public
+function, the transforms' work buffer included, is aligned to 16 bytes, as
+`pffft.h` asks, in every build: also where the backend itself would accept
+less, as the one-lane scalar build does.
+
 Use `tools/cleanup_local.sh --dry-run` to preview local build and analysis output,
 then `tools/cleanup_local.sh` to remove it.
 

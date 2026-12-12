@@ -1682,6 +1682,21 @@ test_alignment_native_split(void) {
     printf("alignment of native split setups: %d cases\n", alignment_cases - before);
 }
 
+/* the same with native setups of every build, one lane included: 16-byte
+   aligned buffers are enough there too (the public entries assert the API's
+   16 bytes, not more) */
+static void
+test_alignment_native(void) {
+    static const int sizes[][2] = {{128, 0}, {384, 0}, {1024, 0}, {64, 1}, {192, 1}, {1024, 1}};
+    const int before = alignment_cases;
+    size_t i;
+    for (i = 0; i < sizeof sizes / sizeof sizes[0]; ++i) {
+        const pffft_transform_t t = sizes[i][1] ? PFFFT_COMPLEX : PFFFT_REAL;
+        test_alignment_size(sizes[i][0], t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST);
+    }
+    printf("alignment of native setups: %d cases\n", alignment_cases - before);
+}
+
 /* ---------------- concurrency ---------------- */
 
 #ifdef PFFFT_TEST_THREADS
@@ -1795,6 +1810,7 @@ main(void) {
         test_wide_plan();
         test_alignment();
     }
+    test_alignment_native();
     if (pffft_simd_size() == 4) {
         test_alignment_native_split();
     }

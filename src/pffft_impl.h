@@ -78,19 +78,37 @@
 #include <math.h>
 #include <assert.h>
 
+/* the alignment the API promises for every float buffer (pffft.h: 16
+   bytes), whatever a backend itself needs; the public entries assert it
+   first, before any conversion to a vector pointer */
+#define PFFFT_API_ALIGNED(p) ((((uintptr_t)(p)) & 0xF) == 0)
+
 #if defined(COMPILER_GCC)
 #define ALWAYS_INLINE(return_type) inline return_type __attribute__((always_inline))
 #define NEVER_INLINE(return_type)  return_type __attribute__((noinline))
 #define RESTRICT                   __restrict
-/* The public API uses stack scratch when the caller passes a null work buffer. */
+/* The public API uses stack scratch when the caller passes a null work
+   buffer. It is aligned as the API asks of a caller's work buffer (16
+   bytes), which a stack aligned to 8 bytes (32-bit Arm) would not give an
+   array of four-lane vectors by itself; the internal zreorder calls assert
+   it. */
 #define VLA_ARRAY_ON_STACK(type__, varname__, size__)                                                                  \
-    _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wvla\"") type__ varname__[size__];               \
-    _Pragma("GCC diagnostic pop")
+    _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wvla\"") type__ varname__[(size__)]              \
+        __attribute__((aligned(16)));                                                                                  \
+    _Pragma("GCC diagnostic pop") assert(PFFFT_API_ALIGNED(varname__))
 #elif defined(COMPILER_MSVC)
-#define ALWAYS_INLINE(return_type)                    __forceinline return_type
-#define NEVER_INLINE(return_type)                     __declspec(noinline) return_type
-#define RESTRICT                                      __restrict
-#define VLA_ARRAY_ON_STACK(type__, varname__, size__) type__* varname__ = (type__*)_alloca(size__ * sizeof(type__))
+#define ALWAYS_INLINE(return_type) __forceinline return_type
+#define NEVER_INLINE(return_type)  __declspec(noinline) return_type
+#define RESTRICT                   __restrict
+/* the alignment of the stack scratch: the API's 16 bytes, or the type's
+   if that is more (__m256 in the 8-lane code); _alloca promises 16 on x64
+   and ARM64, not more, so the size is padded and the pointer rounded up */
+#define PF_STACK_ALIGN(type__)     (__alignof(type__) > 16 ? __alignof(type__) : 16)
+#define VLA_ARRAY_ON_STACK(type__, varname__, size__)                                                                  \
+    type__* varname__ = (type__*)(((uintptr_t)_alloca((size_t)(size__) * sizeof(type__) + PF_STACK_ALIGN(type__) - 1)  \
+                                   + PF_STACK_ALIGN(type__) - 1)                                                       \
+                                  & ~(uintptr_t)(PF_STACK_ALIGN(type__) - 1));                                         \
+    assert(PFFFT_API_ALIGNED(varname__))
 #endif
 
 #ifdef COMPILER_MSVC

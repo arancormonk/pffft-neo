@@ -22,6 +22,21 @@ foreach(
 endforeach()
 add_test(NAME test_pffft_simd_macros COMMAND test_pffft_float --test-simd)
 
+# The alignment assertions of the public entries, in builds with assertions
+# (skipped elsewhere and outside POSIX systems)
+add_executable(test_align_asserts test_align_asserts.c)
+pffft_target_options(test_align_asserts)
+target_link_libraries(test_align_asserts PRIVATE PFFFT)
+target_include_directories(test_align_asserts PRIVATE ../src)
+if(UNIX)
+    target_compile_definitions(
+        test_align_asserts
+        PRIVATE _DEFAULT_SOURCE=1 _DARWIN_C_SOURCE=1
+    )
+endif()
+add_test(NAME test_align_asserts COMMAND test_align_asserts)
+set_tests_properties(test_align_asserts PROPERTIES SKIP_RETURN_CODE 77)
+
 # The accuracy A/B driver of benchmarks/, built here too so that every
 # configuration compiles and runs it.
 add_executable(test_fft_accuracy ../benchmarks/fft_accuracy.c)

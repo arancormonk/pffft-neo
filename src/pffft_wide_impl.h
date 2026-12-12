@@ -800,6 +800,8 @@ static NEVER_INLINE(void) w8_real_preprocess_ordered(int Ncvec, const v4sf* in, 
 /* reordering and transform drivers (same buffer logic as the 4-lane code) */
 
 W8_ENTRY(void) pffft_w8_zreorder(const PFFFT_Setup* setup, const float* in, float* out, pffft_direction_t direction) {
+    assert(PFFFT_API_ALIGNED(in));
+    assert(PFFFT_API_ALIGNED(out));
     int k, m, Ncvec = setup->Ncvec;
     const v4sf* vin = (const v4sf*)in;
     v4sf* vout = (v4sf*)out;
@@ -1074,6 +1076,9 @@ W8_ENTRY(void)
 
 pffft_w8_transform(const PFFFT_Setup* setup, const float* input, float* output, float* work,
                    pffft_direction_t direction) {
+    assert(PFFFT_API_ALIGNED(input));
+    assert(PFFFT_API_ALIGNED(output));
+    assert(work == NULL || PFFFT_API_ALIGNED(work));
 #if PFFFT_DEPTH_FIRST || PFFFT_SPLIT
     if (setup->df_levels) {
         pffft_w8_transform_scheduled(setup, input, output, (v4sf*)work, direction, 0);
@@ -1089,6 +1094,9 @@ W8_ENTRY(void)
 
 pffft_w8_transform_ordered(const PFFFT_Setup* setup, const float* input, float* output, float* work,
                            pffft_direction_t direction) {
+    assert(PFFFT_API_ALIGNED(input));
+    assert(PFFFT_API_ALIGNED(output));
+    assert(work == NULL || PFFFT_API_ALIGNED(work));
 #if PFFFT_DEPTH_FIRST || PFFFT_SPLIT
     if (setup->df_levels) {
         pffft_w8_transform_scheduled(setup, input, output, (v4sf*)work, direction, 1);
@@ -1113,6 +1121,9 @@ pffft_w8_transform_ordered(const PFFFT_Setup* setup, const float* input, float* 
 W8_ENTRY(void)
 
 pffft_w8_zconvolve_accumulate(const PFFFT_Setup* s, const float* a, const float* b, float* ab, float scaling) {
+    assert(PFFFT_API_ALIGNED(a));
+    assert(PFFFT_API_ALIGNED(b));
+    assert(PFFFT_API_ALIGNED(ab));
     int i, Ncvec = s->Ncvec;
     const v4sf* va = (const v4sf*)a;
     const v4sf* vb = (const v4sf*)b;
@@ -1121,7 +1132,6 @@ pffft_w8_zconvolve_accumulate(const PFFFT_Setup* s, const float* a, const float*
     const float ar0 = a[0], ai0 = a[W8_SIMD_SZ], br0 = b[0], bi0 = b[W8_SIMD_SZ];
     const float abr0 = ab[0], abi0 = ab[W8_SIMD_SZ];
 
-    assert(W8_ALIGNED16(a) && W8_ALIGNED16(b) && W8_ALIGNED16(ab));
     for (i = 0; i < Ncvec; i += 2) {
         v4sf ar, ai, br, bi;
         ar = VLD(va, 2 * i + 0);
@@ -1149,6 +1159,9 @@ pffft_w8_zconvolve_accumulate(const PFFFT_Setup* s, const float* a, const float*
 W8_ENTRY(void)
 
 pffft_w8_zconvolve_scale(const PFFFT_Setup* s, const float* a, const float* b, float* ab, float scaling) {
+    assert(PFFFT_API_ALIGNED(a));
+    assert(PFFFT_API_ALIGNED(b));
+    assert(PFFFT_API_ALIGNED(ab));
     int k, NcvecMulTwo = 2 * s->Ncvec;
     const v4sf* va = (const v4sf*)a;
     const v4sf* vb = (const v4sf*)b;
@@ -1156,7 +1169,6 @@ pffft_w8_zconvolve_scale(const PFFFT_Setup* s, const float* a, const float* b, f
     v4sf vscal = LD_PS1(scaling);
     const float sar = a[0], sai = a[W8_SIMD_SZ], sbr = b[0], sbi = b[W8_SIMD_SZ];
 
-    assert(W8_ALIGNED16(a) && W8_ALIGNED16(b) && W8_ALIGNED16(ab));
     for (k = 0; k < NcvecMulTwo; k += 4) {
         v4sf var, vai, vbr, vbi;
         var = VLD(va, k + 0);
@@ -1182,13 +1194,15 @@ pffft_w8_zconvolve_scale(const PFFFT_Setup* s, const float* a, const float* b, f
 }
 
 W8_ENTRY(void) pffft_w8_zconvolve(const PFFFT_Setup* s, const float* a, const float* b, float* ab) {
+    assert(PFFFT_API_ALIGNED(a));
+    assert(PFFFT_API_ALIGNED(b));
+    assert(PFFFT_API_ALIGNED(ab));
     int k, NcvecMulTwo = 2 * s->Ncvec;
     const v4sf* va = (const v4sf*)a;
     const v4sf* vb = (const v4sf*)b;
     v4sf* vab = (v4sf*)ab;
     const float sar = a[0], sai = a[W8_SIMD_SZ], sbr = b[0], sbi = b[W8_SIMD_SZ];
 
-    assert(W8_ALIGNED16(a) && W8_ALIGNED16(b) && W8_ALIGNED16(ab));
     for (k = 0; k < NcvecMulTwo; k += 4) {
         v4sf var, vai, vbr, vbi;
         var = VLD(va, k + 0);
@@ -1214,6 +1228,8 @@ W8_ENTRY(void) pffft_w8_zconvolve(const PFFFT_Setup* s, const float* a, const fl
 }
 
 W8_ENTRY(int) pffft_w8_zconvert_zp(const PFFFT_Setup* s, const float* in, float* out, float scaling) {
+    assert(PFFFT_API_ALIGNED(in));
+    assert(PFFFT_API_ALIGNED(out));
     int j, nv = s->Ncvec * 2;
     const v4sf* vin = (const v4sf*)in;
     v4sf* vout = (v4sf*)out;
@@ -1222,7 +1238,6 @@ W8_ENTRY(int) pffft_w8_zconvert_zp(const PFFFT_Setup* s, const float* in, float*
     if (s->transform != PFFFT_REAL) {
         return -1;
     }
-    assert(W8_ALIGNED16(in) && W8_ALIGNED16(out));
     {
         /* latch the scaled Nyquist coefficient before zeroing (in may be out);
        it is stored after the vector code, which does not touch float 8 */
@@ -1241,6 +1256,9 @@ W8_ENTRY(int) pffft_w8_zconvert_zp(const PFFFT_Setup* s, const float* in, float*
 }
 
 W8_ENTRY(int) pffft_w8_zconvolve_zp(const PFFFT_Setup* s, const float* x, const float* hzp, float* ab) {
+    assert(PFFFT_API_ALIGNED(x));
+    assert(PFFFT_API_ALIGNED(hzp));
+    assert(PFFFT_API_ALIGNED(ab));
     int j, np = s->Ncvec;
     const v4sf* vx = (const v4sf*)x;
     const v4sf* vh = (const v4sf*)hzp;
@@ -1248,7 +1266,6 @@ W8_ENTRY(int) pffft_w8_zconvolve_zp(const PFFFT_Setup* s, const float* x, const 
     if (s->transform != PFFFT_REAL) {
         return -1;
     }
-    assert(W8_ALIGNED16(x) && W8_ALIGNED16(hzp) && W8_ALIGNED16(ab));
     {
         /* first pair: lane 0 of the imaginary vector is the Nyquist term,
        which multiplies the filter's Nyquist term, not its DC term. It is
