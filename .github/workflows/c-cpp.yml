@@ -24,6 +24,9 @@ jobs:
       - run: tools/quality.sh
         env:
           PFFFT_REQUIRE_ISA_AUDIT: "1"
+          # x86-64 Debug builds with the 4-lane FMA copy: its tests, the
+          # assertion cases included, must run
+          PFFFT_TEST_REQUIRE_V3: "1"
 
   sanitizers:
     name: Linux ASan and UBSan
@@ -36,8 +39,10 @@ jobs:
       - run: cmake --build --preset asan-ubsan-debug --parallel 4
       - run: ctest --preset asan-ubsan-debug --parallel 4
         env:
-          # a Linux Debug job that must run the 8-lane code and its assertions
+          # a Linux Debug job that must run the 8-lane code, the 4-lane FMA
+          # copy and their assertions
           PFFFT_TEST_REQUIRE_WIDE: "1"
+          PFFFT_TEST_REQUIRE_V3: "1"
 
   fft:
     name: ${{ matrix.name }}
@@ -45,14 +50,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: GCC x64, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1"}
+          - {name: GCC x64, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1"}
+          - {name: GCC x64 without prefetching, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64 -DPFFFT_DISABLE_PREFETCH=ON", wide: "1", isa: "1", v3: "1"}
+          - {name: Clang x64, os: ubuntu-24.04, args: "-DCMAKE_C_COMPILER=clang -DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1"}
+          - {name: GCC x64 without a processor name, os: ubuntu-24.04, args: "-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1"}
+          - {name: GCC x86-64-v3, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64-v3", wide: "1", v3_unused: "1"}
           - {name: Clang x64 unfused, os: ubuntu-24.04, args: "-DCMAKE_C_COMPILER=clang -DPFFFT_DISABLE_FMA=ON", wide: "1", isa: "1"}
           - {name: Scalar, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DPFFFT_USE_SCALAR_VECT=OFF", isa: "1"}
           - {name: Four scalar lanes, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF", isa: "1"}
           - {name: Four scalar lanes Debug, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF", config: Debug}
           - {name: Scalar Debug, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DPFFFT_USE_SCALAR_VECT=OFF", config: Debug}
-          - {name: Split limit expression, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_REAL=4096+4096 -DT_SPLIT_LIMIT_EXPECTED=8192'", wide: "1", isa: "1"}
-          - {name: Split limits zero, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL=0 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD=0 -DPFFFT_SPLIT_MAX_BYTES_REAL_INTEL=0 -DPFFFT_SPLIT_MAX_BYTES_REAL_AMD=0'", wide: "1", isa: "1", two_levels: "1"}
+          - {name: Split limit expression, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_REAL=4096+4096 -DT_SPLIT_LIMIT_EXPECTED=8192'", wide: "1", isa: "1", v3: "1"}
+          - {name: Split limits zero, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL=0 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD=0 -DPFFFT_SPLIT_MAX_BYTES_REAL_INTEL=0 -DPFFFT_SPLIT_MAX_BYTES_REAL_AMD=0'", wide: "1", isa: "1", two_levels: "1", v3: "1"}
           - {name: Four scalar lanes contracted, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DCMAKE_C_FLAGS=-march=x86-64-v3 '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG -ffp-contract=fast'"}
           - {name: Linux Arm64, os: ubuntu-24.04-arm, lines: "1"}
           - {name: Linux Arm64 Debug, os: ubuntu-24.04-arm, config: Debug, lines: "1"}
@@ -61,9 +70,10 @@ jobs:
           - {name: Linux Arm64 line stores of split plans without radix 8, os: ubuntu-24.04-arm, args: "'-DCMAKE_C_FLAGS=-DPFFFT_TERMINAL_RADIX8=0 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX=0'", lines: "1"}
           - {name: Linux Arm64 without line stores, os: ubuntu-24.04-arm, args: "-DPFFFT_DISABLE_LINE_STORES=ON"}
           - {name: Apple Arm64, os: macos-latest}
-          - {name: MSVC x64, os: windows-latest, args: "-A x64", wide: "1", isa: "1"}
-          - {name: MSVC x64 LTCG, os: windows-latest, args: "-A x64 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON", wide: "1", isa: "1"}
+          - {name: MSVC x64, os: windows-latest, args: "-A x64", wide: "1", isa: "1", v3: "1"}
+          - {name: MSVC x64 LTCG, os: windows-latest, args: "-A x64 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON", wide: "1", isa: "1", v3: "1"}
           - {name: MSVC x64 Debug, os: windows-latest, args: "-A x64 -DPFFFT_DISABLE_FMA=ON", config: Debug, wide: "1", isa: "1"}
+          - {name: MSVC x64 AVX2, os: windows-latest, args: "-A x64 -DCMAKE_C_FLAGS=/arch:AVX2", wide: "1", v3_unused: "1"}
           - {name: MSVC Arm64, os: windows-11-arm, args: "-A ARM64"}
     runs-on: ${{ matrix.os }}
     steps:
@@ -90,6 +100,13 @@ jobs:
           PFFFT_TEST_REQUIRE_WIDE: ${{ matrix.wide || '0' }}
           # Linux Arm64 builds: the line-store passes must be built and run
           PFFFT_TEST_REQUIRE_LINES: ${{ matrix.lines || '0' }}
+          # builds with the 4-lane FMA transforms: their tests must run
+          PFFFT_TEST_REQUIRE_V3: ${{ matrix.v3 || '0' }}
+          # builds whose baseline code is fused: the 4-lane FMA copy is
+          # built (check_v3_names requires its marker and entries in its
+          # object) and never used (test_pffft_wide); their ISA audit skips
+          # on the library's marker
+          PFFFT_TEST_V3_UNUSED: ${{ matrix.v3_unused || '0' }}
           # baseline x86-64 builds: the ISA audit must run, not skip
           PFFFT_REQUIRE_ISA_AUDIT: ${{ matrix.isa || '0' }}
         run: ctest --test-dir build -C ${{ matrix.config || 'Release' }} --parallel 4 --output-on-failure --no-tests=error
@@ -114,8 +131,8 @@ jobs:
             fi
             tail -n 1 "$out"
           }
-          check real --sizes 2048 --kinds real --backends native,w8,auto
-          check complex --sizes 1920 --kinds complex --backends native
+          check real --sizes 2048 --kinds real --backends native,native-base,native-v3,w8,auto
+          check complex --sizes 1920 --kinds complex --backends native,native-base,native-v3
 
   legacy-x86:
     runs-on: ubuntu-24.04
