@@ -391,14 +391,16 @@ union_load(const float* p) {
 static T_NOINLINE int
 union_output(void) {
     t_small out = {{0}};
-    union_store((v4sf_union*)out.x, 5.0f);
-    return out.x[6] == 5.0f;
+    const float want = 5.0f;
+    union_store((v4sf_union*)out.x, want);
+    return same_bits(&out.x[6], &want, 1);
 }
 
 static T_NOINLINE int
 union_input(void) {
     t_small in = g_small[SRC_SIGNAL];
-    return union_load(in.x) == g_small[SRC_SIGNAL].x[6];
+    const float got = union_load(in.x);
+    return same_bits(&got, &g_small[SRC_SIGNAL].x[6], 1);
 }
 
 /* the schedule the build and the plan allow for a setup */
