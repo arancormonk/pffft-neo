@@ -160,8 +160,9 @@ static const unsigned long long pffft_lines_finalize_min = (unsigned long long)(
 #endif
 
 /* the translation units that compile the transforms again, with other
-   passes, under their own names: pffft_prefetch_tu.c and pffft_lines_tu.c */
-#if defined(PFFFT_PREFETCH_TU_PART) || defined(PFFFT_LINES_TU_PART)
+   passes or another instruction set, under their own names:
+   pffft_prefetch_tu.c, pffft_lines_tu.c and pffft_v3_tu.c */
+#if defined(PFFFT_PREFETCH_TU_PART) || defined(PFFFT_LINES_TU_PART) || defined(PFFFT_V3_TU_PART)
 #define PFFFT_VARIANT_TU_PART 1
 #endif
 
@@ -275,7 +276,143 @@ void pffft_lines_count(int counter);
 #include "pffft_priv_impl.h"
 #endif /* PFFFT_LINES */
 
-#else /* PFFFT_WIDE_TU_PART, PFFFT_PREFETCH_TU_PART, PFFFT_LINES_TU_PART */
+#elif defined(PFFFT_V3_TU_PART)
+/*
+  pffft_v3_tu.c: the transforms of the native 4-lane implementation again,
+  compiled for AVX2 and FMA (PFFFT_V3_BUILT, pffft_wide_config.h): the SSE
+  code VEX-encoded, with fused multiply-adds, which pffft.c's public
+  functions run for a setup with PFFFT_SETUP_V3. Every schedule (breadth
+  first, depth first, split) and the complex finalize and preprocess are
+  compiled here, so that a setup's results do not depend on its schedule
+  more than the native code's do, and zreorder, so that this code calls
+  none of pffft.c's. Setup, convolutions and validation are pffft.c's.
+  Every function gets the prefix pffft_v3_,
+  which tests/check_isa_baseline.py admits only after the CPU check;
+  pffft.c calls these only after pffft_x86_probe_wide() found AVX2 and FMA.
+*/
+#if PFFFT_V3_BUILT
+#if defined(_MSC_VER) && !defined(__clang__)
+#if !defined(__AVX2__)
+#error "pffft_v3_tu.c must be compiled with /arch:AVX2"
+#endif
+/* as in pffft_wide_tu.c: MSVC's inline cosl() and sinl() compiled here
+   could be the copies the linker keeps for pffft.c (no setup code is
+   compiled here; this keeps it so) */
+#define cosl(x) cos(x)
+#define sinl(x) sin(x)
+#endif
+#define SETUP_STRUCT PFFFT_Setup
+#if defined(_MSC_VER) && !defined(__clang__)
+/* wrapped below: MSVC leaves the upper halves of the ymm registers as its
+   code (auto-vectorized loops) left them */
+#define FUNC_TRANSFORM_UNORDRD pffft_v3_transform_body
+#define FUNC_TRANSFORM_ORDERED pffft_v3_transform_ordered_body
+#else
+#define FUNC_TRANSFORM_UNORDRD pffft_v3_transform
+#define FUNC_TRANSFORM_ORDERED pffft_v3_transform_ordered
+#endif
+#define FUNC_TRANSFORM_INTERNAL           pffft_v3_transform_internal
+#define FUNC_ZREORDER                     pffft_v3_zreorder
+#define FUNC_CPLX_FINALIZE                pffft_v3_cplx_finalize
+#define FUNC_CPLX_PREPROCESS              pffft_v3_cplx_preprocess
+#define FUNC_REAL_PREPROCESS_4X4          pffft_v3_real_preprocess_4x4
+#define FUNC_REAL_PREPROCESS              pffft_v3_real_preprocess
+#define FUNC_REAL_FINALIZE_4X4            pffft_v3_real_finalize_4x4
+#define FUNC_REAL_FINALIZE                pffft_v3_real_finalize
+#define FUNC_ALIGNED_MALLOC               pffft_aligned_malloc
+#define FUNC_ALIGNED_FREE                 pffft_aligned_free
+/* the other functions of pffft_priv_impl.h that this file compiles */
+#define pffft_cplx_finalize_ordered       pffft_v3_cplx_finalize_ordered
+#define pffft_cplx_preprocess_ordered     pffft_v3_cplx_preprocess_ordered
+#define pffft_cplx_finalize_df            pffft_v3_cplx_finalize_df
+#define pffft_cplx_preprocess_df          pffft_v3_cplx_preprocess_df
+#define pffft_cplx_finalize_df_ordered    pffft_v3_cplx_finalize_df_ordered
+#define pffft_cplx_preprocess_df_ordered  pffft_v3_cplx_preprocess_df_ordered
+#define pffft_cplx_finalize_split         pffft_v3_cplx_finalize_split
+#define pffft_cplx_finalize_split_ordered pffft_v3_cplx_finalize_split_ordered
+#define pffft_cplx_split_first_fwd        pffft_v3_cplx_split_first_fwd
+#define pffft_cplx_split_first_fwd_ip     pffft_v3_cplx_split_first_fwd_ip
+#define pffft_cplx_split_gather           pffft_v3_cplx_split_gather
+#define pffft_cplx_split_interleave       pffft_v3_cplx_split_interleave
+#define pffft_real_finalize_ordered       pffft_v3_real_finalize_ordered
+#define pffft_real_preprocess_ordered     pffft_v3_real_preprocess_ordered
+#define pffft_real_store_reverse          pffft_v3_real_store_reverse
+#define pffft_real_load_ordered           pffft_v3_real_load_ordered
+#define pffft_df_rev                      pffft_v3_df_rev
+#define pffft_split_store                 pffft_v3_split_store
+#define pffft_transform_real_ordered      pffft_v3_transform_real_ordered
+#define pffft_transform_complex_ordered   pffft_v3_transform_complex_ordered
+#define pffft_transform_complex_inplace   pffft_v3_transform_complex_inplace
+#define pffft_transform_complex_df        pffft_v3_transform_complex_df
+#define pffft_transform_real_split        pffft_v3_transform_real_split
+#define pffft_transform_complex_split     pffft_v3_transform_complex_split
+#define pffft_transform_scheduled         pffft_v3_transform_scheduled
+#define pffft_real_store_ordered          pffft_v3_real_store_ordered
+#define pffft_cplx_split_blocks           pffft_v3_cplx_split_blocks
+#define pffft_transform_unordered_body    pffft_v3_unordered_body
+#define pffft_transform_ordered_body      pffft_v3_ordered_body
+#define reversed_copy                     pffft_v3_reversed_copy
+#define unreversed_copy                   pffft_v3_unreversed_copy
+#define PF_PASS_PREFIX                    pffft_v3_
+#include "pffft_pass_names.h"
+void FUNC_TRANSFORM_UNORDRD(const PFFFT_Setup* setup, const float* input, float* output, float* work,
+                            pffft_direction_t direction);
+void FUNC_TRANSFORM_ORDERED(const PFFFT_Setup* setup, const float* input, float* output, float* work,
+                            pffft_direction_t direction);
+void pffft_v3_transform_internal(const PFFFT_Setup* setup, const float* in, float* out, v4sf* work,
+                                 pffft_direction_t direction, int ordered);
+void pffft_v3_zreorder(const PFFFT_Setup* setup, const float* input, float* output, pffft_direction_t direction);
+void pffft_v3_cplx_finalize(int n, const v4sf* in, v4sf* out, const v4sf* e);
+void pffft_v3_cplx_preprocess(int n, const v4sf* in, v4sf* out, const v4sf* e);
+
+/* everything below is compiled for AVX2 and FMA, as the 8-lane backend
+   (pffft_wide_impl.h); MSVC compiles the whole file so (/arch:AVX2) */
+#include <immintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#elif defined(__clang__)
+#pragma clang attribute push(__attribute__((target("avx2,fma"))), apply_to = function)
+#else
+#pragma GCC push_options
+#pragma GCC target("avx2,fma")
+#endif
+/* the multiply-adds of pf_sse1_float.h, fused: simd/pf_float.h was
+   included before the target was set, so it chose the unfused ones (and a
+   target pragma does not define __FMA__ for Clang). The other operations
+   are built on these (VCPLXMUL, SVCPLXMUL_NEGI, SVMADD). */
+#undef VMADD
+#undef VMSUB
+#undef VMSUBR
+#define VMADD(a, b, c)  _mm_fmadd_ps(a, b, c)
+#define VMSUB(a, b, c)  _mm_fnmadd_ps(a, b, c)
+#define VMSUBR(a, b, c) _mm_fmsub_ps(a, b, c)
+#include "pffft_priv_impl.h"
+#if defined(_MSC_VER) && !defined(__clang__)
+void pffft_v3_transform(const PFFFT_Setup* setup, const float* input, float* output, float* work,
+                        pffft_direction_t direction);
+void pffft_v3_transform_ordered(const PFFFT_Setup* setup, const float* input, float* output, float* work,
+                                pffft_direction_t direction);
+
+void
+pffft_v3_transform(const PFFFT_Setup* setup, const float* input, float* output, float* work,
+                   pffft_direction_t direction) {
+    pffft_v3_transform_body(setup, input, output, work, direction);
+    _mm256_zeroupper();
+}
+
+void
+pffft_v3_transform_ordered(const PFFFT_Setup* setup, const float* input, float* output, float* work,
+                           pffft_direction_t direction) {
+    pffft_v3_transform_ordered_body(setup, input, output, work, direction);
+    _mm256_zeroupper();
+}
+#elif defined(__clang__)
+#pragma clang attribute pop
+#else
+#pragma GCC pop_options
+#endif
+#endif /* PFFFT_V3_BUILT */
+
+#else /* PFFFT_WIDE_TU_PART, PFFFT_PREFETCH_TU_PART, PFFFT_LINES_TU_PART, PFFFT_V3_TU_PART */
 
 /* have code comparable with this definition */
 #define SETUP_STRUCT PFFFT_Setup
@@ -306,6 +443,13 @@ void pffft_native_zconvolve_scale(const PFFFT_Setup* setup, const float* dft_a, 
 void pffft_native_zconvolve(const PFFFT_Setup* setup, const float* dft_a, const float* dft_b, float* dft_ab);
 int pffft_native_zconvert_zp(const PFFFT_Setup* setup, const float* in, float* out, float scaling);
 int pffft_native_zconvolve_zp(const PFFFT_Setup* setup, const float* dft_x, const float* dft_hzp, float* dft_ab);
+#if PFFFT_V3
+/* pffft_v3_tu.c */
+void pffft_v3_transform(const PFFFT_Setup* setup, const float* input, float* output, float* work,
+                        pffft_direction_t direction);
+void pffft_v3_transform_ordered(const PFFFT_Setup* setup, const float* input, float* output, float* work,
+                                pffft_direction_t direction);
+#endif
 #if PFFFT_PREFETCH
 /* pffft_prefetch_tu.c */
 void pffft_native_transform_pf(const PFFFT_Setup* setup, const float* input, float* output, float* work,
@@ -417,7 +561,19 @@ pffft_backend_schedule(int backend) {
 /* the flags added to a PFFFT_BACKEND_* backend */
 #define PFFFT_BACKEND_MODIFIERS                                                                                        \
     (PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH | PFFFT_BACKEND_NO_PREFETCH      \
-     | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_LINES | PFFFT_BACKEND_NO_LINES)
+     | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_LINES | PFFFT_BACKEND_NO_LINES | PFFFT_BACKEND_V3  \
+     | PFFFT_BACKEND_NO_V3)
+
+/* the request of the PFFFT_BACKEND_V3 flags: 1 forced on, -1 off, 0 as
+   pffft_new_setup() picks it; -2 for a contradictory request (NULL) */
+static int
+pffft_backend_v3(int backend) {
+    const int v3 = (backend & PFFFT_BACKEND_V3) != 0, no_v3 = (backend & PFFFT_BACKEND_NO_V3) != 0;
+    if (v3 && (no_v3 || (backend & ~PFFFT_BACKEND_MODIFIERS) == PFFFT_BACKEND_W8)) {
+        return -2;
+    }
+    return v3 ? 1 : no_v3 ? -1 : 0;
+}
 
 /* the prefetch mode of the PFFFT_BACKEND_* flags: 1 forced on, -1 off, 0
    as pffft_new_setup() picks it */
@@ -429,6 +585,56 @@ pffft_backend_prefetch(int backend) {
 int
 pffft_internal_prefetch_passes(const PFFFT_Setup* setup) {
     return (setup->kind & PFFFT_SETUP_PF) != 0;
+}
+
+int
+pffft_internal_has_prefetch(void) {
+    return PFFFT_PREFETCH;
+}
+
+#if defined(PFFFT_V3_TU)
+/* what pffft_v3_tu.c compiled (it has no function where it compiles no
+   copy), as its data says where pffft.c uses the copy (PFFFT_V3). Where
+   pffft.c does not, nothing of the unit is referenced, so that a static
+   link leaves it out: the same configuration decides (PFFFT_V3_BUILT),
+   built but unused where pffft.c's baseline code is fused; without the
+   8-lane backend's configuration nothing (the tests' scalar copies of
+   pffft.c are not linked with it) */
+#if PFFFT_V3
+extern const int pffft_v3_tu_built;
+#endif
+int
+pffft_internal_v3_unit_built(void) {
+#if PFFFT_V3
+    return pffft_v3_tu_built;
+#else
+    return PFFFT_V3_BUILT;
+#endif
+}
+#endif
+
+#if PFFFT_V3 && defined(_MSC_VER)
+/* pffft.c uses the 4-lane FMA copy: the instruction audit of MSVC images
+   requires the copy's entries where the image holds this marker
+   (tests/isa_audit.cmake, --require-if-v3), kept by the linker as
+   pffft_common.c's ISA marker is */
+extern const char pffft_v3_used_marker[];
+const char pffft_v3_used_marker[] = "pffft-v3-copy:used";
+#pragma comment(linker, "/include:pffft_v3_used_marker")
+#endif
+
+int
+pffft_internal_baseline_fma(void) {
+#if defined(PFFFT_X86_HAVE_FMA)
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+int
+pffft_internal_x86_probe(void) {
+    return PFFFT_WIDE;
 }
 
 #if !PFFFT_WIDE
@@ -477,6 +683,11 @@ pffft_internal_line_store_calls(int counter) {
 int
 pffft_internal_line_store_hooks(void) {
     return PFFFT_LINES_HOOKS;
+}
+
+int
+pffft_internal_v3_passes(const PFFFT_Setup* setup) {
+    return (setup->kind & PFFFT_SETUP_V3) != 0;
 }
 
 #if defined(__GNUC__)
@@ -553,9 +764,11 @@ pffft_arm_split_kind(int cls) {
     return cls == PFFFT_ARM_CLASS_A53 ? PFFFT_SPLIT_CPU_ARM_A53 : PFFFT_SPLIT_CPU_OTHER;
 }
 
-/* the split limits' kind of this system (pffft_arm_this_class()) */
+/* the split limits' kind of this system (pffft_arm_this_class()); ctx is
+   not used */
 static int
-pffft_arm_split_probe(void) {
+pffft_arm_split_probe(const void* ctx) {
+    (void)ctx;
     return pffft_arm_split_kind(pffft_arm_this_class());
 }
 #endif
@@ -732,7 +945,7 @@ pffft_split_plan(int N, pffft_transform_t transform, int lanes, int* first, int*
 
 /* the split limit of a setup of N on 'lanes' lanes: 'limit' if given, else
    that of the CPU's kind among kinds[0] .. kinds[count - 1] (count 2 or
-   3). *kind is that kind if known (>= 0); else probe() finds it, but only
+   3). *kind is that kind if known (>= 0); else probe(ctx) finds it, but only
    where the kinds can give the setup different split levels: not with
    PFFFT_SPLIT 0, nor for another mode than PFFFT_SPLIT_AUTO, nor where the
    limits agree, nor where they decide the same for the array and for a
@@ -741,7 +954,7 @@ pffft_split_plan(int N, pffft_transform_t transform, int lanes, int* first, int*
    (pffft_setup_valid()). */
 static unsigned long long
 pffft_split_limit_for(int N, pffft_transform_t transform, int lanes, int split, const pffft_split_limit* limit,
-                      const int* kinds, int count, int* kind, int (*probe)(void)) {
+                      const int* kinds, int count, int* kind, int (*probe)(const void*), const void* ctx) {
     const unsigned long long l0 = pffft_split_max_bytes(transform, kinds[0]);
     const unsigned long long l1 = pffft_split_max_bytes(transform, kinds[1]);
     const unsigned long long l2 = count > 2 ? pffft_split_max_bytes(transform, kinds[2]) : l1;
@@ -769,12 +982,13 @@ pffft_split_limit_for(int N, pffft_transform_t transform, int lanes, int split, 
             return l0;
         }
     }
-    *kind = probe();
+    *kind = probe(ctx);
     return pffft_split_max_bytes(transform, *kind);
 #else
     (void)N;
     (void)lanes;
     (void)probe;
+    (void)ctx;
     return l0;
 #endif
 }
@@ -816,31 +1030,33 @@ pffft_x86_cpuid(void* ctx, unsigned leaf, unsigned subleaf, unsigned* r) {
 #endif
 }
 
-/* a setup of the native implementation, with PFFFT_SETUP_PF as
-   'prefetch' (pffft_backend_prefetch()) asks */
+/* a setup of the native implementation, with PFFFT_SETUP_V3 if 'v3'
+   (pffft_x86_v3_select()), else with PFFFT_SETUP_PF as 'prefetch'
+   (pffft_backend_prefetch()) asks; ops reads the CPU */
 static PFFFT_Setup*
 pffft_native_setup(int N, pffft_transform_t transform, int depth_first, int split, unsigned long long split_max_bytes,
-                   int prefetch) {
+                   int prefetch, int v3, const pffft_x86_cpu_ops* ops) {
     PFFFT_Setup* s = pffft_native_new_setup(N, transform, depth_first, split, split_max_bytes);
+#if PFFFT_V3
+    if (s && v3) {
+        s->kind |= PFFFT_SETUP_V3; /* without prefetches */
+        return s;
+    }
+#else
+    (void)v3;
+#endif
 #if PFFFT_PREFETCH
     /* depth-first setups run other passes (pffft_passes_impl.h); split
        ones prefetch as the others do */
-    if (s && prefetch >= 0 && s->df_levels <= 0) {
-        if (prefetch > 0) {
-            s->kind |= PFFFT_SETUP_PF;
-        } else {
-            pffft_x86_cpu_ops ops;
-            ops.cpuid = pffft_x86_cpuid;
-            ops.xgetbv = NULL; /* not needed */
-            ops.ctx = NULL;
-            if (pffft_x86_prefetch_passes(&ops, 2 * (unsigned long long)s->Ncvec * sizeof(v4sf),
-                                          transform == PFFFT_REAL)) {
-                s->kind |= PFFFT_SETUP_PF;
-            }
-        }
+    if (s && prefetch >= 0 && s->df_levels <= 0
+        && (prefetch > 0
+            || pffft_x86_prefetch_passes(ops, 2 * (unsigned long long)s->Ncvec * sizeof(v4sf),
+                                         transform == PFFFT_REAL))) {
+        s->kind |= PFFFT_SETUP_PF;
     }
 #else
     (void)prefetch;
+    (void)ops;
 #endif
     return s;
 }
@@ -867,20 +1083,25 @@ pffft_x86_xgetbv(void* ctx, unsigned index) {
 #define PFFFT_W8_NEED_FMA 1
 #endif
 
-/* -1 if the CPU cannot run the 8-lane backend, else its PFFFT_X86_WIDE_*
-   class with the build options applied; *l2 receives the L2 size the
-   inferred class needs (0 otherwise or when unknown), *vendor the
-   PFFFT_X86_VENDOR_* of the CPU in either case */
+/* the CPU itself; pffft_new_setup_with() reads it through a cache
+   (pffft_x86_cache_ops()) */
+static void
+pffft_x86_this_cpu(pffft_x86_cpu_ops* ops) {
+    ops->cpuid = pffft_x86_cpuid;
+    ops->xgetbv = pffft_x86_xgetbv;
+    ops->ctx = NULL;
+}
+
+/* -1 if the CPU that ops reads cannot run the 8-lane backend, else its
+   PFFFT_X86_WIDE_* class with the build options applied; *l2 receives the
+   L2 size the inferred class needs (0 otherwise or when unknown), *vendor
+   the PFFFT_X86_VENDOR_* of the CPU in either case */
 static int
-pffft_wide_cpu_class(unsigned long long* l2, int* vendor) {
-    pffft_x86_cpu_ops ops;
+pffft_wide_cpu_class_of(const pffft_x86_cpu_ops* ops, unsigned long long* l2, int* vendor) {
     pffft_x86_cpu_id id;
     int cls;
-    ops.cpuid = pffft_x86_cpuid;
-    ops.xgetbv = pffft_x86_xgetbv;
-    ops.ctx = NULL;
     *l2 = 0;
-    cls = pffft_x86_probe_wide(&ops, PFFFT_W8_NEED_FMA, &id);
+    cls = pffft_x86_probe_wide(ops, PFFFT_W8_NEED_FMA, &id);
     *vendor = id.vendor;
     if (!cls) {
         return -1;
@@ -897,22 +1118,49 @@ pffft_wide_cpu_class(unsigned long long* l2, int* vendor) {
     }
 #endif
     if (cls == PFFFT_X86_WIDE_INFERRED) {
-        *l2 = pffft_x86_l2_bytes(&ops, &id);
+        *l2 = pffft_x86_l2_bytes(ops, &id);
     }
 #endif
     return cls;
 }
 
-/* the PFFFT_X86_VENDOR_* of this CPU */
+/* the PFFFT_X86_VENDOR_* of the CPU that ops reads */
 static int
-pffft_x86_this_vendor(void) {
-    pffft_x86_cpu_ops ops;
+pffft_x86_vendor_of(const pffft_x86_cpu_ops* ops) {
     pffft_x86_cpu_id id;
-    ops.cpuid = pffft_x86_cpuid;
-    ops.xgetbv = pffft_x86_xgetbv;
-    ops.ctx = NULL;
-    (void)pffft_x86_probe_wide(&ops, PFFFT_W8_NEED_FMA, &id);
+    (void)pffft_x86_probe_wide(ops, PFFFT_W8_NEED_FMA, &id);
     return id.vendor;
+}
+
+/* the PFFFT_X86_VENDOR_* of the CPU that ops (a pffft_x86_cpu_ops) reads,
+   as pffft_split_limit_for() probes it */
+static int
+pffft_x86_split_probe(const void* ops) {
+    return pffft_x86_vendor_of((const pffft_x86_cpu_ops*)ops);
+}
+
+int
+pffft_internal_v3_available(void) {
+#if PFFFT_V3
+    pffft_x86_cpu_ops ops;
+    pffft_x86_this_cpu(&ops);
+    return pffft_x86_probe_wide(&ops, 1, NULL);
+#else
+    return 0;
+#endif
+}
+
+int
+pffft_internal_v3_limits(unsigned long long* min_bytes, unsigned long long* max_bytes) {
+#if PFFFT_V3
+    *min_bytes = pffft_x86_v3_min_bytes;
+    *max_bytes = pffft_x86_v3_max_bytes;
+    return 1;
+#else
+    *min_bytes = 0;
+    *max_bytes = 0;
+    return 0;
+#endif
 }
 
 /* depth_first for a 4-lane setup of N, by the threshold of the CPU's
@@ -920,13 +1168,13 @@ pffft_x86_this_vendor(void) {
    if the CPU has not been probed yet; then it is, if the decision depends
    on it: the default schedule of a complex setup between the smallest and
    the largest threshold, at a size that the 8-lane backend supports.
-   pffft_wide_cpu_class() has probed those already, unless the 4-lane
+   pffft_wide_cpu_class_of() has probed those already, unless the 4-lane
    backend was forced. The other sizes keep the other schedule: with N not
    a multiple of 64, N / 4 has two or three factors 2, so the plan has one
    radix-4 pass at most, and where that comes first, the plan is 4 or 4,
    6, too short for the depth-first schedule (cfft_df_top()). */
 static int
-pffft_native_df(int N, pffft_transform_t transform, int depth_first, int* vendor) {
+pffft_native_df(int N, pffft_transform_t transform, int depth_first, int* vendor, const pffft_x86_cpu_ops* ops) {
     if (!PFFFT_DEPTH_FIRST || depth_first != PFFFT_DF_AUTO || transform != PFFFT_COMPLEX || N <= 0) {
         return depth_first;
     }
@@ -944,7 +1192,7 @@ pffft_native_df(int N, pffft_transform_t transform, int depth_first, int* vendor
         if (bytes >= intel && bytes >= amd && bytes >= other) {
             return depth_first;
         }
-        *vendor = pffft_x86_this_vendor();
+        *vendor = pffft_x86_vendor_of(ops);
     }
     return pffft_df_by_size(N, transform, depth_first, pffft_df_min_bytes_native(*vendor));
 }
@@ -958,29 +1206,42 @@ pffft_native_df(int N, pffft_transform_t transform, int depth_first, int* vendor
    'limit' if given, else by the limit of the CPU's vendor
    (pffft_split_limit_for()), which *max_bytes receives (for a second
    level). *vendor: PFFFT_X86_VENDOR_*, or -1 if the CPU has not been
-   probed yet; then it is, if the vendor can change the split. */
+   probed yet; then ops reads it, if the vendor can change the split. */
 static int
 pffft_x86_split(int N, pffft_transform_t transform, int lanes, int split, const pffft_split_limit* limit, int* vendor,
-                unsigned long long* max_bytes) {
+                const pffft_x86_cpu_ops* ops, unsigned long long* max_bytes) {
     static const int kinds[3] = {PFFFT_SPLIT_CPU_OTHER, PFFFT_SPLIT_CPU_INTEL, PFFFT_SPLIT_CPU_AMD};
-    *max_bytes = pffft_split_limit_for(N, transform, lanes, split, limit, kinds, 3, vendor, pffft_x86_this_vendor);
+    *max_bytes = pffft_split_limit_for(N, transform, lanes, split, limit, kinds, 3, vendor, pffft_x86_split_probe, ops);
     return pffft_split_by_size(N, transform, split, *max_bytes);
 }
 
+/* cpu: the pffft_x86_cpu_ops that read the CPU, or NULL for this one */
 static PFFFT_Setup*
-pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pffft_split_limit* limit) {
+pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pffft_split_limit* limit, const void* cpu) {
     const int depth_first = pffft_backend_schedule(backend), prefetch = pffft_backend_prefetch(backend);
+    const int v3_request = pffft_backend_v3(backend);
     int split = pffft_backend_split(backend);
     int vendor = -1; /* PFFFT_X86_VENDOR_* once the CPU is probed */
     unsigned long long max_bytes;
-    int df;
-    if (!pffft_setup_valid(N, transform)) {
+    int df, v3 = 0;
+    /* the CPU, each value read once for all the decisions of this setup */
+    pffft_x86_cpu_ops this_cpu, ops;
+    pffft_x86_cpuid_cache cache;
+    if (!pffft_setup_valid(N, transform) || v3_request == -2 || (!PFFFT_V3 && v3_request > 0)) {
         return NULL; /* before the CPU probes */
     }
+    if (!cpu) {
+        pffft_x86_this_cpu(&this_cpu);
+        cpu = &this_cpu;
+    }
+    pffft_x86_cache_ops((const pffft_x86_cpu_ops*)cpu, &cache, &ops);
     backend &= ~PFFFT_BACKEND_MODIFIERS;
+    if (v3_request > 0) {
+        backend = PFFFT_BACKEND_NATIVE; /* PFFFT_BACKEND_AUTO too */
+    }
     if (backend != PFFFT_BACKEND_NATIVE) {
         unsigned long long l2 = 0;
-        const int cls = pffft_wide_supports(N, transform) ? pffft_wide_cpu_class(&l2, &vendor) : -1;
+        const int cls = pffft_wide_supports(N, transform) ? pffft_wide_cpu_class_of(&ops, &l2, &vendor) : -1;
         const int w8_df = pffft_df_by_size(N, transform, depth_first, PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE);
         int w8 = cls >= 0 && backend == PFFFT_BACKEND_W8;
 #if defined(PFFFT_WIDE_ALL_SIZES)
@@ -992,13 +1253,21 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
         }
         if (w8 || (cls >= 0 && pffft_wide_default(N, transform, cls, l2))) {
             /* an allocation failure is reported, not retried with the other backend */
-            split = pffft_x86_split(N, transform, 8, split, limit, &vendor, &max_bytes);
+            split = pffft_x86_split(N, transform, 8, split, limit, &vendor, &ops, &max_bytes);
             return pffft_w8_new_setup(N, transform, w8_df, split, max_bytes);
         }
     }
-    df = pffft_native_df(N, transform, depth_first, &vendor);
-    split = pffft_x86_split(N, transform, 4, split, limit, &vendor, &max_bytes);
-    return pffft_native_setup(N, transform, df, split, max_bytes, prefetch);
+#if PFFFT_V3
+    /* the arithmetic first, whatever the schedule */
+    v3 =
+        pffft_x86_v3_select(&ops, pffft_array_bytes(N, transform), transform == PFFFT_REAL, v3_request, PFFFT_PREFETCH);
+    if (v3 < 0) {
+        return NULL;
+    }
+#endif
+    df = pffft_native_df(N, transform, depth_first, &vendor, &ops);
+    split = pffft_x86_split(N, transform, 4, split, limit, &vendor, &ops, &max_bytes);
+    return pffft_native_setup(N, transform, df, split, max_bytes, prefetch, v3, &ops);
 }
 
 void
@@ -1017,8 +1286,22 @@ pffft_transform(const PFFFT_Setup* setup, const float* input, float* output, flo
     if (PFFFT_UNLIKELY(setup->kind != PFFFT_SETUP_KIND_NATIVE)) {
         if (setup->kind == PFFFT_SETUP_KIND_W8) {
             pffft_w8_transform(setup, input, output, work, direction);
+#if PFFFT_V3
+        } else if (setup->kind & PFFFT_SETUP_V3) {
+            pffft_v3_transform(setup, input, output, work, direction);
+#endif
         } else {
             pffft_native_transform_pf(setup, input, output, work, direction); /* PFFFT_SETUP_PF */
+        }
+    } else {
+        pffft_native_transform(setup, input, output, work, direction);
+    }
+#elif PFFFT_V3
+    if (PFFFT_UNLIKELY(setup->kind != PFFFT_SETUP_KIND_NATIVE)) {
+        if (setup->kind == PFFFT_SETUP_KIND_W8) {
+            pffft_w8_transform(setup, input, output, work, direction);
+        } else {
+            pffft_v3_transform(setup, input, output, work, direction); /* PFFFT_SETUP_V3 */
         }
     } else {
         pffft_native_transform(setup, input, output, work, direction);
@@ -1043,8 +1326,22 @@ pffft_transform_ordered(const PFFFT_Setup* setup, const float* input, float* out
     if (PFFFT_UNLIKELY(setup->kind != PFFFT_SETUP_KIND_NATIVE)) {
         if (setup->kind == PFFFT_SETUP_KIND_W8) {
             pffft_w8_transform_ordered(setup, input, output, work, direction);
+#if PFFFT_V3
+        } else if (setup->kind & PFFFT_SETUP_V3) {
+            pffft_v3_transform_ordered(setup, input, output, work, direction);
+#endif
         } else {
             pffft_native_transform_ordered_pf(setup, input, output, work, direction); /* PFFFT_SETUP_PF */
+        }
+    } else {
+        pffft_native_transform_ordered(setup, input, output, work, direction);
+    }
+#elif PFFFT_V3
+    if (PFFFT_UNLIKELY(setup->kind != PFFFT_SETUP_KIND_NATIVE)) {
+        if (setup->kind == PFFFT_SETUP_KIND_W8) {
+            pffft_w8_transform_ordered(setup, input, output, work, direction);
+        } else {
+            pffft_v3_transform_ordered(setup, input, output, work, direction); /* PFFFT_SETUP_V3 */
         }
     } else {
         pffft_native_transform_ordered(setup, input, output, work, direction);
@@ -1113,6 +1410,20 @@ pffft_zconvolve_zp(const PFFFT_Setup* setup, const float* dft_x, const float* df
 
 #else /* PFFFT_WIDE */
 
+/* without the 8-lane backend's CPU probe no 4-lane FMA transforms
+   (PFFFT_V3) */
+int
+pffft_internal_v3_available(void) {
+    return 0;
+}
+
+int
+pffft_internal_v3_limits(unsigned long long* min_bytes, unsigned long long* max_bytes) {
+    *min_bytes = 0;
+    *max_bytes = 0;
+    return 0;
+}
+
 /* without the 8-lane backend's CPU probe no prefetching passes either
    (PFFFT_PREFETCH) */
 static PFFFT_Setup*
@@ -1122,16 +1433,19 @@ pffft_native_setup(int N, pffft_transform_t transform, int depth_first, int spli
     return pffft_native_new_setup(N, transform, depth_first, split, split_max_bytes);
 }
 
+/* cpu: not used (no x86 CPU probe) */
 static PFFFT_Setup*
-pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pffft_split_limit* limit) {
+pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pffft_split_limit* limit, const void* cpu) {
     const int depth_first = pffft_backend_schedule(backend), prefetch = pffft_backend_prefetch(backend);
     const int lines = pffft_backend_lines(backend);
     int split = pffft_backend_split(backend);
     /* the values of other CPUs, unless the probe finds a class */
     unsigned long long df_min_bytes = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES);
     unsigned long long max_bytes;
-    backend &= ~PFFFT_BACKEND_MODIFIERS;
-    if (backend == PFFFT_BACKEND_W8 || !pffft_setup_valid(N, transform)) {
+    (void)cpu;
+    /* no 4-lane FMA transforms without the 8-lane backend (PFFFT_V3) */
+    if ((backend & ~PFFFT_BACKEND_MODIFIERS) == PFFFT_BACKEND_W8 || pffft_backend_v3(backend) == -2
+        || (backend & PFFFT_BACKEND_V3) || !pffft_setup_valid(N, transform)) {
         return NULL; /* (a size without a plan, as 2^27, before the CPU probe) */
     }
 #if PFFFT_ARM_CPU_PROBE
@@ -1150,14 +1464,14 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
         }
 #endif
         /* the split limit of the class, where it changes the split */
-        max_bytes = pffft_split_limit_for(N, transform, 4, split, limit, kinds, 2, &kind, pffft_arm_split_probe);
+        max_bytes = pffft_split_limit_for(N, transform, 4, split, limit, kinds, 2, &kind, pffft_arm_split_probe, NULL);
     }
 #else
     {
         /* no CPU probe: the limit of other CPUs */
         static const int kinds[2] = {PFFFT_SPLIT_CPU_OTHER, PFFFT_SPLIT_CPU_OTHER};
         int kind = PFFFT_SPLIT_CPU_OTHER;
-        max_bytes = pffft_split_limit_for(N, transform, 4, split, limit, kinds, 2, &kind, NULL);
+        max_bytes = pffft_split_limit_for(N, transform, 4, split, limit, kinds, 2, &kind, NULL, NULL);
     }
 #endif
     split = pffft_split_by_size(N, transform, split, max_bytes);
@@ -1185,7 +1499,13 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
 PFFFT_Setup*
 pffft_internal_new_setup(int N, pffft_transform_t transform, int backend) {
     const pffft_split_limit cpu = {0, 0};
-    return pffft_new_setup_with(N, transform, backend, &cpu);
+    return pffft_new_setup_with(N, transform, backend, &cpu, NULL);
+}
+
+PFFFT_Setup*
+pffft_internal_new_setup_cpu(int N, pffft_transform_t transform, int backend, const void* cpu) {
+    const pffft_split_limit limit = {0, 0};
+    return pffft_new_setup_with(N, transform, backend, &limit, cpu);
 }
 
 PFFFT_Setup*
@@ -1193,7 +1513,7 @@ pffft_internal_new_setup_split(int N, pffft_transform_t transform, int backend, 
     pffft_split_limit limit;
     limit.given = 1;
     limit.max_bytes = max_bytes;
-    return pffft_new_setup_with(N, transform, backend, &limit);
+    return pffft_new_setup_with(N, transform, backend, &limit, NULL);
 }
 
 PFFFT_Setup*

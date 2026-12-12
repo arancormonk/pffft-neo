@@ -19,6 +19,11 @@
 #ifndef PFFFT_CPU_X86_H
 #define PFFFT_CPU_X86_H
 
+/* for thresholds a build may give with ULLONG_MAX or UINT64_C(), as
+   pffft_pass_config.h's (PFFFT_X86_V3_MIN_BYTES, PFFFT_X86_V3_MAX_BYTES) */
+#include <limits.h>
+#include <stdint.h>
+
 /* MSVC with the 8-lane backend in pffft_wide_tu.c (see pffft.c) */
 #if defined(PFFFT_WIDE_TU) && defined(_MSC_VER) && !defined(__clang__) && !defined(PFFFT_WIDE_SEPARATE)
 #define PFFFT_WIDE_SEPARATE 1
@@ -473,6 +478,142 @@ pffft_x86_wide_class(const pffft_x86_cpu_id* id) {
     }
 #undef PFFFT_X86_COUNT
     return PFFFT_X86_WIDE_OFF;
+}
+
+/*
+  The 4-lane transforms compiled for AVX2 and FMA (PFFFT_V3, pffft_v3_tu.c)
+  for a 4-lane setup whose arrays have 'bytes' bytes each: 1 if
+  pffft_new_setup() uses them, 0 if not, -1 if they were asked for and the
+  CPU cannot run them. request: 1 forced on, -1 off, 0 by the rule below;
+  prefetch: whether the build has the prefetching passes (PFFFT_PREFETCH).
+  Decided apart from the schedule (depth first, split, prefetching), so
+  that no schedule changes a setup's arithmetic: a setup that runs them
+  does not prefetch, and one that does not is as before.
+
+  Measured against the SSE code on a Ryzen 9 5950X (Zen 3, Vermeer) and a
+  Xeon E5-2697 v3 (Haswell-EP): 3 to 20% faster from 512 bytes per array
+  on; below, the call into pffft_v3_tu.c costs about what FMA saves (with
+  GCC on the Xeon, unordered transforms of 96 real points took 0.7 to 2.5%
+  longer, of 48 complex points up to 0.5%, and of 32 real or 16 and 32
+  complex points up to 13%); on Haswell without prefetching they were 3 to
+  5% slower out of the caches. So, where the CPU passes the check of the
+  8-lane backend with FMA: from PFFFT_X86_V3_MIN_BYTES on; at every larger
+  size on the measured Zen 3 desktop class; elsewhere, the unmeasured CPUs
+  included, below PFFFT_X86_V3_MAX_BYTES and where the SSE code would not
+  prefetch by default (pffft_x86_prefetch_passes(), in builds that have the
+  prefetching passes: 'prefetch'). The class is the CPU's own (pffft_x86_wide_class()),
+  not the one the 8-lane research builds substitute
+  (PFFFT_WIDE_UNKNOWN_CPUS, PFFFT_WIDE_INFERRED). Below the minimum the CPU
+  is not read at all.
+*/
+#if !defined(PFFFT_V3) || PFFFT_V3 /* the tests include this file without it */
+#ifndef PFFFT_X86_V3_MIN_BYTES
+#define PFFFT_X86_V3_MIN_BYTES 512u /* real 128, complex 64 points */
+#endif
+#ifndef PFFFT_X86_V3_MAX_BYTES
+#define PFFFT_X86_V3_MAX_BYTES 16384u /* real 4096, complex 2048 points: not those */
+#endif
+/* the thresholds as variables, so that any value a build gives them (0
+   included) compiles without a warning about a comparison that is always
+   true or false */
+static const unsigned long long pffft_x86_v3_min_bytes = (unsigned long long)(PFFFT_X86_V3_MIN_BYTES);
+static const unsigned long long pffft_x86_v3_max_bytes = (unsigned long long)(PFFFT_X86_V3_MAX_BYTES);
+
+/* the rule with the thresholds given (the tests pass the library's:
+   pffft_internal_v3_limits()) */
+static int
+pffft_x86_v3_select_within(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int real, int request, int prefetch,
+                           unsigned long long min_bytes, unsigned long long max_bytes) {
+    pffft_x86_cpu_id id;
+    if (request < 0 || (request == 0 && bytes < min_bytes)) {
+        return 0;
+    }
+    if (!pffft_x86_probe_wide(ops, 1, &id)) {
+        return request > 0 ? -1 : 0;
+    }
+    if (request > 0 || pffft_x86_wide_class(&id) == PFFFT_X86_WIDE_ZEN3_DESKTOP) {
+        return 1;
+    }
+    if (bytes >= max_bytes) {
+        return 0;
+    }
+#if !defined(PFFFT_PREFETCH) || PFFFT_PREFETCH
+    return !prefetch || !pffft_x86_prefetch_passes(ops, bytes, real);
+#else
+    (void)real; /* without the prefetching passes (prefetch is 0) */
+    (void)prefetch;
+    return 1;
+#endif
+}
+
+static int
+pffft_x86_v3_select(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int real, int request, int prefetch) {
+    return pffft_x86_v3_select_within(ops, bytes, real, request, prefetch, pffft_x86_v3_min_bytes,
+                                      pffft_x86_v3_max_bytes);
+}
+#endif
+
+/* A pffft_x86_cpu_ops whose CPUID and XGETBV keep the values they read, so
+   that the decisions of one setup (8 lanes, the 4-lane FMA transforms,
+   prefetching, the vendor's thresholds) read each leaf once. The values
+   are kept for one pffft_new_setup() call only. */
+#define PFFFT_X86_CPUID_CACHE 48 /* the leaves a setup reads, leaf 4's subleaves included */
+
+typedef struct {
+    const pffft_x86_cpu_ops* ops; /* the instructions themselves */
+    int count, have_xcr0;
+    unsigned leaf[PFFFT_X86_CPUID_CACHE], subleaf[PFFFT_X86_CPUID_CACHE], regs[PFFFT_X86_CPUID_CACHE][4];
+    unsigned long long xcr0;
+} pffft_x86_cpuid_cache;
+
+static void
+pffft_x86_cached_cpuid(void* ctx, unsigned leaf, unsigned subleaf, unsigned* r) {
+    pffft_x86_cpuid_cache* c = (pffft_x86_cpuid_cache*)ctx;
+    int k;
+    for (k = 0; k < c->count; ++k) {
+        if (c->leaf[k] == leaf && c->subleaf[k] == subleaf) {
+            r[0] = c->regs[k][0];
+            r[1] = c->regs[k][1];
+            r[2] = c->regs[k][2];
+            r[3] = c->regs[k][3];
+            return;
+        }
+    }
+    c->ops->cpuid(c->ops->ctx, leaf, subleaf, r);
+    if (c->count < PFFFT_X86_CPUID_CACHE) {
+        k = c->count++;
+        c->leaf[k] = leaf;
+        c->subleaf[k] = subleaf;
+        c->regs[k][0] = r[0];
+        c->regs[k][1] = r[1];
+        c->regs[k][2] = r[2];
+        c->regs[k][3] = r[3];
+    }
+}
+
+static unsigned long long
+pffft_x86_cached_xgetbv(void* ctx, unsigned index) {
+    pffft_x86_cpuid_cache* c = (pffft_x86_cpuid_cache*)ctx;
+    if (index != 0) {
+        return c->ops->xgetbv(c->ops->ctx, index);
+    }
+    if (!c->have_xcr0) {
+        c->xcr0 = c->ops->xgetbv(c->ops->ctx, 0);
+        c->have_xcr0 = 1;
+    }
+    return c->xcr0;
+}
+
+/* *cached: ops that keep what 'ops' read, in *cache */
+static void
+pffft_x86_cache_ops(const pffft_x86_cpu_ops* ops, pffft_x86_cpuid_cache* cache, pffft_x86_cpu_ops* cached) {
+    cache->ops = ops;
+    cache->count = 0;
+    cache->have_xcr0 = 0;
+    cache->xcr0 = 0;
+    cached->cpuid = pffft_x86_cached_cpuid;
+    cached->xgetbv = pffft_x86_cached_xgetbv;
+    cached->ctx = cache;
 }
 
 #endif /* PFFFT_CPU_X86_H */

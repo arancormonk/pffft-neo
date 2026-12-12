@@ -39,7 +39,9 @@ PFFFT_EXPORT int validate_pffft_simd_ex(FILE* out);
    transform size where the build has the prefetching passes (x86-64, SSE).
    PFFFT_BACKEND_PREFETCH makes the passes prefetch, at any size and on any
    CPU; PFFFT_BACKEND_NO_PREFETCH never. No effect on the results, nor on
-   8-lane setups, depth-first ones, nor in builds without them. */
+   8-lane setups, depth-first ones, setups of the 4-lane FMA transforms
+   (PFFFT_BACKEND_V3), nor in builds without them: tests of the prefetching
+   passes add PFFFT_BACKEND_NO_V3. */
 #define PFFFT_BACKEND_PREFETCH      0x400
 #define PFFFT_BACKEND_NO_PREFETCH   0x800
 
@@ -67,6 +69,18 @@ PFFFT_EXPORT int validate_pffft_simd_ex(FILE* out);
    on the results, nor in builds without them. */
 #define PFFFT_BACKEND_LINES         0x10000
 #define PFFFT_BACKEND_NO_LINES      0x20000
+/* added to a backend: whether a 4-lane setup runs the transforms compiled
+   for AVX2 and FMA (pffft_v3_tu.c), which pffft_new_setup() picks from the
+   CPU and the array size where the build has them (x86-64, SSE, with the
+   8-lane backend, not PFFFT_DISABLE_FMA). PFFFT_BACKEND_V3 makes a 4-lane
+   setup use them at any size, and with PFFFT_BACKEND_AUTO leaves out the
+   8-lane backend; NULL where the CPU or the build lacks them.
+   PFFFT_BACKEND_NO_V3 never uses them (the native code, which a build for
+   x86-64-v3 compiles with FMA itself). Both together, or PFFFT_BACKEND_V3
+   with PFFFT_BACKEND_W8: NULL. They change the last bits of the results,
+   not their layout; every schedule of such a setup runs them. */
+#define PFFFT_BACKEND_V3            0x4000
+#define PFFFT_BACKEND_NO_V3         0x8000
 
 /*
   pffft_new_setup() with a forced backend. PFFFT_BACKEND_W8 ignores the
@@ -85,6 +99,16 @@ PFFFT_EXPORT PFFFT_Setup* pffft_internal_new_setup(int N, pffft_transform_t tran
 PFFFT_EXPORT PFFFT_Setup* pffft_internal_new_setup_split(int N, pffft_transform_t transform, int backend,
                                                          unsigned long long max_bytes);
 
+/* pffft_internal_new_setup() reading the CPU through cpu, a
+   pffft_x86_cpu_ops (pffft_cpu_x86.h), in builds with the 8-lane backend's
+   CPU probe: tests count the reads of a setup and give it other CPUs.
+   Other builds ignore cpu. */
+PFFFT_EXPORT PFFFT_Setup* pffft_internal_new_setup_cpu(int N, pffft_transform_t transform, int backend,
+                                                       const void* cpu);
+/* 1 if the build reads an x86 CPU through such operations (the 8-lane
+   backend's CPU probe, PFFFT_WIDE), else 0 */
+PFFFT_EXPORT int pffft_internal_x86_probe(void);
+
 /* 0 for a setup whose passes all sweep the buffer (real setups, small
    ones, plans without leading radix-4 passes, PFFFT_DEPTH_FIRST off), else
    1 + the number of depth-first passes within a slice */
@@ -97,6 +121,34 @@ PFFFT_EXPORT int pffft_internal_split_levels(const PFFFT_Setup* setup);
 /* 1 if the transforms of the setup run the passes that prefetch the lines
    they write, else 0 (also for 8-lane setups and in builds without them) */
 PFFFT_EXPORT int pffft_internal_prefetch_passes(const PFFFT_Setup* setup);
+/* 1 if the build has the prefetching passes (PFFFT_PREFETCH): a 4-lane
+   native setup with PFFFT_BACKEND_PREFETCH (not depth first) runs them on
+   any CPU */
+PFFFT_EXPORT int pffft_internal_has_prefetch(void);
+
+/* 1 if the transforms of the setup are the 4-lane ones compiled for AVX2
+   and FMA (PFFFT_BACKEND_V3), else 0. pffft_internal_v3_available() says
+   whether this build and CPU have them (the CPU check of the first call is
+   not kept: each call checks). PFFFT_INTERNAL_HAS_V3 tells a tool built
+   against several revisions that these and the two backend flags are
+   there. */
+#define PFFFT_INTERNAL_HAS_V3 1
+PFFFT_EXPORT int pffft_internal_v3_passes(const PFFFT_Setup* setup);
+PFFFT_EXPORT int pffft_internal_v3_available(void);
+/* 1 if pffft_v3_tu.c compiled the 4-lane FMA transforms (PFFFT_V3_BUILT),
+   else 0: in builds that compile the file (PFFFT_V3_TU). Where pffft.c
+   uses them, as the file's data says; where its baseline code is fused,
+   1 (built, never used) without a reference to the file. */
+PFFFT_EXPORT int pffft_internal_v3_unit_built(void);
+/* the thresholds of the rule that picks the 4-lane FMA transforms
+   (PFFFT_X86_V3_MIN_BYTES, PFFFT_X86_V3_MAX_BYTES: pffft_cpu_x86.h), as
+   pffft.c was compiled with them, and 1, where pffft.c uses the copy;
+   else 0, and 0 for both */
+PFFFT_EXPORT int pffft_internal_v3_limits(unsigned long long* min_bytes, unsigned long long* max_bytes);
+/* 1 if pffft.c's own flags enable FMA on x86 (its native code is fused, so
+   it never uses the 4-lane FMA copy, which the build still has), as its
+   compiler predefines it (PFFFT_X86_HAVE_FMA) */
+PFFFT_EXPORT int pffft_internal_baseline_fma(void);
 
 /* the radices of the setup's passes in the order the plan stores them
    (ifac), which is not always the order they run in (real forward

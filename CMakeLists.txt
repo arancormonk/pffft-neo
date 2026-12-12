@@ -50,6 +50,11 @@ option(
     OFF
 )
 option(
+    PFFFT_DISABLE_V3
+    "Leave out the 4-lane transforms compiled for AVX2 and FMA that x86-64 builds use where they are faster"
+    OFF
+)
+option(
     PFFFT_DISABLE_ARM_CPU_PROBE
     "Leave out the Arm CPU identification of Linux AArch64 builds"
     OFF
@@ -446,6 +451,66 @@ if(
     target_sources(PFFFT PRIVATE $<TARGET_OBJECTS:pffft_lines_object>)
 endif()
 
+# The 4-lane transforms compiled for AVX2 and FMA (src/pffft_v3_tu.c), in a
+# translation unit of their own, which pffft.c runs after its CPU check.
+# GCC and Clang compile them with target pragmas and pffft.c's flags; MSVC,
+# which has no per-function targets, needs /arch:AVX2 for the whole file,
+# as for pffft_wide_tu.c. Without IPO (pffft_variant_options()), so that no
+# code moves between this object and the baseline code. On other targets
+# the file has no code. The file compiles the copy whatever pffft.c's
+# flags; pffft.c uses it unless its own baseline code is fused already
+# (PFFFT_V3, src/pffft_wide_config.h), and then references nothing in it.
+if(
+    PFFFT_USE_SIMD
+    AND PFFFT_ENABLE_WIDE_DISPATCH
+    AND NOT PFFFT_DISABLE_FMA
+    AND NOT PFFFT_DISABLE_V3
+)
+    add_library(pffft_v3_object OBJECT src/pffft_v3_tu.c)
+    pffft_target_options(pffft_v3_object)
+    set_target_properties(
+        pffft_v3_object
+        PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden
+    )
+    target_compile_definitions(PFFFT PRIVATE PFFFT_V3_TU=1)
+    target_compile_definitions(
+        pffft_v3_object
+        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
+    )
+    target_include_directories(
+        pffft_v3_object
+        PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+    )
+    pffft_variant_options(pffft_v3_object)
+    if(PFFFT_MSVC_X64)
+        set_source_files_properties(
+            src/pffft_v3_tu.c
+            PROPERTIES COMPILE_OPTIONS "/arch:AVX2"
+        )
+    endif()
+    target_sources(PFFFT PRIVATE $<TARGET_OBJECTS:pffft_v3_object>)
+endif()
+
+# The library's objects besides pffft.c, for the tests that compile
+# pffft.c's implementation themselves (tests/CMakeLists.txt,
+# pffft_struct_buffers_test()): the prefetching, line-store and 4-lane FMA
+# transforms and MSVC's 8-lane backend.
+function(pffft_link_backend_objects target)
+    foreach(
+        object
+        IN
+        ITEMS
+            pffft_prefetch_object
+            pffft_lines_object
+            pffft_v3_object
+            pffft_wide_object
+    )
+        if(TARGET ${object})
+            target_sources(${target} PRIVATE $<TARGET_OBJECTS:${object}>)
+        endif()
+    endforeach()
+endfunction()
+
 # A test of tests/test_struct_buffers.c with the library's definitions,
 # options and include directories: of the four-lane scalar code if 'scalar'
 # is ON, else of the build's backend, with its other objects.
@@ -470,24 +535,7 @@ function(pffft_struct_buffers_test target scalar)
         )
         pffft_scalar_contraction(${target})
     else()
-        if(TARGET pffft_prefetch_object)
-            target_sources(
-                ${target}
-                PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>
-            )
-        endif()
-        if(TARGET pffft_wide_object)
-            target_sources(
-                ${target}
-                PRIVATE $<TARGET_OBJECTS:pffft_wide_object>
-            )
-        endif()
-        if(TARGET pffft_lines_object)
-            target_sources(
-                ${target}
-                PRIVATE $<TARGET_OBJECTS:pffft_lines_object>
-            )
-        endif()
+        pffft_link_backend_objects(${target})
     endif()
     if(UNIX AND NOT APPLE)
         target_link_libraries(${target} PRIVATE m)

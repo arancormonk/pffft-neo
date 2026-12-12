@@ -32,6 +32,17 @@ if [[ $(uname -m) == x86_64 ]]; then
   python3 tests/option_order/check_options.py build/option-order
   cmake --build build/option-order --parallel 4 > /dev/null
 fi
+# pffft.c and pffft_common.c compiled for x86-64 by options of their
+# sources alone, the rest for x86-64-v3, without the prefetching object:
+# the library and its tests link (pffft_v3_tu.c compiles the 4-lane FMA
+# copy whatever its flags, pffft.c alone decides to use it). Built, not
+# run: the other units do not take options of pffft.c's source (README).
+if [[ $(uname -m) == x86_64 ]]; then
+  rm -rf build/option-order-sources
+  cmake -S tests/option_order -B build/option-order-sources -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DT_SOURCE_MARCH=ON -DPFFFT_DISABLE_PREFETCH=ON > /dev/null
+  cmake --build build/option-order-sources --parallel 4 > /dev/null
+fi
 # The line-store object: left out where CMake names an x86 processor,
 # built for an AArch64 one (the sources decide the rest)
 for processor in x86_64 x86-64 x86-64-v3 AMD64 i686 aarch64; do
@@ -64,6 +75,9 @@ run-clang-tidy -quiet -j 4 -p build/quality
 # Cppcheck selects the portable GNU C implementation of the shared code.
 cppcheck --project=build/quality/compile_commands.json -D__GNUC__=4 --std=c99 \
   --enable=warning,performance,portability --error-exitcode=1 -j4
-# pffft_prefetch_tu.c has code only with the 8-lane backend (x86-64, GCC 5+)
-cppcheck --project=build/quality/compile_commands.json --file-filter=src/pffft_prefetch_tu.c -D__GNUC__=5 \
-  -D__x86_64__=1 --std=c99 --enable=warning,performance,portability --error-exitcode=1 -j4
+# pffft_prefetch_tu.c and pffft_v3_tu.c have code only with the 8-lane
+# backend (x86-64, GCC 5+)
+for tu in src/pffft_prefetch_tu.c src/pffft_v3_tu.c; do
+  cppcheck --project=build/quality/compile_commands.json --file-filter=$tu -D__GNUC__=5 \
+    -D__x86_64__=1 --std=c99 --enable=warning,performance,portability --error-exitcode=1 -j4
+done

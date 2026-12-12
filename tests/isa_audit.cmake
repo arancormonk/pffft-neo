@@ -69,16 +69,34 @@ if(MSVC)
         list(APPEND args --wide-tu)
         set(required pffft_w8_new_setup,pffft_w8_transform)
     endif()
+    # the 4-lane FMA transforms (pffft_v3_tu.c): MSVC compiles them with
+    # /arch:AVX2, clang-cl with target pragmas (without an 8-lane object:
+    # its 8-lane code is in pffft.c). Their entries are required in the
+    # image where pffft.c says it uses them (its marker: its baseline code
+    # is not fused; --require-if-v3). The object of a build without the
+    # copy holds data only, which the object audit skips (--v3-object).
+    set(required_v3 "")
+    set(v3_object "")
+    if(TARGET pffft_v3_object)
+        list(APPEND objects $<TARGET_OBJECTS:pffft_v3_object>)
+        set(required_v3
+            --require-if-v3
+            pffft_v3_transform,pffft_v3_transform_ordered
+        )
+        set(v3_object --v3-object $<TARGET_OBJECTS:pffft_v3_object>)
+    endif()
     add_test(
         NAME check_isa_baseline
-        COMMAND ${audit} ${args} ${objects} --skip-empty --all-il-ok
+        COMMAND
+            ${audit} ${args} ${v3_object} ${objects} --skip-empty --all-il-ok
     )
     add_test(
         NAME check_isa_baseline_image
         COMMAND
             ${audit} ${args} --map-objects "^(pffft:)?[^:<]+$" --require
             "${required}" --require-unless-ltcg pffft_new_setup,pffft_transform
-            --ltcg-objects "${objects}" $<TARGET_FILE:test_pffft_wide> --map
+            ${required_v3} --ltcg-objects "${objects}"
+            $<TARGET_FILE:test_pffft_wide> --map
             $<TARGET_FILE_DIR:test_pffft_wide>/test_pffft_wide.map
     )
     find_program(PFFFT_AUDIT_CLANG NAMES clang)
@@ -124,6 +142,33 @@ else()
         COMMAND_EXPAND_LISTS
     )
     set(assembler "${CMAKE_C_COMPILER}")
+    # every function of the 4-lane FMA object is a pffft_v3_* one, which the
+    # audit admits after the CPU check, its entries among them, or it has
+    # none (no copy: PFFFT_DISABLE_V3 or PFFFT_DISABLE_FMA among the
+    # library's definitions; PFFFT_TEST_V3_UNUSED=1 requires the copy, which
+    # a fused build has unused); GCC's and Clang's coverage
+    # functions aside, which the audit holds to baseline x86-64 (ELF
+    # objects; Clang with -finstrument-functions also emits
+    # <immintrin.h>'s intrinsics out of line there, and in pffft.c's 8-lane
+    # code, which neither check admits)
+    if(TARGET pffft_v3_object AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(
+            NAME check_v3_names
+            COMMAND
+                "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/check_v3_names.py" --objdump
+                "${objdump}" $<TARGET_OBJECTS:pffft_v3_object>
+        )
+        # its verdicts on small objects: with the copy, without it, other
+        # names, GCC's coverage functions
+        add_test(
+            NAME check_v3_names_selftest
+            COMMAND
+                "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/check_v3_names.py" --self-test --cc
+                "${CMAKE_C_COMPILER}" --objdump "${objdump}"
+        )
+    endif()
 endif()
 # the audit exits 77 where the library's marker (src/pffft_common.c) says
 # its baseline code was compiled for more than baseline x86-64

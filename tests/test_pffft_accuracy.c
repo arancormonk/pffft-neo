@@ -194,14 +194,19 @@ new_test_setup(int N, int cplx) {
     PFFFT_Setup* s = g_split_limit ? pffft_internal_new_setup_split(N, tt, g_backend, 0)
                                    : pffft_internal_new_setup(N, tt, g_backend);
     if (s) {
-        const int backend = g_backend
-                            & ~(PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH
-                                | PFFFT_BACKEND_NO_PREFETCH | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT
-                                | PFFFT_BACKEND_LINES | PFFFT_BACKEND_NO_LINES);
+        const int backend =
+            g_backend
+            & ~(PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH
+                | PFFFT_BACKEND_NO_PREFETCH | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_LINES
+                | PFFFT_BACKEND_NO_LINES | PFFFT_BACKEND_V3 | PFFFT_BACKEND_NO_V3);
         const int lanes = pffft_setup_simd_size(s);
         if ((backend == PFFFT_BACKEND_NATIVE && lanes != pffft_simd_size())
             || (backend == PFFFT_BACKEND_W8 && lanes != 8)) {
             report_failure("setup uses an unexpected backend", N, cplx, (double)lanes);
+        }
+        if (((g_backend & PFFFT_BACKEND_V3) && !pffft_internal_v3_passes(s))
+            || ((g_backend & PFFFT_BACKEND_NO_V3) && pffft_internal_v3_passes(s))) {
+            report_failure("setup runs the wrong 4-lane transforms", N, cplx, pffft_internal_v3_passes(s));
         }
         if ((g_backend & PFFFT_BACKEND_BREADTH_FIRST) && pffft_internal_depth_first_levels(s)) {
             report_failure("breadth-first setup is depth first", N, cplx, 1);
@@ -635,6 +640,10 @@ test_depth_first_size(int backend, int N, int forced) {
     bf = pffft_internal_new_setup(N, PFFFT_COMPLEX, backend | PFFFT_BACKEND_BREADTH_FIRST);
     if (!bf || pffft_internal_depth_first_levels(bf)) {
         report_failure("no breadth-first setup for a depth-first size", N, 1, 1);
+    } else if (pffft_internal_v3_passes(bf) != pffft_internal_v3_passes(df)) {
+        /* the schedule must not change the arithmetic (PFFFT_BACKEND_V3) */
+        report_failure("depth-first and breadth-first setups run different 4-lane transforms", N, 1,
+                       pffft_internal_v3_passes(df));
     } else {
         float *x = alloc_buf(2 * N), *work = alloc_buf(2 * N);
         float *y = alloc_buf(2 * N), *z = alloc_buf(2 * N);
@@ -705,7 +714,9 @@ test_depth_first(int backend, int nmin, int max_n) {
             }
         }
     }
-    if (t_depth_first && (backend == PFFFT_BACKEND_W8 || pffft_simd_size() >= 4) && missed) {
+    if (t_depth_first
+        && ((backend & ~(PFFFT_BACKEND_V3 | PFFFT_BACKEND_NO_V3)) == PFFFT_BACKEND_W8 || pffft_simd_size() >= 4)
+        && missed) {
         printf("FAIL: %d COMPLEX plans that allow the depth-first schedule did not take it, the first N=%d\n", missed,
                first_missed);
         ++num_failures;
@@ -713,15 +724,69 @@ test_depth_first(int backend, int nmin, int max_n) {
     return tested;
 }
 
+/* The 4-lane FMA transforms and the native ones with the same schedule
+   (sched: PFFFT_BACKEND_BREADTH_FIRST or _DEPTH_FIRST) give different bits
+   in every mode, forward and backward, unordered and ordered: each runs its
+   own arithmetic. Returns 1 if compared, 0 where a setup is missing (no
+   FMA transforms, or a plan that does not allow the schedule). */
+static int
+test_v3_modes(int N, int cplx, int sched) {
+    const pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
+    const int nf = cplx ? 2 * N : N;
+    PFFFT_Setup* s[2] = {pffft_internal_new_setup(N, tt, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | sched),
+                         pffft_internal_new_setup(N, tt, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3 | sched)};
+    float *x = alloc_buf(nf), *work = alloc_buf(nf), *y[2] = {alloc_buf(nf), alloc_buf(nf)};
+    int k, mode, done = 0;
+    for (k = 0; k < 2; ++k) {
+        if (s[k] && (sched & PFFFT_BACKEND_DEPTH_FIRST) && !pffft_internal_depth_first_levels(s[k])) {
+            pffft_destroy_setup(s[k]);
+            s[k] = NULL;
+        }
+    }
+    /* (a baseline that fuses already, by flags the build does not see, has
+       the same arithmetic in both: pffft_internal_baseline_fma()) */
+    if (s[0] && s[1] && !pffft_internal_baseline_fma()) {
+        for (k = 0; k < nf; ++k) {
+            x[k] = (float)((k * 7919) % 1000) / 997.0f - 0.5f;
+        }
+        for (mode = 0; mode < 4; ++mode) {
+            const pffft_direction_t dir = mode & 1 ? PFFFT_BACKWARD : PFFFT_FORWARD;
+            for (k = 0; k < 2; ++k) {
+                if (mode & 2) {
+                    pffft_transform_ordered(s[k], x, y[k], work, dir);
+                } else {
+                    pffft_transform(s[k], x, y[k], work, dir);
+                }
+            }
+            if (memcmp(y[0], y[1], sizeof(float) * (size_t)nf) == 0) {
+                report_failure(mode == 0   ? "4-lane FMA forward results equal the native ones"
+                               : mode == 1 ? "4-lane FMA backward results equal the native ones"
+                               : mode == 2 ? "4-lane FMA ordered forward results equal the native ones"
+                                           : "4-lane FMA ordered backward results equal the native ones",
+                               N, cplx, 0);
+            }
+        }
+        done = 1;
+    }
+    pffft_destroy_setup(s[0]);
+    pffft_destroy_setup(s[1]);
+    pffft_aligned_free(x);
+    pffft_aligned_free(work);
+    pffft_aligned_free(y[0]);
+    pffft_aligned_free(y[1]);
+    return done;
+}
+
 /* The passes that prefetch the lines they write (PFFFT_BACKEND_PREFETCH,
    pffft_prefetch_tu.c) against those that do not: every transform mode,
    out of place and in place, with scratch on the stack (work NULL) or not,
-   must give the same bits. Returns 1 if the build has them, else 0 without
-   a check. */
+   must give the same bits. Returns 1 if the setup runs them, else 0
+   without a check, which fails where the build has them. Both with the native code (PFFFT_BACKEND_NO_V3): the 4-lane FMA
+   transforms do not prefetch. */
 static int
 test_prefetch_size(int N, int cplx) {
     const pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
-    const int bf = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST;
+    const int bf = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_V3;
     PFFFT_Setup* off = pffft_internal_new_setup(N, tt, bf | PFFFT_BACKEND_NO_PREFETCH);
     PFFFT_Setup* on = pffft_internal_new_setup(N, tt, bf | PFFFT_BACKEND_PREFETCH);
     const int nf = cplx ? 2 * N : N;
@@ -735,13 +800,17 @@ test_prefetch_size(int N, int cplx) {
         report_failure("prefetch: forced off, but prefetching", N, cplx, 1);
     }
     if (pffft_internal_prefetch_passes(on) == 0) {
-        goto done; /* not in this build */
+        /* none in this build; where it has them, the forced setup runs them */
+        if (pffft_internal_has_prefetch() && pffft_simd_size() == 4) {
+            report_failure("prefetch: forced on in a build with them, but not prefetching", N, cplx, 1);
+        }
+        goto done;
     }
     built = 1;
     if (cplx) {
         /* a depth-first setup runs other passes: no flags */
-        PFFFT_Setup* df =
-            pffft_internal_new_setup(N, tt, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_PREFETCH);
+        PFFFT_Setup* df = pffft_internal_new_setup(
+            N, tt, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_PREFETCH | PFFFT_BACKEND_NO_V3);
         if (df && pffft_internal_depth_first_levels(df) && pffft_internal_prefetch_passes(df) != 0) {
             report_failure("prefetch: flags on a depth-first setup", N, cplx, 1);
         }
@@ -971,7 +1040,10 @@ test_split_size(int backend, int N, int cplx, int extra, int levels) {
         report_failure(ok ? "split: the reference setup is not breadth first" : "split: split levels", N, cplx,
                        pffft_internal_split_levels(sp));
     }
-    if ((extra & PFFFT_BACKEND_PREFETCH) && pffft_internal_prefetch_passes(bf) != pffft_internal_prefetch_passes(sp)) {
+    if ((extra & PFFFT_BACKEND_PREFETCH)
+        && (pffft_internal_prefetch_passes(bf) != pffft_internal_prefetch_passes(sp)
+            || pffft_internal_prefetch_passes(bf)
+                   != (pffft_internal_has_prefetch() && pffft_setup_simd_size(bf) == 4))) {
         report_failure("split: forced prefetching passes not run", N, cplx, 1);
     }
     if (!want || !ok) {
@@ -1388,6 +1460,11 @@ main(int argc, char** argv) {
         }
     }
     printf("prefetching passes: compared %d REAL and %d COMPLEX sizes\n", counts[0], counts[1]);
+    /* a build that has them compares some: the forced setups run them */
+    if (pffft_internal_has_prefetch() && pffft_simd_size() == 4 && (!counts[0] || !counts[1])) {
+        printf("FAIL: the build has the prefetching passes, but no forced setup ran them\n");
+        ++num_failures;
+    }
 
     test_lines(max_n);
 
@@ -1419,7 +1496,7 @@ main(int argc, char** argv) {
                worst_fwd, worst_bwd, worst_conv, TOL_FFT);
     }
     N = test_split(PFFFT_BACKEND_NATIVE, pffft_min_fft_size(PFFFT_REAL), pffft_min_fft_size(PFFFT_COMPLEX),
-                   max_n < 2048 ? max_n : 2048, PFFFT_BACKEND_PREFETCH, 1);
+                   max_n < 2048 ? max_n : 2048, PFFFT_BACKEND_PREFETCH | PFFFT_BACKEND_NO_V3, 1);
     printf("split schedule, prefetching passes forced: tested %d sizes\n", N);
     /* two levels with the prefetching passes forced, which run the second
        level's code of pffft_prefetch_tu.c: real 2048 (4, 4, 4, 8),
@@ -1435,9 +1512,72 @@ main(int argc, char** argv) {
             if (pffft_simd_size() == 4 && split_plan(PFFFT_BACKEND_NATIVE, n, c, 2) != 2 * t_split) {
                 report_failure("split: no two-level plan", n, c, 2);
             }
-            N += test_split_size(PFFFT_BACKEND_NATIVE, n, c, PFFFT_BACKEND_PREFETCH, 2);
+            N += test_split_size(PFFFT_BACKEND_NATIVE, n, c, PFFFT_BACKEND_PREFETCH | PFFFT_BACKEND_NO_V3, 2);
         }
         printf("split schedule, two levels, prefetching passes forced: tested %d sizes\n", N);
+    }
+
+    /* the 4-lane transforms compiled for AVX2 and FMA, where the build and
+     the CPU have them (pffft_new_setup() picks them by size, above), and
+     the native ones forced: every size, the depth-first and split
+     schedules, which must keep each its arithmetic */
+    {
+        const int have_v3 = pffft_internal_v3_available();
+        const char* require = getenv("PFFFT_TEST_REQUIRE_V3");
+        int v3_counts[2] = {0, 0}, arith, schedules = 0;
+        if (!have_v3 && require && strcmp(require, "1") == 0) {
+            report_failure("the 4-lane FMA transforms are required (PFFFT_TEST_REQUIRE_V3=1)", 0, 0, 0);
+        }
+        for (arith = 0; arith < 2; ++arith) {
+            const int flag = arith ? PFFFT_BACKEND_V3 : PFFFT_BACKEND_NO_V3;
+            if (arith && !have_v3) {
+                PFFFT_Setup* none = pffft_internal_new_setup(1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE | flag);
+                if (none) {
+                    report_failure("4-lane FMA transforms where they are not available", 1024, 0, 1);
+                    pffft_destroy_setup(none);
+                }
+                continue;
+            }
+            g_backend = PFFFT_BACKEND_NATIVE | flag;
+            worst_fwd = worst_bwd = worst_conv = 0;
+            for (cplx = 0; cplx < 2; ++cplx) {
+                const int nmin = pffft_min_fft_size(cplx ? PFFFT_COMPLEX : PFFFT_REAL);
+                for (N = nmin; N <= max_n; N += nmin) {
+                    if (is_smooth(N / nmin)) {
+                        test_size(N, cplx);
+                        v3_counts[cplx] += arith;
+                    }
+                }
+            }
+            schedules += test_depth_first(PFFFT_BACKEND_NATIVE | flag, pffft_min_fft_size(PFFFT_COMPLEX), max_n);
+            schedules += test_split(PFFFT_BACKEND_NATIVE, pffft_min_fft_size(PFFFT_REAL),
+                                    pffft_min_fft_size(PFFFT_COMPLEX), max_n, flag, 1);
+            schedules += test_split(PFFFT_BACKEND_NATIVE, pffft_min_fft_size(PFFFT_REAL),
+                                    pffft_min_fft_size(PFFFT_COMPLEX), max_n, flag, 2);
+            printf("4-lane %s transforms forced: worst rel. L2 error in eps*log2(N): forward %.3f, backward %.3f, "
+                   "convolution %.3f (limit %.1f)\n",
+                   arith ? "FMA" : "native", worst_fwd, worst_bwd, worst_conv, TOL_FFT);
+        }
+        g_backend = PFFFT_BACKEND_AUTO;
+        if (have_v3) {
+            /* each mode with its own arithmetic: breadth first, and depth
+               first (complex 4096: radix-4 passes from the start) */
+            static const int modes[][3] = {{1024, 0, PFFFT_BACKEND_BREADTH_FIRST},
+                                           {960, 1, PFFFT_BACKEND_BREADTH_FIRST},
+                                           {4096, 1, PFFFT_BACKEND_DEPTH_FIRST}};
+            int m, compared = 0;
+            for (m = 0; m < 3; ++m) {
+                compared += test_v3_modes(modes[m][0], modes[m][1], modes[m][2]);
+            }
+            if (!pffft_internal_baseline_fma() && compared < 2 + (t_depth_first && pffft_simd_size() == 4)) {
+                report_failure("4-lane FMA transforms: modes not compared", 0, 0, compared);
+            }
+            printf("4-lane FMA transforms: tested %d REAL and %d COMPLEX sizes, %d depth-first and split setups of "
+                   "both arithmetics, each mode against the native one in %d setups\n",
+                   v3_counts[0], v3_counts[1], schedules, compared);
+        } else {
+            printf("4-lane FMA transforms: not available in this build or on this CPU\n");
+        }
     }
 
     /* the 8-lane backend, where the build and the CPU have it: N must be a

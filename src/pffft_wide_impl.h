@@ -50,7 +50,7 @@
   -fzero-call-used-regs). MSVC compiles them for the TU's target and
   VEX-encodes the AVX intrinsics. They are named pffft_w8_* or w8_*, which
   tests/check_isa_baseline.py exempts, and may only run after
-  pffft_wide_cpu_class() found the CPU able to. Code that runs before that
+  pffft_wide_cpu_class_of() found the CPU able to. Code that runs before that
   check, such as pffft_wide_supports() (pffft_wide_select.h), is outside.
 */
 

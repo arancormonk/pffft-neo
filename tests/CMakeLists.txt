@@ -36,6 +36,14 @@ foreach(test IN ITEMS test_pffft_accuracy_float test_pffft_wide)
     )
 endforeach()
 add_test(NAME test_pffft_simd_macros COMMAND test_pffft_float --test-simd)
+# the setups on fake CPUs as on a CPU without the 8-lane backend (whose
+# setup code a fake AVX2 CPU would run there): none with 8 lanes
+add_test(
+    NAME test_pffft_wide_without_wide
+    COMMAND test_pffft_wide --without-wide
+)
+# the bounded mode of tests/run_emulated_cpu_tests.sh, natively too
+add_test(NAME test_pffft_wide_emulated COMMAND test_pffft_wide --emulated)
 
 # The alignment assertions of the public entries, in builds with assertions
 # (skipped elsewhere and outside POSIX systems)
@@ -90,23 +98,8 @@ pffft_library_options(test_pffft_passes_float)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_pffft_passes_float PRIVATE m)
 endif()
-if(TARGET pffft_prefetch_object)
-    target_sources(
-        test_pffft_passes_float
-        PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>
-    )
-endif()
-if(TARGET pffft_lines_object)
-    target_sources(
-        test_pffft_passes_float
-        PRIVATE $<TARGET_OBJECTS:pffft_lines_object>
-    )
-endif()
+pffft_link_backend_objects(test_pffft_passes_float)
 if(TARGET pffft_wide_object)
-    target_sources(
-        test_pffft_passes_float
-        PRIVATE $<TARGET_OBJECTS:pffft_wide_object>
-    )
     target_compile_definitions(test_pffft_wide PRIVATE PFFFT_WIDE_TU=1)
 endif()
 add_test(NAME test_pffft_passes_float COMMAND test_pffft_passes_float)
@@ -132,12 +125,17 @@ if(TARGET pffft_lines_object)
     # pffft_lines_tu.c is a translation unit of its own: in one with pffft.c
     # (a unity build) the include guards would leave its transforms out
     set_target_properties(pffft_lines_instrumented PROPERTIES UNITY_BUILD OFF)
-    if(TARGET pffft_prefetch_object)
-        target_sources(
-            pffft_lines_instrumented
-            PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>
-        )
-    endif()
+    # the library's other objects, except its line-store one, which this
+    # target compiles itself (8-lane objects exist only with MSVC, which
+    # has no line stores)
+    foreach(object IN ITEMS pffft_prefetch_object pffft_v3_object)
+        if(TARGET ${object})
+            target_sources(
+                pffft_lines_instrumented
+                PRIVATE $<TARGET_OBJECTS:${object}>
+            )
+        endif()
+    endforeach()
     target_include_directories(
         pffft_lines_instrumented
         PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
@@ -336,24 +334,7 @@ if(PFFFT_STRICT_FP_SUPPORTED)
     if(UNIX AND NOT APPLE)
         target_link_libraries(test_pffft_twiddles_strict PRIVATE m)
     endif()
-    if(TARGET pffft_prefetch_object)
-        target_sources(
-            test_pffft_twiddles_strict
-            PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>
-        )
-    endif()
-    if(TARGET pffft_lines_object)
-        target_sources(
-            test_pffft_twiddles_strict
-            PRIVATE $<TARGET_OBJECTS:pffft_lines_object>
-        )
-    endif()
-    if(TARGET pffft_wide_object)
-        target_sources(
-            test_pffft_twiddles_strict
-            PRIVATE $<TARGET_OBJECTS:pffft_wide_object>
-        )
-    endif()
+    pffft_link_backend_objects(test_pffft_twiddles_strict)
     add_test(
         NAME test_pffft_twiddles_strict
         COMMAND test_pffft_twiddles_strict --twiddles

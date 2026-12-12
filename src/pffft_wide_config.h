@@ -69,4 +69,33 @@
 #define PFFFT_PREFETCH 0
 #endif
 
+/*
+  PFFFT_V3_BUILT: 1 when pffft_v3_tu.c compiles the 4-lane transforms again
+  for AVX2 and FMA (the VEX encoding of the SSE code, with fused
+  multiply-adds). Only in builds with the 8-lane backend, without
+  PFFFT_DISABLE_FMA or PFFFT_DISABLE_V3, that compile pffft_v3_tu.c and
+  define PFFFT_V3_TU for it and pffft.c (CMakeLists.txt does both). The
+  unit decides from these alone, never from its own flags (MSVC compiles it
+  with /arch:AVX2), so both units agree whatever flags reach either.
+
+  PFFFT_V3: 1 when pffft.c uses the copy, which pffft_new_setup() picks per
+  setup after the CPU check of the 8-lane backend (pffft_cpu_x86.h): where
+  it is built and pffft.c's own baseline code is not fused already
+  (PFFFT_X86_HAVE_FMA, from pffft.c's predefined macros: -mfma and the
+  -march levels that have it with GCC and Clang, /arch:AVX2 and later with
+  MSVC), whose native code is then the same arithmetic. Such a build
+  carries the copy unused: pffft.c references nothing in it, so a static
+  link leaves its object out. Meaningful in pffft.c only.
+*/
+#if PFFFT_WIDE && defined(PFFFT_V3_TU) && !defined(PFFFT_DISABLE_V3) && !defined(PFFFT_DISABLE_FMA)
+#define PFFFT_V3_BUILT 1
+#else
+#define PFFFT_V3_BUILT 0
+#endif
+#if PFFFT_V3_BUILT && !defined(PFFFT_X86_HAVE_FMA)
+#define PFFFT_V3 1
+#else
+#define PFFFT_V3 0
+#endif
+
 #endif /* PFFFT_WIDE_CONFIG_H */

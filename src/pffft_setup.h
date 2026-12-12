@@ -34,6 +34,10 @@
    transform functions test 'kind' alone for the setups that do not run the
    plain breadth-first transforms */
 #define PFFFT_SETUP_OTHER       0x800
+/* added to PFFFT_SETUP_KIND_NATIVE in 'kind' (PFFFT_V3): the transforms
+   are the 4-lane ones compiled for AVX2 and FMA (pffft_v3_tu.c); never
+   with PFFFT_SETUP_PF */
+#define PFFFT_SETUP_V3          0x400
 
 /* PFFFT_DEPTH_FIRST (pffft_pass_config.h) for a new complex setup. The
    backends' setup functions get PFFFT_DF_AUTO only for a buffer that
@@ -58,8 +62,9 @@
   ifac       the decomposition of N into small integers: N, number of
              factors, factors (admitted values: 2, 3, 4, 5, 6 or 8)
   kind       PFFFT_SETUP_KIND_*: which backend created the setup; a
-             native setup may add PFFFT_SETUP_PF (W8 setups never do, so
-             kind == PFFFT_SETUP_KIND_W8 tells the backend)
+             native setup may add PFFFT_SETUP_PF or PFFFT_SETUP_V3 (W8
+             setups never do, so kind == PFFFT_SETUP_KIND_W8 tells the
+             backend)
   data       allocated room for twiddle coefs
   e          points into 'data', N/4*3 elements
   twiddle    points into 'data', N/4 elements

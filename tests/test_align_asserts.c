@@ -22,7 +22,10 @@
   Skipped (77) where assertions are off (NDEBUG), on systems without fork()
   (see T_ALIGN_TESTS), and where no child process can be created at run
   time.
-  PFFFT_TEST_REQUIRE_WIDE=1 makes a missing 8-lane backend a failure.
+  PFFFT_TEST_REQUIRE_WIDE=1 makes a missing 8-lane backend a failure, and
+  PFFFT_TEST_REQUIRE_V3=1 missing 4-lane FMA transforms. Native cases run
+  the native code (PFFFT_BACKEND_NO_V3); the prefetch case its prefetching
+  passes where the build has them.
 */
 
 /* CMake defines _DEFAULT_SOURCE (fork, mmap and MAP_ANONYMOUS with -std=c99
@@ -238,8 +241,8 @@ check_setup(const PFFFT_Setup* s, const char* label, int spectral) {
 }
 
 static int
-require_wide(void) {
-    const char* v = getenv("PFFFT_TEST_REQUIRE_WIDE");
+require_env(const char* name) {
+    const char* v = getenv(name);
     return v != NULL && strcmp(v, "1") == 0;
 }
 
@@ -253,24 +256,37 @@ typedef struct {
 
 int
 main(void) {
-    enum { NATIVE_BF = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_PREFETCH };
+    /* the native cases with the native code (PFFFT_BACKEND_NO_V3), and
+       without the prefetching passes but in the case that asks for them
+       (split setups may prefetch by default); the 4-lane FMA transforms
+       have cases of their own */
+    enum {
+        NATIVE = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3,
+        NATIVE_BF = NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_PREFETCH,
+        V3 = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3
+    };
 
     static const t_case cases[] = {
         {"native real 128", 128, PFFFT_REAL, NATIVE_BF, 1},
         {"native complex 64", 64, PFFFT_COMPLEX, NATIVE_BF, 1},
-        {"native real 512 split", 512, PFFFT_REAL, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_SPLIT, 0},
-        {"native complex 2048 split", 2048, PFFFT_COMPLEX, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_SPLIT, 0},
+        {"native real 512 split", 512, PFFFT_REAL, NATIVE | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_PREFETCH, 0},
+        {"native complex 2048 split", 2048, PFFFT_COMPLEX, NATIVE | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_PREFETCH, 0},
         {"native complex 1024 depth first", 1024, PFFFT_COMPLEX,
-         PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT, 0},
+         NATIVE | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT, 0},
         {"native real 512 prefetch", 512, PFFFT_REAL,
-         PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_PREFETCH, 0},
+         NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_PREFETCH, 0},
+        {"4-lane FMA real 128", 128, PFFFT_REAL, V3 | PFFFT_BACKEND_BREADTH_FIRST, 1},
+        {"4-lane FMA complex 64", 64, PFFFT_COMPLEX, V3 | PFFFT_BACKEND_BREADTH_FIRST, 1},
+        {"4-lane FMA real 512 split", 512, PFFFT_REAL, V3 | PFFFT_BACKEND_SPLIT, 0},
+        {"4-lane FMA complex 1024 depth first", 1024, PFFFT_COMPLEX,
+         V3 | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT, 0},
         {"8-lane real 128", 128, PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_NO_SPLIT, 1},
         {"8-lane complex 64", 64, PFFFT_COMPLEX, PFFFT_BACKEND_W8 | PFFFT_BACKEND_BREADTH_FIRST, 1},
         {"8-lane real 512 split", 512, PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_SPLIT, 0},
         {"8-lane complex 2048 depth first", 2048, PFFFT_COMPLEX,
          PFFFT_BACKEND_W8 | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT, 0},
     };
-    int i, k, w8_missing = 0, status = 0;
+    int i, k, w8_missing = 0, v3_missing = 0, status = 0;
     pid_t probe;
     /* the children's status is collected with waitpid: not with SIGCHLD
        ignored, as a parent may leave it */
@@ -300,9 +316,12 @@ main(void) {
     }
     for (i = 0; i < (int)(sizeof(cases) / sizeof(cases[0])); ++i) {
         PFFFT_Setup* s = pffft_internal_new_setup(cases[i].n, cases[i].t, cases[i].backend);
+        const int v3 = (cases[i].backend & PFFFT_BACKEND_V3) != 0;
         if (!s) {
             if ((cases[i].backend & 0xff) == PFFFT_BACKEND_W8) {
                 ++w8_missing;
+            } else if (v3) {
+                ++v3_missing;
             } else {
                 printf("FAIL: %s: no setup\n", cases[i].label);
                 ++g_fails;
@@ -314,6 +333,16 @@ main(void) {
         if (pffft_setup_simd_size(s) != ((cases[i].backend & 0xff) == PFFFT_BACKEND_W8 ? 8 : pffft_simd_size())) {
             printf("FAIL: %s: %d lanes, not those of the requested backend\n", cases[i].label,
                    pffft_setup_simd_size(s));
+            ++g_fails;
+        }
+        /* and its code: the 4-lane FMA transforms or the native ones, and
+           the prefetching passes where asked for and built */
+        if (pffft_internal_v3_passes(s) != v3
+            || pffft_internal_prefetch_passes(s)
+                   != ((cases[i].backend & PFFFT_BACKEND_PREFETCH) && pffft_internal_has_prefetch()
+                       && pffft_setup_simd_size(s) == 4)) {
+            printf("FAIL: %s: 4-lane FMA transforms %d, prefetching %d, not the code asked for\n", cases[i].label,
+                   pffft_internal_v3_passes(s), pffft_internal_prefetch_passes(s));
             ++g_fails;
         }
         check_setup(s, cases[i].label, cases[i].spectral);
@@ -329,8 +358,15 @@ main(void) {
     }
     if (w8_missing) {
         printf("8-lane backend: not available, %d setups skipped\n", w8_missing);
-        if (require_wide()) {
+        if (require_env("PFFFT_TEST_REQUIRE_WIDE")) {
             printf("FAIL: PFFFT_TEST_REQUIRE_WIDE=1 requires the 8-lane backend\n");
+            ++g_fails;
+        }
+    }
+    if (v3_missing) {
+        printf("4-lane FMA transforms: not available, %d setups skipped\n", v3_missing);
+        if (require_env("PFFFT_TEST_REQUIRE_V3")) {
+            printf("FAIL: PFFFT_TEST_REQUIRE_V3=1 requires the 4-lane FMA transforms\n");
             ++g_fails;
         }
     }

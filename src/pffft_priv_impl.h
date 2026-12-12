@@ -354,7 +354,9 @@ FUNC_DESTROY(SETUP_STRUCT* s) {
 
 #if (SIMD_SZ == 4) /* !defined(PFFFT_SIMD_DISABLE) */
 
-#if !defined(PFFFT_VARIANT_TU_PART) /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
+/* zreorder: pffft_v3_tu.c has its own, so that its code calls none of the
+   baseline code (it only moves data: the same results) */
+#if !defined(PFFFT_VARIANT_TU_PART) || defined(PFFFT_V3_TU_PART)
 /* [0 0 1 2 3 4 5 6 7 8] -> [0 8 7 6 5 4 3 2 1] */
 static void
 reversed_copy(int N, const v4sf* in, int in_stride, v4sf* out) {
@@ -444,7 +446,11 @@ FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_dire
 #define PFFFT_CPLX_SCOPE
 #define PFFFT_CPLX_FINALIZE   FUNC_CPLX_FINALIZE
 #define PFFFT_CPLX_PREPROCESS FUNC_CPLX_PREPROCESS
-#if !defined(PFFFT_VARIANT_TU_PART) /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
+/* pffft_prefetch_tu.c and pffft_lines_tu.c call pffft.c's (the same
+   arithmetic); pffft_v3_tu.c compiles its own, with FMA: an unordered
+   transform must give the bits of the ordered one, which inlines the
+   ordered finalize and preprocess below */
+#if !defined(PFFFT_VARIANT_TU_PART) || defined(PFFFT_V3_TU_PART)
 #include "pffft_cplx_impl.h"
 #endif
 #undef PFFFT_CPLX_ORDERED

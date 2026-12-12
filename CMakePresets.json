@@ -47,7 +47,7 @@
     {
       "name": "asan-ubsan-debug",
       "configurePreset": "asan-ubsan-debug",
-      "filter": { "exclude": { "name": "^check_isa_baseline(_image)?$" } },
+      "filter": { "exclude": { "name": "^(check_isa_baseline(_image)?|check_v3_names)$" } },
       "output": { "outputOnFailure": true },
       "execution": { "noTestsAction": "error" }
     },

@@ -34,6 +34,13 @@
 
 #include "pffft/pffft.h"
 #include "pffft_internal.h"
+/* whether the build gives the thresholds of the 4-lane FMA rule
+   (pffft_cpu_x86.h), before the header sets the defaults */
+#if defined(PFFFT_X86_V3_MIN_BYTES) || defined(PFFFT_X86_V3_MAX_BYTES)
+#define T_V3_DEFAULT_LIMITS 0
+#else
+#define T_V3_DEFAULT_LIMITS 1
+#endif
 #include "pffft_cpu_x86.h"
 /* the pass schedule switches, for the plans test_wide_plan expects and the
    depth-first thresholds of pffft_wide_select.h; the 8-lane backend is
@@ -74,6 +81,18 @@ static const unsigned long long t_df_min_amd = (unsigned long long)(PFFFT_DEPTH_
 #endif
 
 static int failures = 0;
+/* --emulated: the dispatch checks bounded for a CPU emulator
+   (tests/run_emulated_cpu_tests.sh): the setups on fake CPUs at the small
+   sizes and the thresholds of the 4-lane FMA and prefetching rules, none
+   of the large setups of the vendor's split and depth-first limits and of
+   the size table, which native runs check */
+static int t_emulated = 0;
+/* whether the library has the prefetching passes (PFFFT_PREFETCH,
+   pffft_wide_config.h), as the library says (pffft_internal_has_prefetch():
+   whatever options reached it, which this test need not have): where the
+   CPU check leaves the 4-lane code, the rest of that rule decides nothing;
+   set by main */
+static int t_prefetch = 0;
 
 static void
 check(int ok, const char* what, int a, int b) {
@@ -682,6 +701,197 @@ test_prefetch_rule(void) {
     check(prefetch_of(&f, 1ull << 30, 1) == 0, "prefetch: other vendor", 0, 0);
 }
 
+/* ---------------- 4-lane FMA transforms (PFFFT_V3) ---------------- */
+
+/* the thresholds of the rule as the library was compiled with them
+   (pffft_internal_v3_limits(), whatever definitions reached pffft.c),
+   else this file's (a library that does not use the copy); set by main */
+static unsigned long long t_v3_lo = 0, t_v3_hi = 0;
+
+static void
+t_v3_limits(void) {
+    if (!pffft_internal_v3_limits(&t_v3_lo, &t_v3_hi)) {
+        t_v3_lo = pffft_x86_v3_min_bytes;
+        t_v3_hi = pffft_x86_v3_max_bytes;
+    }
+}
+
+/* the rule with those thresholds */
+static int
+t_v3_select(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int real, int request, int prefetch) {
+    return pffft_x86_v3_select_within(ops, bytes, real, request, prefetch, t_v3_lo, t_v3_hi);
+}
+
+/* the rule on the fake CPU in a build with the prefetching passes: 1, 0,
+   or -1 (forced, unavailable); v3_without_pf_of() in one without them */
+static int
+v3_of(fake_cpu* f, unsigned long long bytes, int real, int request) {
+    pffft_x86_cpu_ops ops = fake_ops(f);
+    return t_v3_select(&ops, bytes, real, request, 1);
+}
+
+static int
+v3_without_pf_of(fake_cpu* f, unsigned long long bytes, int real, int request) {
+    pffft_x86_cpu_ops ops = fake_ops(f);
+    return t_v3_select(&ops, bytes, real, request, 0);
+}
+
+/* the rule at the configured thresholds, whatever they are: lo, the
+   minimum, and hi, the cap of the CPUs other than the Zen 3 desktop
+   class; a size of each side where there is one */
+static void
+test_v3_rule(void) {
+    const unsigned avx2 = PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2;
+    const unsigned long long lo = t_v3_lo, hi = t_v3_hi, big = lo > (1ull << 30) ? lo : 1ull << 30;
+    fake_cpu f;
+    int r;
+
+    /* Ryzen 9 5950X (Zen 3 desktop, measured): every size from the minimum */
+    f = fake(amd_vendor, 0x00A20F10u, ECX_ALL, avx2, 0x7, 0x10);
+    if (lo > 0) {
+        r = v3_of(&f, lo - 1, 1, 0);
+        check(r == 0 && f.leaf0_calls == 0 && f.xgetbv_calls == 0, "v3: Zen 3 below the minimum, no CPUID", r,
+              f.leaf0_calls);
+    }
+    check(v3_of(&f, lo, 1, 0) == 1 && v3_of(&f, lo, 0, 0) == 1, "v3: Zen 3 desktop at the minimum", 0, 0);
+    check(v3_of(&f, hi > lo ? hi : lo, 0, 0) == 1 && v3_of(&f, big, 1, 0) == 1, "v3: Zen 3 desktop, every size", 0, 0);
+    check(v3_of(&f, 32, 1, 1) == 1 && v3_of(&f, big, 0, -1) == 0, "v3: Zen 3 forced on and off", 0, 0);
+    check(!f.bad, "v3: Zen 3, only valid leaves", 0, 0);
+    /* the other Zen 3 classes and Zen 4: from the minimum below the cap only */
+    {
+        static const unsigned eax1[3] = {0x00A00F11u, 0x00A50F00u, 0x00A60F12u}; /* EPYC 7763, Cezanne, Zen 4 */
+        int k;
+        for (k = 0; k < 3; ++k) {
+            f = fake(amd_vendor, eax1[k], ECX_ALL, avx2, 0x7, 0x10);
+            if (hi > lo) {
+                check(v3_of(&f, hi - 1, k & 1, 0) == 1, "v3: AMD below the cap", k, 0);
+            }
+            check(v3_of(&f, hi > lo ? hi : lo, k & 1, 0) == 0 && (big < hi || v3_of(&f, big, 1, 0) == 0),
+                  "v3: AMD from the cap", k, 0);
+        }
+    }
+    /* an AVX2 CPU without FMA (or with FMA masked, as hypervisors can),
+       without the OS's YMM state, or with AVX only (Sandy Bridge): never,
+       and NULL when forced */
+    f = fake(amd_vendor, 0x00A20F10u, ECX_ALL & ~PFFFT_X86_ECX1_FMA, avx2, 0x7, 0x10);
+    check(v3_of(&f, lo, 1, 0) == 0 && v3_of(&f, lo, 1, 1) == -1, "v3: no FMA", 0, 0);
+    f = fake(amd_vendor, 0x00A20F10u, ECX_ALL, avx2, 0x3, 0x10);
+    check(v3_of(&f, lo, 1, 0) == 0 && v3_of(&f, lo, 1, 1) == -1 && !f.bad, "v3: no YMM state", 0, f.bad);
+    f = fake(intel_vendor, 0x000206A7u, ECX_ALL & ~PFFFT_X86_ECX1_FMA, 0, 0x7, 0xD); /* Sandy Bridge */
+    check(v3_of(&f, lo, 1, 0) == 0 && v3_of(&f, lo, 1, 1) == -1 && !f.bad, "v3: Sandy Bridge", 0, f.bad);
+    f = fake(intel_vendor, 0x000306C3u, ECX_ALL, avx2, 0x7, 0x6); /* max leaf 6: no AVX2 to see */
+    check(v3_of(&f, lo, 1, 0) == 0 && !f.bad, "v3: max leaf 6", 0, f.bad);
+    /* a hybrid part never prefetches: the cap alone, with or without the
+       prefetching passes; with FMA masked, never */
+    f = fake(intel_vendor, 0x00090672u, ECX_ALL, avx2, 0x7, 0x20);
+    f.edx7 = PFFFT_X86_EDX7_HYBRID;
+    cache_entry(f.leaf4[0], 1, 1, 12, 1, 64, 64);
+    f.n_leaf4 = 1;
+    if (hi > lo) {
+        check(v3_of(&f, hi - 1, 1, 0) == 1 && v3_without_pf_of(&f, hi - 1, 1, 0) == 1, "v3: hybrid below the cap", 0,
+              0);
+    }
+    check(v3_of(&f, hi > lo ? hi : lo, 1, 0) == 0 && (big < hi || v3_without_pf_of(&f, big, 0, 0) == 0),
+          "v3: hybrid, cap", 0, 0);
+    check(v3_of(&f, big, 0, 1) == 1 && v3_without_pf_of(&f, lo, 1, -1) == 0, "v3: hybrid forced", 0, 0);
+    f.ecx1 &= ~PFFFT_X86_ECX1_FMA;
+    check(v3_of(&f, lo, 1, 0) == 0, "v3: hybrid without FMA", 0, 0);
+    check(!f.bad, "v3: Intel, only valid leaves", 0, 0);
+    printf("4-lane FMA rule: from %llu bytes, other CPUs below %llu\n", lo, hi);
+}
+
+/* the default thresholds (where this file's definitions keep them) and
+   their interplay with prefetching, where the library has them */
+static void
+test_v3_defaults(void) {
+    const unsigned avx2 = PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2;
+    fake_cpu f;
+    int r;
+#if T_V3_DEFAULT_LIMITS
+    check(pffft_x86_v3_min_bytes == 512 && pffft_x86_v3_max_bytes == 16384, "v3: default limits",
+          (int)pffft_x86_v3_min_bytes, (int)pffft_x86_v3_max_bytes);
+#endif
+    /* the rule of the header's thresholds is the rule given them */
+    f = fake(amd_vendor, 0x00A00F11u, ECX_ALL, avx2, 0x7, 0x10);
+    {
+        pffft_x86_cpu_ops ops = fake_ops(&f);
+        unsigned long long bytes;
+        for (bytes = 256; bytes <= 65536; bytes *= 2) {
+            check(
+                pffft_x86_v3_select(&ops, bytes, 1, 0, 1)
+                    == pffft_x86_v3_select_within(&ops, bytes, 1, 0, 1, pffft_x86_v3_min_bytes, pffft_x86_v3_max_bytes),
+                "v3: the header's rule", (int)bytes, 0);
+        }
+    }
+    if (t_v3_lo != 512 || t_v3_hi != 16384) {
+        printf("4-lane FMA thresholds given by the build: the default ones are not checked\n");
+        return;
+    }
+    /* Haswell (3Ch) with a 32 KiB L1d: below the cap, where the SSE code
+       would not prefetch (from 16 KiB on, the cap) */
+    f = fake(intel_vendor, 0x000306C3u, ECX_ALL, avx2, 0x7, 0xD);
+    cache_entry(f.leaf4[0], 1, 1, 8, 1, 64, 64);
+    cache_entry(f.leaf4[1], 2, 1, 8, 1, 64, 64);
+    f.n_leaf4 = 2;
+    check(v3_of(&f, 512, 1, 0) == 1 && v3_of(&f, 16383, 0, 0) == 1, "v3: Haswell below the cap", 0, 0);
+    check(v3_of(&f, 16384, 1, 0) == 0 && v3_of(&f, 1ull << 30, 0, 0) == 0, "v3: Haswell from the cap", 0, 0);
+    check(v3_of(&f, 1ull << 30, 0, 1) == 1, "v3: Haswell forced", 0, 0);
+    /* a 16 KiB L1d: prefetching from 8 KiB, so no copy from there */
+    cache_entry(f.leaf4[0], 1, 1, 4, 1, 64, 64);
+    check(v3_of(&f, 8191, 1, 0) == 1 && v3_of(&f, 8192, 1, 0) == 0 && v3_of(&f, 8192, 0, 0) == 0,
+          "v3: Intel 16 KiB L1d, prefetch sizes", 0, 0);
+    /* without the prefetching passes in the build: the cap alone */
+    check(v3_without_pf_of(&f, 8192, 1, 0) == 1 && v3_without_pf_of(&f, 16383, 0, 0) == 1
+              && v3_without_pf_of(&f, 16384, 1, 0) == 0 && v3_without_pf_of(&f, 511, 1, 0) == 0,
+          "v3: Intel 16 KiB L1d, no prefetching passes", 0, 0);
+    check(v3_without_pf_of(&f, 1ull << 30, 0, 1) == 1 && v3_without_pf_of(&f, 512, 1, -1) == 0,
+          "v3: no prefetching passes, forced", 0, 0);
+    r = !f.bad;
+    check(r, "v3: Intel, only valid leaves", 0, 0);
+}
+
+static void
+test_v3_cache(void) {
+    const unsigned avx2 = PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2;
+    fake_cpu f;
+    int r;
+    /* the cache of one setup: each leaf read once for the 8-lane probe, the
+       class, the vendor, prefetching and this rule */
+    {
+        pffft_x86_cpu_ops raw, ops;
+        pffft_x86_cpuid_cache cache;
+        pffft_x86_cpu_id id;
+        unsigned long long l2;
+        int k;
+        f = fake(intel_vendor, 0x000306C3u, ECX_ALL, avx2, 0x7, 0xD);
+        cache_entry(f.leaf4[0], 1, 1, 8, 1, 64, 64);
+        cache_entry(f.leaf4[1], 2, 1, 8, 1, 64, 64);
+        cache_entry(f.leaf4[2], 3, 2, 8, 1, 64, 512);
+        f.n_leaf4 = 3;
+        raw = fake_ops(&f);
+        pffft_x86_cache_ops(&raw, &cache, &ops);
+        r = pffft_x86_probe_wide(&ops, 1, &id);
+        r += pffft_x86_probe_wide(&ops, 0, &id);
+        l2 = pffft_x86_l2_bytes(&ops, &id);
+        r += t_v3_select(&ops, 4096, 1, 1, 1);
+        r += pffft_x86_prefetch_passes(&ops, 1ull << 20, 1);
+        check(r == 4 && l2 == 262144, "v3: cached probes", r, (int)(l2 >> 10));
+        check(f.leaf0_calls == 1 && f.leaf1_calls == 1 && f.leaf7_calls == 1 && f.xgetbv_calls == 1 && !f.bad,
+              "v3: each leaf read once", f.leaf0_calls + f.leaf1_calls + f.leaf7_calls, f.xgetbv_calls);
+        /* a full cache reads through, and keeps nothing more */
+        pffft_x86_cache_ops(&raw, &cache, &ops);
+        for (k = 0; k < PFFFT_X86_CPUID_CACHE; ++k) {
+            cache.leaf[k] = 0x40000000u + (unsigned)k; /* leaves no probe reads */
+            cache.subleaf[k] = 0;
+        }
+        cache.count = PFFFT_X86_CPUID_CACHE;
+        r = pffft_x86_probe_wide(&ops, 1, &id);
+        r += pffft_x86_probe_wide(&ops, 1, &id);
+        check(r == 2 && f.leaf0_calls == 3 && cache.count == PFFFT_X86_CPUID_CACHE, "v3: full cache reads the CPU", r,
+              f.leaf0_calls);
+    }
+}
+
 /* ---------------- default selection rule ---------------- */
 
 /* the measured table of a CPU class, NULL for the others */
@@ -964,20 +1174,21 @@ this_cpu_class(unsigned long long* l2) {
 #endif
 
 /* the setups' prefetch flags: forced on or off, and by default as the rule
-   above gives them for this CPU */
+   above gives them for this CPU; with the native 4-lane code
+   (PFFFT_BACKEND_NO_V3), as the 4-lane FMA transforms never prefetch */
 static void
 test_prefetch_setup(void) {
     static const int sizes[] = {256, 1024, 2048, 3072, 4096, 8192, 65536};
-    int k, cplx, built = -1;
+    const int native = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_V3;
+    const int built = pffft_internal_has_prefetch();
+    int k, cplx;
     for (cplx = 0; cplx < 2; ++cplx) {
         const pffft_transform_t t = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
         for (k = 0; k < (int)(sizeof(sizes) / sizeof(sizes[0])); ++k) {
             const int N = sizes[k];
-            PFFFT_Setup* on = pffft_internal_new_setup(
-                N, t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH);
-            PFFFT_Setup* off = pffft_internal_new_setup(
-                N, t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_PREFETCH);
-            PFFFT_Setup* def = pffft_internal_new_setup(N, t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST);
+            PFFFT_Setup* on = pffft_internal_new_setup(N, t, native | PFFFT_BACKEND_PREFETCH);
+            PFFFT_Setup* off = pffft_internal_new_setup(N, t, native | PFFFT_BACKEND_NO_PREFETCH);
+            PFFFT_Setup* def = pffft_internal_new_setup(N, t, native);
             PFFFT_Setup* w8 = pffft_internal_new_setup(N, t, PFFFT_BACKEND_W8 | PFFFT_BACKEND_PREFETCH);
             int p_on, expect = 0;
             if (!on || !off || !def) {
@@ -985,9 +1196,6 @@ test_prefetch_setup(void) {
                 goto next;
             }
             p_on = pffft_internal_prefetch_passes(on);
-            if (built < 0) {
-                built = p_on == 1; /* the build has the prefetching passes */
-            }
             check(p_on == built, "prefetch: forced on", N, p_on);
             check(pffft_internal_prefetch_passes(off) == 0, "prefetch: forced off", N, cplx);
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
@@ -1023,6 +1231,567 @@ test_prefetch_setup(void) {
               "prefetch: required with the 8-lane backend (PFFFT_TEST_REQUIRE_WIDE=1)", built, 0);
 #endif
     }
+}
+
+/* ---------------- the 4-lane FMA transforms of this build ---------------- */
+
+/* the forward and backward results, ordered and not, of a setup on x */
+static void
+run_modes(PFFFT_Setup* s, const float* x, float* out, float* work, int nf) {
+    pffft_transform(s, x, out, work, PFFFT_FORWARD);
+    pffft_transform(s, x, out + nf, work, PFFFT_BACKWARD);
+    pffft_transform_ordered(s, x, out + 2 * nf, work, PFFFT_FORWARD);
+    pffft_transform_ordered(s, x, out + 3 * nf, work, PFFFT_BACKWARD);
+}
+
+static const char* const t_mode_names[4] = {"forward", "backward", "ordered forward", "ordered backward"};
+
+/* the results of the native and the FMA transforms (run_modes() of two
+   setups of the same schedule) differ in each mode: forward and backward,
+   unordered and ordered, each with its own fused multiply-adds */
+static void
+check_modes_differ(const float* native, const float* fma, int nf, int N, const char* what) {
+    int m;
+    for (m = 0; m < 4; ++m) {
+        if (memcmp(native + m * nf, fma + m * nf, sizeof(float) * (size_t)nf) == 0) {
+            ++failures;
+            printf("FAIL: v3: %s: %s results of the FMA transforms equal the native ones (N=%d)\n", what,
+                   t_mode_names[m], N);
+        }
+    }
+}
+
+/* Which 4-lane transforms the setups use (PFFFT_BACKEND_V3): forced on
+   where the build and CPU have them (else NULL), forced off, and by
+   default by the rule of pffft_x86_v3_select() for this CPU, whatever the
+   schedule; contradictory requests give NULL. The results: the FMA
+   transforms must differ from the native ones on this input (their
+   multiply-adds are fused) and the default setup must give the bits of
+   the forced setup it matches, in every schedule. */
+static void
+test_v3_setup(void) {
+    static const int sizes[][2] = {
+        {32, PFFFT_REAL},      {96, PFFFT_REAL},      {64, PFFFT_REAL},       {320, PFFFT_REAL},
+        {4000, PFFFT_REAL},    {4096, PFFFT_REAL},    {20000, PFFFT_REAL},    {65536, PFFFT_REAL},
+        {16, PFFFT_COMPLEX},   {48, PFFFT_COMPLEX},   {480, PFFFT_COMPLEX},   {1920, PFFFT_COMPLEX},
+        {2048, PFFFT_COMPLEX}, {4096, PFFFT_COMPLEX}, {20000, PFFFT_COMPLEX},
+    };
+    static const int requests[] = {
+        PFFFT_BACKEND_NATIVE,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_DEPTH_FIRST,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_BREADTH_FIRST,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_SPLIT,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_PREFETCH,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_PREFETCH,
+        PFFFT_BACKEND_AUTO,
+        PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_V3,
+    };
+    const int have_v3 = pffft_internal_v3_available();
+    /* a baseline that fuses already (flags the build did not see:
+       pffft_internal_baseline_fma()) gives both arithmetics the same bits */
+    const int baseline_fma = pffft_internal_baseline_fma();
+    int i, j, k, used = 0, differ = 0, auto_native = 0, auto_w8 = 0;
+    for (i = 0; i < (int)(sizeof sizes / sizeof sizes[0]); ++i) {
+        const int N = sizes[i][0];
+        const pffft_transform_t t = (pffft_transform_t)sizes[i][1];
+        const int nf = t == PFFFT_COMPLEX ? 2 * N : N;
+        int expect = 0;
+        float *x = (float*)pffft_aligned_malloc(sizeof(float) * (size_t)nf),
+              *work = (float*)pffft_aligned_malloc(sizeof(float) * (size_t)nf),
+              *ref[2] = {(float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf),
+                         (float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf)},
+              *out = (float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf);
+        PFFFT_Setup* forced[2];
+        float* twin_out[2] = {(float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf),
+                              (float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf)};
+        for (j = 0; j < nf; ++j) {
+            x[j] = (float)((j * 7919) % 1000) / 997.0f - 0.5f;
+        }
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
+        if (have_v3) {
+            pffft_x86_cpu_ops ops;
+            ops.cpuid = real_cpuid;
+            ops.xgetbv = real_xgetbv;
+            ops.ctx = NULL;
+            expect = t_v3_select(&ops, 4ull * (unsigned long long)nf, t == PFFFT_REAL, 0, t_prefetch);
+        }
+#endif
+        /* the references breadth first, whatever the build's thresholds:
+           the schedule the others match in every bit, or forward */
+        forced[0] =
+            pffft_internal_new_setup(N, t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_BREADTH_FIRST);
+        forced[1] =
+            pffft_internal_new_setup(N, t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3 | PFFFT_BACKEND_BREADTH_FIRST);
+        check(forced[0] && !pffft_internal_v3_passes(forced[0]) && !pffft_internal_depth_first_levels(forced[0])
+                  && !pffft_internal_split_levels(forced[0]),
+              "v3: forced off, breadth first", N, (int)t);
+        check((forced[1] != NULL) == have_v3, "v3: forced on where available", N, forced[1] != NULL);
+        if (forced[1]) {
+            check(pffft_internal_v3_passes(forced[1]) && !pffft_internal_prefetch_passes(forced[1])
+                      && pffft_setup_simd_size(forced[1]) == 4 && !pffft_internal_depth_first_levels(forced[1])
+                      && !pffft_internal_split_levels(forced[1]),
+                  "v3: forced on, 4 lanes, no prefetching, breadth first", N, (int)t);
+        }
+        if (forced[0]) {
+            run_modes(forced[0], x, ref[0], work, nf);
+        }
+        if (forced[1]) {
+            run_modes(forced[1], x, ref[1], work, nf);
+            if (N >= 48 && !baseline_fma) {
+                ++differ;
+                check_modes_differ(ref[0], ref[1], nf, N, "breadth first");
+            }
+        }
+        /* every schedule, and the automatic choice of lanes: the setup's
+           arithmetic is the rule's (none with NO_V3, none on 8 lanes), and
+           its results, in every mode, are those of its twin of that
+           arithmetic, made with the same request (the same schedule and
+           depth-first levels, whose backward bits are their own), with
+           only the arithmetic forced; the twins differ in every mode */
+        for (j = 0; j < (int)(sizeof requests / sizeof requests[0]); ++j) {
+            const int request = requests[j];
+            const int automatic = (request & 0xff) == PFFFT_BACKEND_AUTO;
+            /* the twins of an automatic request: the 4-lane setups it makes */
+            const int twin_request =
+                automatic ? PFFFT_BACKEND_NATIVE | (request & ~0xff & ~PFFFT_BACKEND_NO_V3) : request;
+            const int want = (request & PFFFT_BACKEND_NO_V3) ? 0 : expect;
+            PFFFT_Setup* s = pffft_internal_new_setup(N, t, request);
+            PFFFT_Setup* twin[2] = {NULL, NULL};
+            if (!s) {
+                check(0, "v3: setup", N, request);
+                continue;
+            }
+            if (pffft_setup_simd_size(s) == 8) {
+                check(automatic && !pffft_internal_v3_passes(s), "v3: an 8-lane setup with the FMA transforms", N,
+                      request);
+                ++auto_w8;
+                pffft_destroy_setup(s);
+                continue;
+            }
+            check(pffft_internal_v3_passes(s) == want, "v3: the rule's arithmetic, any schedule", N, request);
+            used += pffft_internal_v3_passes(s);
+            auto_native += automatic;
+            twin[0] = pffft_internal_new_setup(N, t, twin_request | PFFFT_BACKEND_NO_V3);
+            twin[1] = have_v3 ? pffft_internal_new_setup(N, t, twin_request | PFFFT_BACKEND_V3) : NULL;
+            run_modes(s, x, out, work, nf);
+            for (k = 0; k < 2; ++k) {
+                if (!twin[k]) {
+                    check(k == 1 && !have_v3, "v3: twin setup", N, request);
+                    continue;
+                }
+                run_modes(twin[k], x, twin_out[k], work, nf);
+                check(pffft_internal_v3_passes(twin[k]) == k
+                          && pffft_internal_depth_first_levels(twin[k]) == pffft_internal_depth_first_levels(s)
+                          && pffft_internal_split_levels(twin[k]) == pffft_internal_split_levels(s),
+                      "v3: twin with the setup's schedule", N, request);
+            }
+            if (twin[want]) {
+                check(memcmp(out, twin_out[want], 4 * sizeof(float) * (size_t)nf) == 0,
+                      "v3: setup gives the bits of its arithmetic", N, request);
+            }
+            /* breadth-first forward bits whatever the schedule */
+            if (forced[want]) {
+                check(memcmp(out, ref[want], sizeof(float) * (size_t)nf) == 0
+                          && memcmp(out + 2 * nf, ref[want] + 2 * nf, sizeof(float) * (size_t)nf) == 0,
+                      "v3: forward bits of the breadth-first setup", N, request);
+            }
+            if (twin[0] && twin[1] && N >= 48 && !baseline_fma) {
+                ++differ;
+                check_modes_differ(twin_out[0], twin_out[1], nf, N,
+                                   pffft_internal_depth_first_levels(s) ? "depth first" : "the setup's schedule");
+            }
+            pffft_destroy_setup(twin[0]);
+            pffft_destroy_setup(twin[1]);
+            pffft_destroy_setup(s);
+        }
+        {
+            /* AUTO with V3: 4 lanes; contradictions: NULL */
+            PFFFT_Setup* a = pffft_internal_new_setup(N, t, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_V3);
+            PFFFT_Setup* b = pffft_internal_new_setup(N, t, PFFFT_BACKEND_W8 | PFFFT_BACKEND_V3);
+            PFFFT_Setup* c =
+                pffft_internal_new_setup(N, t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3 | PFFFT_BACKEND_NO_V3);
+            PFFFT_Setup* d = pffft_internal_new_setup(N, t, PFFFT_BACKEND_W8 | PFFFT_BACKEND_NO_V3);
+            PFFFT_Setup* w = pffft_internal_new_setup(N, t, PFFFT_BACKEND_W8);
+            /* NO_V3 changes the arithmetic of 4-lane setups only: the lanes
+               of AUTO and W8 stay */
+            PFFFT_Setup* e = pffft_internal_new_setup(N, t, PFFFT_BACKEND_AUTO);
+            PFFFT_Setup* f = pffft_internal_new_setup(N, t, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_V3);
+            check((a != NULL) == have_v3 && (!a || (pffft_setup_simd_size(a) == 4 && pffft_internal_v3_passes(a))),
+                  "v3: AUTO | V3", N, a != NULL);
+            check(!b && !c, "v3: contradictory requests", N, (b != NULL) + 2 * (c != NULL));
+            check((d != NULL) == (w != NULL) && (!d || (!pffft_internal_v3_passes(d) && pffft_setup_simd_size(d) == 8))
+                      && (!w || pffft_setup_simd_size(w) == 8),
+                  "v3: W8 | NO_V3 as W8, 8 lanes", N, d ? pffft_setup_simd_size(d) : 0);
+            check(e && f && pffft_setup_simd_size(f) == pffft_setup_simd_size(e) && !pffft_internal_v3_passes(f),
+                  "v3: AUTO | NO_V3 with the lanes of AUTO", N, f ? pffft_setup_simd_size(f) : 0);
+            pffft_destroy_setup(a);
+            pffft_destroy_setup(b);
+            pffft_destroy_setup(c);
+            pffft_destroy_setup(d);
+            pffft_destroy_setup(w);
+            pffft_destroy_setup(e);
+            pffft_destroy_setup(f);
+        }
+        pffft_destroy_setup(forced[0]);
+        pffft_destroy_setup(forced[1]);
+        pffft_aligned_free(twin_out[0]);
+        pffft_aligned_free(twin_out[1]);
+        pffft_aligned_free(x);
+        pffft_aligned_free(work);
+        pffft_aligned_free(ref[0]);
+        pffft_aligned_free(ref[1]);
+        pffft_aligned_free(out);
+    }
+    printf("4-lane FMA transforms: %s; default setups using them: %d; FMA/native comparisons: %d; automatic "
+           "setups: %d of 4 lanes, %d of 8\n",
+           have_v3 ? "available" : "not available in this build or on this CPU", used, have_v3 ? differ : 0,
+           auto_native, auto_w8);
+    /* real 320 has no 8-lane plan: the automatic 4-lane path is always run */
+    check(auto_native > 0, "v3: automatic 4-lane setups compared", auto_native, auto_w8);
+    {
+        const char* require = getenv("PFFFT_TEST_REQUIRE_V3");
+        check(have_v3 || !require || strcmp(require, "1") != 0,
+              "v3: required (PFFFT_TEST_REQUIRE_V3=1) but not available", 0, 0);
+    }
+}
+
+/* The copy in pffft_v3_tu.c, in builds that compile that file: built
+   whatever the baseline flags, used only where the library's baseline code
+   is not fused already (as pffft.c's compiler says,
+   pffft_internal_baseline_fma(): this test's own flags can differ, as with
+   a parent project's private -march for the library). Where it is fused,
+   the copy is never selected: not available, and a forced setup is NULL.
+   Where it is not, pffft.c uses it on a CPU that runs the 8-lane backend
+   (whose check asks for AVX2 and FMA too). PFFFT_TEST_V3_UNUSED=1 asks for
+   a build with the copy built and unused (CI's fused builds). */
+static void
+test_v3_unit(int have_wide) {
+    const char* unused = getenv("PFFFT_TEST_V3_UNUSED");
+    const int require_unused = unused && strcmp(unused, "1") == 0;
+#if defined(PFFFT_V3_TU)
+    const int fused = pffft_internal_baseline_fma();
+    const int built = pffft_internal_v3_unit_built();
+    if (fused) {
+        PFFFT_Setup* s = pffft_internal_new_setup(1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3);
+        check(!pffft_internal_v3_available(), "v3: available where the baseline code is fused", built, fused);
+        check(s == NULL, "v3: a forced setup where the baseline code is fused", built, fused);
+        pffft_destroy_setup(s);
+    } else {
+        check(!built || !have_wide || pffft_internal_v3_available(), "v3: a copy that pffft.c does not use", built,
+              have_wide);
+    }
+    check(!require_unused || (built && fused), "v3: built and unused required (PFFFT_TEST_V3_UNUSED=1)", built, fused);
+    printf("4-lane FMA copy: %s (baseline code %s)\n",
+           !built  ? "not compiled"
+           : fused ? "compiled, not used"
+                   : "compiled, used",
+           fused ? "fused" : "not fused");
+#else
+    (void)have_wide;
+    /* a build without the copy's unit (PFFFT_DISABLE_V3, PFFFT_DISABLE_FMA,
+       no 8-lane backend) cannot have it unused */
+    check(!require_unused, "v3: built and unused required (PFFFT_TEST_V3_UNUSED=1), but no 4-lane FMA unit", 0, 0);
+#endif
+}
+
+/* ---------------- one CPU probe per setup ---------------- */
+
+/* CPUID and XGETBV through a fake CPU, counting the reads of each leaf
+   and subleaf */
+typedef struct {
+    pffft_x86_cpu_ops inner;
+    int n, xgetbv;
+    unsigned leaf[64], subleaf[64];
+    int count[64];
+} counting_cpu;
+
+static void
+counting_cpuid(void* ctx, unsigned leaf, unsigned subleaf, unsigned* r) {
+    counting_cpu* c = (counting_cpu*)ctx;
+    int k;
+    for (k = 0; k < c->n && (c->leaf[k] != leaf || c->subleaf[k] != subleaf); ++k) {}
+    if (k == c->n && c->n < 64) {
+        c->leaf[k] = leaf;
+        c->subleaf[k] = subleaf;
+        c->count[k] = 0;
+        ++c->n;
+    }
+    if (k < 64) {
+        ++c->count[k];
+    }
+    c->inner.cpuid(c->inner.ctx, leaf, subleaf, r);
+}
+
+static unsigned long long
+counting_xgetbv(void* ctx, unsigned index) {
+    counting_cpu* c = (counting_cpu*)ctx;
+    ++c->xgetbv;
+    return c->inner.xgetbv(c->inner.ctx, index);
+}
+
+/* what a setup of N with these PFFFT_BACKEND_* flags read from the fake
+   CPU and what it is (made through pffft_internal_new_setup_cpu()) */
+typedef struct {
+    int most;   /* the most reads of one CPUID leaf (or of XGETBV) */
+    int cpuid;  /* all CPUID reads */
+    int xgetbv; /* XGETBV reads */
+    int made;   /* a setup */
+    int levels; /* its split levels */
+    int v3;     /* whether it runs the 4-lane FMA transforms */
+    int pf;     /* whether it runs the prefetching passes */
+    int df;     /* its depth-first levels */
+    int lanes;  /* its lanes */
+} setup_probe;
+
+/* the request of PFFFT_BACKEND_* flags without their modifiers (the flags
+   from 0x100 on): PFFFT_BACKEND_AUTO, _NATIVE or _W8 */
+#define T_BASE_BACKEND(backend) ((backend) & 0xFF)
+
+/* whether a setup of these flags on a fake CPU may be made on this CPU: a
+   fake CPU that passes the 8-lane check gives AUTO and W8 requests (with
+   any modifiers) 8 lanes, whose setup code runs AVX2, so only native ones
+   where this CPU does not run the 8-lane backend (have_wide) */
+static int
+fake_request_runs_here(int have_wide, int backend) {
+    return have_wide || T_BASE_BACKEND(backend) == PFFFT_BACKEND_NATIVE;
+}
+
+/* the 8-lane setups made on fake CPUs (none where this CPU does not run
+   the 8-lane backend; test_pffft_wide --without-wide checks it on any) */
+static int t_fake_eight_lanes = 0;
+
+static setup_probe
+setup_reads(int have_wide, fake_cpu* f, int N, pffft_transform_t t, int backend) {
+    counting_cpu c;
+    pffft_x86_cpu_ops ops;
+    PFFFT_Setup* s;
+    setup_probe r;
+    int k;
+    memset(&c, 0, sizeof c);
+    memset(&r, 0, sizeof r);
+    if (!fake_request_runs_here(have_wide, backend)) {
+        check(0, "setup probes: a request that can give 8 lanes on a CPU without them", N, backend);
+        return r;
+    }
+    c.inner = fake_ops(f);
+    ops.cpuid = counting_cpuid;
+    ops.xgetbv = counting_xgetbv;
+    ops.ctx = &c;
+    s = pffft_internal_new_setup_cpu(N, t, backend, &ops);
+    r.made = s != NULL;
+    r.levels = s ? pffft_internal_split_levels(s) : -1;
+    r.v3 = s ? pffft_internal_v3_passes(s) : 0;
+    r.pf = s ? pffft_internal_prefetch_passes(s) : 0;
+    r.df = s ? pffft_internal_depth_first_levels(s) : 0;
+    r.lanes = s ? pffft_setup_simd_size(s) : 0;
+    pffft_destroy_setup(s);
+    t_fake_eight_lanes += r.lanes == 8;
+    check(have_wide || r.lanes != 8, "setup probes: 8 lanes on a CPU without them", N, backend);
+    r.xgetbv = r.most = c.xgetbv;
+    for (k = 0; k < c.n; ++k) {
+        r.most = c.count[k] > r.most ? c.count[k] : r.most;
+        r.cpuid += c.count[k];
+    }
+    return r;
+}
+
+/* what a 4-lane setup of N with these PFFFT_BACKEND_* flags must be on
+   the fake CPU, from the rules themselves (pffft_x86_v3_select(),
+   pffft_x86_prefetch_passes()) on a copy of it: whether there is one
+   (*made: not for a forced 4-lane FMA setup the CPU or the build cannot
+   run), whether it runs the 4-lane FMA transforms (*v3: the build's own
+   prefetching decides, whatever the request's prefetch flags), and
+   whether it prefetches (*pf: never with FMA; forced, never, or as the
+   CPU's rule says; depth-first setups never, which the caller checks) */
+static void
+native_decisions(const fake_cpu* cpu, int N, pffft_transform_t t, int backend, int v3_built, int* made, int* v3,
+                 int* pf) {
+    const unsigned long long bytes = (t == PFFFT_REAL ? 4ull : 8ull) * (unsigned long long)N;
+    const int real = t == PFFFT_REAL;
+    const int request = (backend & PFFFT_BACKEND_V3) ? 1 : (backend & PFFFT_BACKEND_NO_V3) ? -1 : 0;
+    const int mode = (backend & PFFFT_BACKEND_PREFETCH) ? 1 : (backend & PFFFT_BACKEND_NO_PREFETCH) ? -1 : 0;
+    fake_cpu f = *cpu;
+    int select = request > 0 ? -1 : 0;
+    if (v3_built) {
+        pffft_x86_cpu_ops ops = fake_ops(&f);
+        select = t_v3_select(&ops, bytes, real, request, t_prefetch);
+    }
+    *made = select >= 0;
+    *v3 = select > 0;
+    f = *cpu;
+    *pf = t_prefetch && select == 0 && mode >= 0 && (mode > 0 || prefetch_of(&f, bytes, real));
+}
+
+/* the whole setup path reads each CPUID leaf, and XGETBV, once at most,
+   through the operations it is given (pffft_internal_new_setup_cpu()):
+   the 8-lane selection, the 4-lane FMA transforms, the depth-first
+   threshold, the split limit and prefetching on one probe. In builds that
+   read the CPU so (pffft_internal_x86_probe(); elsewhere the test is
+   skipped), the setups that must probe it do (forced 4-lane FMA and 8-lane
+   requests read CPUID and, on CPUs with AVX and the OS's XSAVE, XGETBV),
+   their arithmetic and lanes are the fake CPU's, and the split of real
+   transforms follows its vendor, as the limit given directly does. Every
+   setup of the matrix is what the rules make of the fake CPU
+   (native_decisions(): made or not, arithmetic, prefetching), at the
+   thresholds of both rules (512 and 16384 bytes, half of a 16 and 32 KiB
+   level-1 cache) and where the CPU check stops early (no AVX2, no FMA). A
+   setup the fake CPU gives 8 lanes runs the 8-lane setup code, so the
+   requests that can give them (PFFFT_BACKEND_W8, AUTO, with any modifiers)
+   are made only where this CPU runs the 8-lane backend
+   (fake_request_runs_here()); the native ones never run code
+   beyond baseline x86-64 while making a setup (a 4-lane FMA setup's code
+   runs only in its transforms). */
+static void
+test_setup_probes(int have_wide) {
+    const unsigned avx2 = PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2;
+    static const int real_sizes[] = {32,   96,    128,     288,     1920,    2048,   4000,
+                                     4096, 65536, 1 << 20, 4718592, 5000000, 5668704};
+    static const int complex_sizes[] = {16, 48, 64, 288, 960, 1024, 1920, 2048, 98304, 1 << 20, 3 << 19, 2621440};
+    static const int backends[] = {
+        PFFFT_BACKEND_AUTO,
+        PFFFT_BACKEND_NATIVE,
+        PFFFT_BACKEND_W8,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_DEPTH_FIRST,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_SPLIT,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_PREFETCH,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_PREFETCH,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST,
+        PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_PREFETCH,
+    };
+    /* the fake CPUs that pass the 8-lane check with FMA, and without it
+       (builds with PFFFT_DISABLE_FMA, whose 8-lane backend does not need
+       it: then the AMD part with FMA masked passes, and both that and
+       Sandy Bridge, which have AVX and the OS's XSAVE, are read up to
+       XGETBV). Whether the library's 8-lane check asks for FMA is the
+       library's (whatever options reached it): an Intel AVX2 part with FMA
+       masked, another than the AMD one below, makes an 8-lane setup or
+       not (only where this CPU runs the 8-lane backend, the only place
+       these are used) */
+    static const int capable[6] = {1, 1, 1, 0, 0, 1};
+    int w8_capable[6] = {1, 1, 1, 0, 0, 1}, w8_xgetbv[6] = {1, 1, 1, 0, 0, 1};
+    fake_cpu cpus[6];
+    setup_probe r;
+    int i, j, k, b, made, v3, pf, setups = 0, by_vendor = 0, v3_built = 0, prefetching = 0;
+    if (!pffft_internal_x86_probe()) {
+        printf("setup probes: this build reads no x86 CPU: skipped\n");
+        return;
+    }
+    if (have_wide) {
+        fake_cpu masked = fake(intel_vendor, 0x000306C3u, ECX_ALL & ~PFFFT_X86_ECX1_FMA, avx2, 0x7, 0xD);
+        r = setup_reads(have_wide, &masked, 1024, PFFFT_REAL, PFFFT_BACKEND_W8);
+        if (r.made) {
+            w8_capable[4] = 1;
+            w8_xgetbv[3] = w8_xgetbv[4] = 1;
+        }
+        printf("setup probes: the 8-lane check %s FMA\n", r.made ? "does not ask for" : "asks for");
+    }
+#if defined(PFFFT_V3_TU)
+    /* the copy that pffft.c uses: built, and the baseline code not fused */
+    v3_built = pffft_internal_v3_unit_built() && !pffft_internal_baseline_fma();
+#endif
+    /* Zen 3 desktop; Haswell with a 32 KiB L1d (prefetching); a vendor
+       of neither kind with AVX2 and FMA; Sandy Bridge (AVX, no AVX2: the
+       CPU check stops early, and it prefetches with its 32 KiB L1d); AMD
+       with FMA masked; Haswell with a 16 KiB L1d (prefetching from 8 KiB,
+       below the cap of the 4-lane FMA transforms) */
+    cpus[0] = fake(amd_vendor, 0x00A20F10u, ECX_ALL, avx2, 0x7, 0x10);
+    cpus[1] = fake(intel_vendor, 0x000306C3u, ECX_ALL, avx2, 0x7, 0xD);
+    cache_entry(cpus[1].leaf4[0], 1, 1, 8, 1, 64, 64);
+    cache_entry(cpus[1].leaf4[1], 2, 1, 8, 1, 64, 64);
+    cache_entry(cpus[1].leaf4[2], 3, 2, 8, 1, 64, 512);
+    cpus[1].n_leaf4 = 3;
+    cpus[2] = fake(amd_vendor, 0x00A20F10u, ECX_ALL, avx2, 0x7, 0x10);
+    cpus[2].vendor[0] = 0x6f677948u; /* "Hygo..." */
+    cpus[3] = fake(intel_vendor, 0x000206A7u, ECX_ALL & ~PFFFT_X86_ECX1_FMA, 0, 0x7, 0xD);
+    cache_entry(cpus[3].leaf4[0], 1, 1, 8, 1, 64, 64);
+    cpus[3].n_leaf4 = 1;
+    cpus[4] = fake(amd_vendor, 0x00A20F10u, ECX_ALL & ~PFFFT_X86_ECX1_FMA, avx2, 0x7, 0x10);
+    cpus[5] = fake(intel_vendor, 0x000306C3u, ECX_ALL, avx2, 0x7, 0xD);
+    cache_entry(cpus[5].leaf4[0], 1, 1, 4, 1, 64, 64);
+    cpus[5].n_leaf4 = 1;
+    for (i = 0; i < 6; ++i) {
+        for (k = 0; k < 2; ++k) {
+            const pffft_transform_t t = k ? PFFFT_COMPLEX : PFFFT_REAL;
+            const int* sizes = k ? complex_sizes : real_sizes;
+            const int count = k ? (int)(sizeof complex_sizes / sizeof complex_sizes[0])
+                                : (int)(sizeof real_sizes / sizeof real_sizes[0]);
+            for (j = 0; j < count; ++j) {
+                for (b = 0; b < (int)(sizeof backends / sizeof backends[0]); ++b) {
+                    /* the largest sizes with two requests only; emulated, the
+                       sizes up to the cap of the 4-lane FMA rule (16 KiB) */
+                    if ((sizes[j] > (1 << 20) && b > 1) || (t_emulated && sizes[j] > (k ? 2048 : 4096))) {
+                        continue;
+                    }
+                    if (!fake_request_runs_here(have_wide, backends[b])) {
+                        continue;
+                    }
+                    r = setup_reads(have_wide, &cpus[i], sizes[j], t, backends[b]);
+                    check(r.most <= 1, "setup probes: each leaf once", sizes[j], 100 * i + b);
+                    check(!cpus[i].bad, "setup probes: only valid leaves", sizes[j], 100 * i + b);
+                    if (backends[b] == PFFFT_BACKEND_W8) {
+                        check(r.made == (w8_capable[i] && wide_eligible(sizes[j], t))
+                                  && (!r.made || (r.lanes == 8 && !r.v3 && !r.pf)),
+                              "setup probes: an 8-lane setup as the CPU allows", sizes[j], 100 * i + b);
+                    } else if (r.lanes == 8) {
+                        check(T_BASE_BACKEND(backends[b]) == PFFFT_BACKEND_AUTO && w8_capable[i] && !r.v3 && !r.pf,
+                              "setup probes: 8 lanes only by AUTO on a capable CPU", sizes[j], 100 * i + b);
+                    } else {
+                        native_decisions(&cpus[i], sizes[j], t, backends[b], v3_built, &made, &v3, &pf);
+                        check(r.made == made && (!made || (r.lanes == 4 && r.v3 == v3 && r.pf == (pf && r.df <= 0))),
+                              "setup probes: the setup the rules make", sizes[j], 100 * i + b);
+                        prefetching += r.pf;
+                    }
+                    ++setups;
+                }
+            }
+        }
+        /* the setups that must read the fake CPU, and what they become */
+        if (v3_built) {
+            r = setup_reads(have_wide, &cpus[i], 1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3);
+            /* (XGETBV once the CPUID leaves allow the rest: with FMA) */
+            check(r.cpuid > 0 && r.xgetbv == capable[i], "setup probes: a forced 4-lane FMA setup reads the CPU",
+                  r.cpuid, r.xgetbv);
+            check(r.made == capable[i] && r.v3 == capable[i], "setup probes: forced 4-lane FMA as the CPU allows", i,
+                  r.made);
+            r = setup_reads(have_wide, &cpus[i], 1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE);
+            check(r.made && r.lanes == 4
+                      && r.v3
+                             == (v3_of(&cpus[i], 4096, 1, 0) > 0 && t_prefetch)
+                                    + (v3_without_pf_of(&cpus[i], 4096, 1, 0) > 0 && !t_prefetch),
+                  "setup probes: default 4-lane arithmetic of the CPU", i, r.v3);
+        }
+        if (have_wide) {
+            r = setup_reads(have_wide, &cpus[i], 1024, PFFFT_REAL, PFFFT_BACKEND_W8);
+            check(r.cpuid > 0 && r.xgetbv == w8_xgetbv[i], "setup probes: an 8-lane setup reads the CPU", r.cpuid,
+                  r.xgetbv);
+            check(r.made == w8_capable[i] && (!r.made || r.lanes == 8), "setup probes: 8 lanes as the CPU allows", i,
+                  r.lanes);
+        }
+    }
+    /* the split of real setups by the fake CPU's vendor (AMD, Intel,
+       other); not emulated (setups of millions of points) */
+    for (i = 0; i < (t_emulated ? 0 : 3); ++i) {
+        static const int vendors[3] = {PFFFT_X86_VENDOR_AMD, PFFFT_X86_VENDOR_INTEL, PFFFT_X86_VENDOR_OTHER};
+        for (j = 0; j < (int)(sizeof real_sizes / sizeof real_sizes[0]); ++j) {
+            const int N = real_sizes[j];
+            PFFFT_Setup* g = pffft_internal_new_setup_split(N, PFFFT_REAL, PFFFT_BACKEND_NATIVE,
+                                                            pffft_split_max_bytes(PFFFT_REAL, vendors[i]));
+            const int want = g ? pffft_internal_split_levels(g) : -1;
+            r = setup_reads(have_wide, &cpus[i], N, PFFFT_REAL, PFFFT_BACKEND_NATIVE);
+            check(r.levels == want, "setup probes: split by the fake CPU's vendor", N, 10 * i + r.levels);
+            by_vendor += i == 0
+                         && pffft_split_max_bytes(PFFFT_REAL, PFFFT_X86_VENDOR_AMD)
+                                != pffft_split_max_bytes(PFFFT_REAL, PFFFT_X86_VENDOR_INTEL);
+            pffft_destroy_setup(g);
+        }
+    }
+    /* where the build prefetches, some setups of the matrix do */
+    check(!t_prefetch || prefetching > 0, "setup probes: prefetching setups", prefetching, 0);
+    printf("setup probes: %d setups on the fake CPUs (%d prefetching); split by vendor checked at %d sizes\n", setups,
+           prefetching, by_vendor);
 }
 
 /* ---------------- depth-first thresholds ---------------- */
@@ -1137,7 +1906,7 @@ test_df_thresholds(int have_wide) {
     f = fake(intel_vendor, 0x000206A7u, ECX_ALL, avx2, 0x7, 0x6); /* max leaf 6: vendor not decoded */
     check(df_min_of(&f) == t_df_min_other, "depth-first threshold: max leaf 6", 6, 0x2A);
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
-    if (have_wide) {
+    if (have_wide && !t_emulated) {
         test_df_threshold_here();
     }
 #else
@@ -1378,7 +2147,7 @@ test_split_limits(int have_wide) {
           0);
     check(pffft_split_by_size(1024, PFFFT_REAL, PFFFT_SPLIT_OFF, 0) == PFFFT_SPLIT_OFF, "split limit: off", 1024, 0);
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
-    if (have_wide) {
+    if (have_wide && !t_emulated) {
         test_split_limit_here();
     }
 #else
@@ -1562,6 +2331,11 @@ test_alignment_size_levels(int N, pffft_transform_t t, int backend, int levels) 
     if (levels) {
         check(pffft_internal_split_levels(s) == levels * t_split, "alignment: split levels", N, levels);
     }
+    /* the arithmetic an explicit request asks for, whatever the schedule */
+    if (backend & (PFFFT_BACKEND_V3 | PFFFT_BACKEND_NO_V3)) {
+        check(pffft_internal_v3_passes(s) == ((backend & PFFFT_BACKEND_V3) != 0), "alignment: the requested arithmetic",
+              N, levels);
+    }
     fill(x, nf, 1u + (unsigned)N);
     fill(y, nf, 7u + (unsigned)N);
     fill(z, nf, 13u + (unsigned)N);
@@ -1681,12 +2455,22 @@ test_alignment_native_split(void) {
     static const int split_sizes[][2] = {{2048, 0}, {3840, 0}, {576, 1}, {1920, 1}};
     const int before = alignment_cases;
     size_t i;
-    for (i = 0; i < sizeof split_sizes / sizeof split_sizes[0]; ++i) {
-        const pffft_transform_t t = split_sizes[i][1] ? PFFFT_COMPLEX : PFFFT_REAL;
-        test_alignment_size_levels(split_sizes[i][0], t, PFFFT_BACKEND_NATIVE, 1);
-        test_alignment_size_levels(split_sizes[i][0], t, PFFFT_BACKEND_NATIVE, 2);
+    /* both 4-lane arithmetics where the build and CPU have the FMA one
+       (PFFFT_BACKEND_V3), unsplit (real 384, complex 96) too */
+    static const int arith[2] = {PFFFT_BACKEND_NO_V3, PFFFT_BACKEND_V3};
+    const int count = pffft_internal_v3_available() ? 2 : 1;
+    int a;
+    for (a = 0; a < count; ++a) {
+        const int backend = PFFFT_BACKEND_NATIVE | arith[a];
+        for (i = 0; i < sizeof split_sizes / sizeof split_sizes[0]; ++i) {
+            const pffft_transform_t t = split_sizes[i][1] ? PFFFT_COMPLEX : PFFFT_REAL;
+            test_alignment_size_levels(split_sizes[i][0], t, backend, 1);
+            test_alignment_size_levels(split_sizes[i][0], t, backend, 2);
+        }
+        test_alignment_size(384, PFFFT_REAL, backend | PFFFT_BACKEND_NO_SPLIT);
+        test_alignment_size(96, PFFFT_COMPLEX, backend | PFFFT_BACKEND_NO_SPLIT);
     }
-    printf("alignment of native split setups: %d cases\n", alignment_cases - before);
+    printf("alignment of native split setups: %d cases (%d arithmetics)\n", alignment_cases - before, count);
 }
 
 /* the same with native setups of every build, one lane included: 16-byte
@@ -1786,10 +2570,41 @@ cleanup:
 }
 #endif
 
+/* --without-wide: the setups on fake CPUs as where this CPU does not run
+   the 8-lane backend (as on a CPU without AVX2, whose setup code a fake
+   CPU with it would run there), on any CPU: none may have 8 lanes */
+static int
+test_without_wide(void) {
+    test_setup_probes(0);
+    check(t_fake_eight_lanes == 0, "without the 8-lane backend: 8-lane setups on fake CPUs", t_fake_eight_lanes, 0);
+    if (failures) {
+        printf("%d FAILURES\n", failures);
+        return 1;
+    }
+    printf("without the 8-lane backend: no 8-lane setup on the fake CPUs; all checks passed\n");
+    return 0;
+}
+
 int
-main(void) {
-    PFFFT_Setup* probe = pffft_internal_new_setup(128, PFFFT_REAL, PFFFT_BACKEND_W8);
-    const int have_wide = probe != NULL;
+main(int argc, char** argv) {
+    PFFFT_Setup* probe;
+    int have_wide;
+    t_v3_limits();
+    t_prefetch = pffft_internal_has_prefetch();
+    if (argc > 1) {
+        if (argc == 2 && strcmp(argv[1], "--without-wide") == 0) {
+            return test_without_wide();
+        }
+        if (argc == 2 && strcmp(argv[1], "--emulated") == 0) {
+            t_emulated = 1;
+            printf("emulated: the dispatch checks at small sizes and the rules' thresholds\n");
+        } else {
+            printf("usage: test_pffft_wide [--without-wide | --emulated]\n");
+            return 2;
+        }
+    }
+    probe = pffft_internal_new_setup(128, PFFFT_REAL, PFFFT_BACKEND_W8);
+    have_wide = probe != NULL;
     if (probe) {
         pffft_destroy_setup(probe);
     }
@@ -1807,10 +2622,18 @@ main(void) {
     test_classes();
     test_l2();
     test_prefetch_rule();
+    test_v3_rule();
+    test_v3_defaults();
+    test_v3_cache();
     test_select_rule();
     test_selection(have_wide);
-    test_size_table(have_wide);
+    if (!t_emulated) {
+        test_size_table(have_wide);
+    }
     test_prefetch_setup();
+    test_v3_setup();
+    test_v3_unit(have_wide);
+    test_setup_probes(have_wide);
     test_df_thresholds(have_wide);
     test_split_limits(have_wide);
     if (have_wide) {

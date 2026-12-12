@@ -14,14 +14,16 @@ project(pffft_private_definitions LANGUAGES C)
 set(PFFFT_BUILD_TESTS ON CACHE BOOL "Build the float FFT tests" FORCE)
 enable_testing()
 add_subdirectory(../.. pffft)
-# (a fixed-width constant macro too, which pffft_pass_config.h must be able
-# to evaluate)
+# (fixed-width and limit constant macros too, which pffft_pass_config.h and
+# pffft_cpu_x86.h must be able to evaluate wherever they are included)
 target_compile_definitions(
     PFFFT
     PRIVATE
         PFFFT_SPLIT_MAX_BYTES_REAL=8192
         PFFFT_TERMINAL_RADIX8=0
         "PFFFT_LINES_FINALIZE_MIN_BYTES=UINT64_C(1048576)"
+        "PFFFT_X86_V3_MIN_BYTES=UINT64_C(512)"
+        PFFFT_X86_V3_MAX_BYTES=ULLONG_MAX
         T_PARENT_PRIVATE_DEFINITION=1
 )
 foreach(

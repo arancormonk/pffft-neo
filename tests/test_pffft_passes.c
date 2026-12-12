@@ -580,7 +580,9 @@ t_wide_testable(int* fails) {
 #if T_TEST_W8
     unsigned long long l2;
     int vendor;
-    if (pffft_wide_cpu_class(&l2, &vendor) >= 0) {
+    pffft_x86_cpu_ops ops;
+    pffft_x86_this_cpu(&ops);
+    if (pffft_wide_cpu_class_of(&ops, &l2, &vendor) >= 0) {
         return 1;
     }
     if (t_require_wide()) {
