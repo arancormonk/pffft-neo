@@ -102,6 +102,11 @@ PFFFT_EXPORT const int* pffft_internal_plan(const PFFFT_Setup* setup, int* count
 #define PFFFT_INTERNAL_HAS_ARM_CLASS 1
 PFFFT_EXPORT int pffft_internal_arm_class(void);
 
+/* 1 if every CPU of this system is a Cortex-A53 (PFFFT_ARM_ONLY_A53,
+   pffft_cpu_arm.h), else 0, scanning as pffft_internal_arm_class() does;
+   -1 in builds without the Arm CPU probe */
+PFFFT_EXPORT int pffft_internal_arm_only_a53(void);
+
 #ifdef __cplusplus
 }
 #endif

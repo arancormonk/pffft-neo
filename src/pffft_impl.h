@@ -363,16 +363,22 @@ pffft_df_by_size(int N, pffft_transform_t transform, int depth_first, unsigned l
 #define PFFFT_ARM_CPU_PROBE 1
 #include "pffft_cpu_arm.h"
 
-/* the class of this system, scanned at the first call */
+/* the class of this system and PFFFT_ARM_ONLY_A53, scanned at the first
+   call */
 static int pffft_arm_class_cache = PFFFT_ARM_CLASS_UNKNOWN;
 
 static int
-pffft_arm_this_class(void) {
+pffft_arm_this_info(void) {
     pffft_arm_cpu_ops ops;
     ops.read_cpu_list = pffft_arm_sysfs_cpu_list;
     ops.read_cpu_midr = pffft_arm_sysfs_midr;
     ops.ctx = NULL; /* PFFFT_ARM_SYSFS_CPU */
-    return pffft_arm_cached_class(&pffft_arm_class_cache, &ops);
+    return pffft_arm_cached_info(&pffft_arm_class_cache, &ops);
+}
+
+static int
+pffft_arm_this_class(void) {
+    return pffft_arm_this_info() & PFFFT_ARM_CLASS_MASK;
 }
 #else
 #define PFFFT_ARM_CPU_PROBE 0
@@ -382,6 +388,15 @@ int
 pffft_internal_arm_class(void) {
 #if PFFFT_ARM_CPU_PROBE
     return pffft_arm_this_class();
+#else
+    return -1;
+#endif
+}
+
+int
+pffft_internal_arm_only_a53(void) {
+#if PFFFT_ARM_CPU_PROBE
+    return (pffft_arm_this_info() & PFFFT_ARM_ONLY_A53) != 0;
 #else
     return -1;
 #endif

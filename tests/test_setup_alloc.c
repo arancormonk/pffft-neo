@@ -425,6 +425,11 @@ check_cpu_files(const char* fixture, int expected) {
             printf("FAIL: expected class %d\n", expected);
             return 1;
         }
+        /* and whether every CPU is an A53, from the same scan */
+        if (pffft_internal_arm_only_a53() != ((cache & PFFFT_ARM_ONLY_A53) != 0)) {
+            printf("FAIL: the library and the header disagree on PFFFT_ARM_ONLY_A53\n");
+            return 1;
+        }
     }
     return 0;
 }

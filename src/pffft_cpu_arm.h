@@ -31,6 +31,11 @@
   them use the result that was published first. A CPU brought online
   later does not change it.
 
+  The scan also tells whether every CPU is a Cortex-A53
+  (PFFFT_ARM_ONLY_A53, pffft_arm_scan_info()): the whole-line stores of
+  the radix-4 passes (pffft_passes_impl.h, PFFFT_LINES) were measured on
+  the A53 only, and an A55 among the cores leaves them out.
+
   The class decides the values of pffft_arm_row(): the depth-first
   threshold (PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53, pffft_pass_config.h),
   and the split limits (PFFFT_SPLIT_MAX_BYTES_*_ARM_A53, through
@@ -100,6 +105,10 @@
 #define PFFFT_ARM_CLASS_UNKNOWN (-1) /* the cache before the first scan */
 #define PFFFT_ARM_CLASS_OTHER   0
 #define PFFFT_ARM_CLASS_A53     1 /* Cortex-A53 and Cortex-A55 */
+#define PFFFT_ARM_CLASS_MASK    0xff
+/* a flag beside the class in what pffft_arm_scan_info() returns and the
+   cache of pffft_arm_cached_info() holds: every CPU is a Cortex-A53 */
+#define PFFFT_ARM_ONLY_A53      0x100
 
 #define PFFFT_ARM_MIDR_ARM      0x41u  /* implementer: Arm */
 #define PFFFT_ARM_PART_A53      0xd03u /* part numbers */
@@ -326,12 +335,13 @@ pffft_arm_midr_class(unsigned long long midr) {
 }
 
 /* the class of the system: every CPU of the list of the same class, else
-   PFFFT_ARM_CLASS_OTHER. Stops at the first CPU that decides it. */
+   PFFFT_ARM_CLASS_OTHER, with PFFFT_ARM_ONLY_A53 added when every CPU is a
+   Cortex-A53. Stops at the first CPU that decides the class. */
 static int
-pffft_arm_scan(const pffft_arm_cpu_ops* ops) {
+pffft_arm_scan_info(const pffft_arm_cpu_ops* ops) {
     char list[PFFFT_ARM_LIST_BYTES];
     const char* p = list;
-    int cls = PFFFT_ARM_CLASS_UNKNOWN, lo, hi, more;
+    int cls = PFFFT_ARM_CLASS_UNKNOWN, lo, hi, more, only_a53 = 1;
     if (ops->read_cpu_list(ops->ctx, list, (int)sizeof(list)) < 0) {
         return PFFFT_ARM_CLASS_OTHER;
     }
@@ -349,27 +359,43 @@ pffft_arm_scan(const pffft_arm_cpu_ops* ops) {
                 return PFFFT_ARM_CLASS_OTHER;
             }
             cls = c;
+            only_a53 = only_a53 && ((unsigned)(midr >> 4) & 0xfffu) == PFFFT_ARM_PART_A53;
         }
     }
-    return more == 0 && cls != PFFFT_ARM_CLASS_UNKNOWN ? cls : PFFFT_ARM_CLASS_OTHER;
+    if (more != 0 || cls == PFFFT_ARM_CLASS_UNKNOWN) {
+        return PFFFT_ARM_CLASS_OTHER;
+    }
+    return cls | (cls == PFFFT_ARM_CLASS_A53 && only_a53 ? PFFFT_ARM_ONLY_A53 : 0);
+}
+
+/* the class alone */
+static PFFFT_ARM_INLINE int
+pffft_arm_scan(const pffft_arm_cpu_ops* ops) {
+    return pffft_arm_scan_info(ops) & PFFFT_ARM_CLASS_MASK;
 }
 
 #ifdef __GNUC__
-/* the class of the system, scanned once: *cache holds
-   PFFFT_ARM_CLASS_UNKNOWN until the first caller publishes its result;
-   a caller that loses the race takes the published one */
+/* what pffft_arm_scan_info() finds on the system, scanned once: *cache
+   holds PFFFT_ARM_CLASS_UNKNOWN until the first caller publishes its
+   result; a caller that loses the race takes the published one */
 static int
-pffft_arm_cached_class(int* cache, const pffft_arm_cpu_ops* ops) {
+pffft_arm_cached_info(int* cache, const pffft_arm_cpu_ops* ops) {
     int* const published = cache; /* written by the exchange */
-    int cls = __atomic_load_n(published, __ATOMIC_RELAXED);
-    if (cls == PFFFT_ARM_CLASS_UNKNOWN) {
+    int info = __atomic_load_n(published, __ATOMIC_RELAXED);
+    if (info == PFFFT_ARM_CLASS_UNKNOWN) {
         int expected = PFFFT_ARM_CLASS_UNKNOWN;
-        cls = pffft_arm_scan(ops);
-        if (!__atomic_compare_exchange_n(published, &expected, cls, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-            cls = expected;
+        info = pffft_arm_scan_info(ops);
+        if (!__atomic_compare_exchange_n(published, &expected, info, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            info = expected;
         }
     }
-    return cls;
+    return info;
+}
+
+/* the class alone, from the same cache */
+static PFFFT_ARM_INLINE int
+pffft_arm_cached_class(int* cache, const pffft_arm_cpu_ops* ops) {
+    return pffft_arm_cached_info(cache, ops) & PFFFT_ARM_CLASS_MASK;
 }
 #endif
 

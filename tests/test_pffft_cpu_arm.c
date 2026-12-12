@@ -114,15 +114,25 @@ t_read_midr(void* ctx, int cpu, char* buf, int size) {
     return t_copy(sys->midr[cpu], buf, size);
 }
 
+/* the class of a fake system and PFFFT_ARM_ONLY_A53 (pffft_arm_scan_info()),
+   with the reads of that scan counted; pffft_arm_scan() must give the same
+   class */
 static int
 t_scan(t_system* sys) {
     pffft_arm_cpu_ops ops;
+    int cls, info;
     ops.read_cpu_list = t_read_list;
     ops.read_cpu_midr = t_read_midr;
     ops.ctx = sys;
+    cls = pffft_arm_scan(&ops);
     sys->list_reads = sys->midr_reads = 0;
     sys->last_cpu = -1;
-    return pffft_arm_scan(&ops);
+    info = pffft_arm_scan_info(&ops);
+    if (cls != (info & PFFFT_ARM_CLASS_MASK)) {
+        printf("  (class %d, info %#x)\n", cls, (unsigned)info);
+        t_fail("pffft_arm_scan", __LINE__);
+    }
+    return info;
 }
 
 /* the CPUs of a list text, or -1 if pffft_arm_next_range() rejects it */
@@ -223,14 +233,16 @@ test_scan(void) {
     memset(&s, 0, sizeof(s));
     s.list = "0-3\n";
     s.midr[0] = s.midr[1] = s.midr[2] = s.midr[3] = T_A53;
-    t_case("4x A53", &s, PFFFT_ARM_CLASS_A53, 4, 3);
+    t_case("4x A53", &s, PFFFT_ARM_CLASS_A53 | PFFFT_ARM_ONLY_A53, 4, 3);
     s.midr[1] = T_A53_R0P0;
     s.midr[3] = T_A53_R1P0;
-    t_case("A53 of other variants and revisions", &s, PFFFT_ARM_CLASS_A53, 4, 3);
+    t_case("A53 of other variants and revisions", &s, PFFFT_ARM_CLASS_A53 | PFFFT_ARM_ONLY_A53, 4, 3);
     s.midr[0] = s.midr[1] = s.midr[2] = s.midr[3] = T_A55;
     t_case("4x A55", &s, PFFFT_ARM_CLASS_A53, 4, 3);
     s.midr[0] = s.midr[1] = T_A53;
     t_case("2x A53 + 2x A55", &s, PFFFT_ARM_CLASS_A53, 4, 3);
+    s.midr[0] = s.midr[1] = s.midr[2] = T_A53;
+    t_case("3x A53 + an A55 last", &s, PFFFT_ARM_CLASS_A53, 4, 3);
     s.midr[2] = s.midr[3] = T_A72;
     t_case("2x A53 + 2x A72", &s, PFFFT_ARM_CLASS_OTHER, 3, 2);
     s.midr[0] = s.midr[1] = T_A55;
@@ -262,7 +274,7 @@ test_scan(void) {
     s.midr[8] = T_A72;
     t_case("sparse list, last CPU another part", &s, PFFFT_ARM_CLASS_OTHER, 4, 8);
     s.midr[8] = T_A53;
-    t_case("sparse list of A53s", &s, PFFFT_ARM_CLASS_A53, 4, 8);
+    t_case("sparse list of A53s", &s, PFFFT_ARM_CLASS_A53 | PFFFT_ARM_ONLY_A53, 4, 8);
     s.list = "0-2,9\n";
     t_case("sparse list, last CPU missing", &s, PFFFT_ARM_CLASS_OTHER, 4, 9);
 }
@@ -331,7 +343,8 @@ test_cached(void) {
     s.list = "0-1\n";
     s.midr[0] = s.midr[1] = T_A53;
     T_CHECK(t_cached(&cache, &s) == PFFFT_ARM_CLASS_A53 && s.list_reads == 1 && s.midr_reads == 2);
-    T_CHECK(cache == PFFFT_ARM_CLASS_A53);
+    T_CHECK(cache == (PFFFT_ARM_CLASS_A53 | PFFFT_ARM_ONLY_A53));
+    T_CHECK(pffft_arm_cached_info(&cache, NULL) == (PFFFT_ARM_CLASS_A53 | PFFFT_ARM_ONLY_A53));
     /* no further reads, also when the system would now say otherwise */
     s.midr[1] = T_A72;
     T_CHECK(t_cached(&cache, &s) == PFFFT_ARM_CLASS_A53 && s.list_reads == 1 && s.midr_reads == 2);
@@ -405,7 +418,8 @@ test_concurrent_first_calls(void) {
             t_fail("pthread_create", __LINE__);
             return;
         }
-        if (r[0].result != cache || r[1].result != cache || cache == PFFFT_ARM_CLASS_UNKNOWN) {
+        if (r[0].result != (cache & PFFFT_ARM_CLASS_MASK) || r[1].result != (cache & PFFFT_ARM_CLASS_MASK)
+            || cache == PFFFT_ARM_CLASS_UNKNOWN) {
             printf("  (round %d: results %d and %d, published %d)\n", round, r[0].result, r[1].result, cache);
             t_fail("concurrent first calls", __LINE__);
         }
@@ -491,9 +505,10 @@ t_write(const char* dir, const char* name, const char* text, size_t len) {
 #endif
 }
 
-/* the class of fixture name under base, through the sysfs readers */
+/* what pffft_arm_scan_info() finds on fixture name under base, through
+   the sysfs readers */
 static int
-t_fixture(const char* base, const char* name) {
+t_fixture_info(const char* base, const char* name) {
     char dir[PFFFT_ARM_PATH_BYTES];
     pffft_arm_cpu_ops ops;
     if (snprintf(dir, sizeof(dir), "%s/%s", base, name) >= (int)sizeof(dir)) {
@@ -502,7 +517,14 @@ t_fixture(const char* base, const char* name) {
     ops.read_cpu_list = pffft_arm_sysfs_cpu_list;
     ops.read_cpu_midr = pffft_arm_sysfs_midr;
     ops.ctx = dir;
-    return pffft_arm_scan(&ops);
+    return pffft_arm_scan_info(&ops);
+}
+
+/* the class of fixture name */
+static int
+t_fixture(const char* base, const char* name) {
+    const int info = t_fixture_info(base, name);
+    return info < 0 ? info : info & PFFFT_ARM_CLASS_MASK;
 }
 
 static void
@@ -522,6 +544,11 @@ test_fixtures(const char* base) {
         const int got = t_fixture(base, fixtures[i].name);
         if (got != fixtures[i].cls) {
             printf("  (fixture %s: class %d, expected %d)\n", fixtures[i].name, got, fixtures[i].cls);
+            t_fail("fixture", __LINE__);
+        }
+        /* only the four A53s are only A53s */
+        if (((t_fixture_info(base, fixtures[i].name) & PFFFT_ARM_ONLY_A53) != 0) != !strcmp(fixtures[i].name, "a53")) {
+            printf("  (fixture %s: PFFFT_ARM_ONLY_A53 wrong)\n", fixtures[i].name);
             t_fail("fixture", __LINE__);
         }
     }
