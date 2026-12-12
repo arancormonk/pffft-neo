@@ -463,6 +463,29 @@ def shifts(plain, variant, file, what):
     return {b[k] - a[k] for k in a}
 
 
+# GNU ld's name for the code it makes itself: veneers, and the stubs of
+# workarounds for CPU errata such as the Cortex-A53 erratum 843419 one,
+# which GCC asks for by default on some AArch64 distributions.
+LINKER_STUBS = "linker stubs"
+
+
+def is_stub(family, r):
+    """Whether a record is code GNU ld made itself (memberless "linker stubs"
+    with no input file of that name in the link directory), not an archive
+    member or an object file of that name."""
+    return r.path == LINKER_STUBS and r.member is None and not os.path.exists(family.resolve(r.path))
+
+
+def stub_note(family, *roles, changed=False):
+    """A sentence for an error, if one of these maps lists linker stubs (with
+    changed, only if the stubs differ between them), else ''."""
+    stubs = [collections.Counter((r.section, r.size) for r in role["other"] if is_stub(family, r)) for role in roles]
+    if not any(stubs) or (changed and all(s == stubs[0] for s in stubs)):
+        return ""
+    return ("; the linker added stubs (such as AArch64 Cortex-A53 erratum 843419 veneers), which depend on "
+            "where the code lies and change between pads: such a toolchain cannot run --pads (see README)")
+
+
 def check_family(executable):
     """[Layout] of the family whose plain executable is `executable`, pad 0 first."""
     family = Family(executable)
@@ -496,11 +519,13 @@ def check_family(executable):
                              "(such as the -fcf-protection features)")
         code = shifts(plain["library"], roles["library"], lambda r: r.member, f"{e.path}: the library's code")
         if len(code) != 1:
-            raise ValueError(f"{e.path}: the library's code moved by {sorted(code)}, not by one amount")
+            raise ValueError(f"{e.path}: the library's code moved by {sorted(code)}, not by one amount"
+                             + stub_note(family, plain, roles))
         if shifts(plain["driver"], roles["driver"], file_name, f"{e.path}: the driver's code") != {0}:
             raise ValueError(f"{e.path}: the driver's code moved")
         if unplaced(plain["other"], family.resolve) != unplaced(roles["other"], family.resolve):
-            raise ValueError(f"{e.path}: other code than in the plain build")
+            raise ValueError(f"{e.path}: other code than in the plain build"
+                             + stub_note(family, plain, roles, changed=True))
         if roles["main"] != plain["main"]:
             raise ValueError(f"{e.path}: main moved")
         before = {s.name: s.address for s in plain["sections"] if s.flags & SHF_ALLOC and s.size}

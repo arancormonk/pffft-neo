@@ -711,6 +711,53 @@ class LayoutCheck(unittest.TestCase):
             return placed, outputs, symbols, sections
         self.fails("not by one amount", edit=edit)
 
+    def test_linker_stubs_are_named(self):
+        # GNU ld on AArch64 with the Cortex-A53 erratum 843419 workaround: a
+        # page-aligned stub section after the library's first member in one
+        # layout moves the second member by one more page.
+        def reorder(pad, order):
+            if pad == 720:
+                at = next(i for i, e in enumerate(order) if e.member == "pffft.c.o" and e.output == ".text") + 1
+                return order[:at] + [Entry(".text", "linker stubs", None, ".text.stub", 0x10, 4096)] + order[at:]
+        family = self.family(reorder=reorder)
+        with self.assertRaises(ValueError) as caught:
+            link_map.check_family(family.plain)
+        self.assertIn("not by one amount; the linker added stubs", str(caught.exception))
+
+        # The same stub in one layout without moving the library: other code.
+        def reorder(pad, order):
+            if pad == 720:
+                return order + [Entry(".text", "linker stubs", None, ".text.stub", 0x10, 16)]
+        self.fails("other code than in the plain build; the linker added stubs", reorder=reorder)
+        # Code from another file is not called a stub, nor is a member of an
+        # archive named "linker stubs", and unchanged stubs in every layout
+        # are not blamed for other extra code.
+        def extra(entry, stub_everywhere=False):
+            def reorder(pad, order):
+                out = list(order)
+                if stub_everywhere:
+                    out.append(Entry(".text", "linker stubs", None, ".text.stub", 0x10, 16))
+                if pad == 720:
+                    out.append(entry)
+                return out
+            return reorder
+        for entry, everywhere in ((Entry(".text", "other/extra.o", None, ".text", 0x10, 16), False),
+                                  (Entry(".text", "linker stubs", "extra.o", ".text", 0x10, 16), False),
+                                  (Entry(".text", "other/extra.o", None, ".text", 0x10, 16), True)):
+            family = self.family(reorder=extra(entry, everywhere))
+            with self.assertRaises(ValueError) as caught:
+                link_map.check_family(family.plain)
+            self.assertTrue(str(caught.exception).endswith(": other code than in the plain build"),
+                            str(caught.exception))
+        # Nor is an object file of the link that is named "linker stubs".
+        family = self.family(reorder=extra(Entry(".text", "linker stubs", None, ".text", 0x10, 16)))
+        with open(os.path.join(family.root, "linker stubs"), "wb"):
+            pass
+        with self.assertRaises(ValueError) as caught:
+            link_map.check_family(family.plain)
+        self.assertTrue(str(caught.exception).endswith(": other code than in the plain build"),
+                        str(caught.exception))
+
     def test_driver_moved_fails(self):
         def reorder(pad, order):
             if pad == 480:

@@ -133,7 +133,15 @@ identical-code folding; configuring stops on other platforms and with any
 `--icf` linker option in the CMake flag variables (options passed through
 response files or other channels are not seen, as for the trust limit above),
 and a link that drops part of a linked object fails the check. Custom linker scripts (for example with fill patterns) and
-`-fno-unique-section-names` are not supported.
+`-fno-unique-section-names` are not supported. Nor are links in which GNU ld
+adds stubs of its own: on AArch64 its workaround for the Cortex-A53 erratum
+843419, which GCC asks for by default on some distributions (the link
+command that `gcc -###` prints then passes `--fix-cortex-a53-843419` to the
+linker), adds veneers that depend on the page offset of
+the code, so the pads change them and the check fails, naming the stubs. On
+such a host compare `bench_fft` and each `bench_fft-padN` of the two trees
+without `--pads`, pad by pad; the workaround is needed on the affected Cortex-A53
+cores and should not be turned off there.
 
 For dispatch-table research, build the same revision twice, with
 `-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` for the baseline and
