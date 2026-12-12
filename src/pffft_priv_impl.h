@@ -78,7 +78,7 @@
 
 #include "pffft_setup.h" /* PFFFT_MAX_N, the setup structure */
 
-#if !defined(PFFFT_PREFETCH_TU_PART) /* not in pffft_prefetch_tu.c */
+#if !defined(PFFFT_VARIANT_TU_PART) /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
 int
 FUNC_SIMD_SIZE(void) {
     return SIMD_SZ;
@@ -162,6 +162,11 @@ FUNC_SIMD_ARCH(void) {
 #else
 #define PF_PREFETCH_PASSES 0
 #endif
+#if defined(PFFFT_LINES_TU_PART) && (SIMD_SZ == 4)
+#define PF_LINE_STORES 1 /* pffft_lines_tu.c: whole-line stores (PFFFT_LINES) */
+#else
+#define PF_LINE_STORES 0
+#endif
 #define PF_INPLACE_CODELETS 0 /* the file includes itself with 1 for the in-place codelets */
 #include "pffft_passes_impl.h"
 #undef PF_PREFETCH_PASSES
@@ -187,6 +192,7 @@ struct SETUP_STRUCT {
    pffft_pass_config.h (pffft_internal_new_setup() has checked the size of
    the buffer); PFFFT_DF_ON, whenever the plan allows it and as deep as it
    allows; PFFFT_DF_OFF, never. */
+#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
 static int
 pffft_df_levels(int N, int depth_first) {
     const int forced = depth_first == PFFFT_DF_ON;
@@ -203,13 +209,14 @@ pffft_df_levels(int N, int depth_first) {
     }
     return 1 + cfft_df_deep(ifac, N / SIMD_SZ / 4, PFFFT_DF_TOP, forced ? 0 : (size_t)(PFFFT_DEPTH_FIRST_LEAF_BYTES));
 }
+#endif
 
 /* a depth-first setup: the order of the regions of a slice, 4^(df_levels
    - 1) entries after the twiddles when df_levels > 1 */
 static ALWAYS_INLINE(int*) pffft_df_rev(const SETUP_STRUCT* s) { return (int*)(s->data + 2 * s->Ncvec); }
 #endif
 
-#if PFFFT_SPLIT && (SIMD_SZ == 4) && !defined(PFFFT_PREFETCH_TU_PART)
+#if PFFFT_SPLIT && (SIMD_SZ == 4) && !defined(PFFFT_VARIANT_TU_PART)
 /* PFFFT_SPLIT for a setup of the plan ifac and arrays of 'bytes' that is
    not depth first: minus the split levels (df_levels), 0 for none. split:
    PFFFT_SPLIT_AUTO, where the plan allows it and, for a complex plan, the
@@ -235,7 +242,7 @@ pffft_split_levels(const int* ifac, pffft_transform_t transform, int split, unsi
 }
 #endif
 
-#if !defined(PFFFT_PREFETCH_TU_PART) /* not in pffft_prefetch_tu.c */
+#if !defined(PFFFT_VARIANT_TU_PART) /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
 SETUP_STRUCT*
 FUNC_NEW_SETUP(int N, pffft_transform_t transform, int depth_first, int split, unsigned long long split_max_bytes) {
     SETUP_STRUCT* s = 0;
@@ -347,7 +354,7 @@ FUNC_DESTROY(SETUP_STRUCT* s) {
 
 #if (SIMD_SZ == 4) /* !defined(PFFFT_SIMD_DISABLE) */
 
-#if !defined(PFFFT_PREFETCH_TU_PART) /* not in pffft_prefetch_tu.c */
+#if !defined(PFFFT_VARIANT_TU_PART) /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
 /* [0 0 1 2 3 4 5 6 7 8] -> [0 8 7 6 5 4 3 2 1] */
 static void
 reversed_copy(int N, const v4sf* in, int in_stride, v4sf* out) {
@@ -437,7 +444,7 @@ FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_dire
 #define PFFFT_CPLX_SCOPE
 #define PFFFT_CPLX_FINALIZE   FUNC_CPLX_FINALIZE
 #define PFFFT_CPLX_PREPROCESS FUNC_CPLX_PREPROCESS
-#if !defined(PFFFT_PREFETCH_TU_PART) /* not in pffft_prefetch_tu.c */
+#if !defined(PFFFT_VARIANT_TU_PART) /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
 #include "pffft_cplx_impl.h"
 #endif
 #undef PFFFT_CPLX_ORDERED
@@ -1127,7 +1134,7 @@ static NEVER_INLINE(void) pffft_transform_scheduled(const SETUP_STRUCT* setup, c
 }
 #endif
 
-#if !defined(PFFFT_PREFETCH_TU_PART) /* not in pffft_prefetch_tu.c */
+#if !defined(PFFFT_VARIANT_TU_PART) /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
 void
 FUNC_ZCONVOLVE_ACCUMULATE(const SETUP_STRUCT* s, const float* a, const float* b, float* ab, float scaling) {
     assert(PFFFT_API_ALIGNED(a));
@@ -1384,7 +1391,7 @@ FUNC_ZCONVOLVE_ZP(const SETUP_STRUCT* s, const float* x, const float* hzp, float
     return 0;
 }
 
-#endif /* !PFFFT_PREFETCH_TU_PART */
+#endif /* !PFFFT_VARIANT_TU_PART */
 #else  /* #if ( SIMD_SZ == 4 )   * !defined(PFFFT_SIMD_DISABLE) */
 
 /* standard routine using scalar floats, without SIMD stuff. */
@@ -1624,19 +1631,36 @@ pffft_zconvolve_zp_nosimd(const SETUP_STRUCT* s, const float* x, const float* hz
 
 #endif /* #if ( SIMD_SZ == 4 )    * !defined(PFFFT_SIMD_DISABLE) */
 
-void
-FUNC_TRANSFORM_UNORDRD(const SETUP_STRUCT* setup, const float* input, float* output, float* work,
-                       pffft_direction_t direction) {
-    assert(PFFFT_API_ALIGNED(input));
-    assert(PFFFT_API_ALIGNED(output));
-    assert(work == NULL || PFFFT_API_ALIGNED(work));
-#if SIMD_SZ == 4
-#if PF_SCHEDULED
-    if (setup->df_levels) {
-        pffft_transform_scheduled(setup, input, output, (v4sf*)work, direction, 0);
-        return;
-    }
+#if PFFFT_LINES && !defined(PFFFT_VARIANT_TU_PART)
+/* whether a transform of a setup with PFFFT_SETUP_LN takes the line-store
+   passes (pffft_lines_tu.c): where the buffers it writes, the output and
+   the work buffer, start on a 64-byte line (with 16-byte-aligned buffers
+   those passes gain nothing on the Cortex-A53, and lose up to 8%); a NULL
+   work buffer is the variant's own, aligned */
+#define PFFFT_LINES_TAKEN(setup, output, work)                                                                         \
+    (((setup)->kind & PFFFT_SETUP_LN) != 0 && ((((uintptr_t)(output)) | ((uintptr_t)(work))) & 63) == 0)
+
+#define PFFFT_OTHER_SETUP(setup) __builtin_expect((setup)->kind != PFFFT_SETUP_KIND_NATIVE, 0)
 #endif
+#if defined(PFFFT_LINES_TU_PART)
+/* the scratch buffer of the line-store transforms: the caller's, or for
+   a NULL work buffer one on the stack, 64-byte aligned, for every step
+   of the call (the drivers then allocate none) */
+#define PFFFT_LINES_SCRATCH(setup, work)                                                                               \
+    const int lines_stack_size = (work) ? 1 : (setup)->Ncvec * 2 + 3;                                                  \
+    VLA_ARRAY_ON_STACK(v4sf, lines_stack, lines_stack_size);                                                           \
+    if (!(work)) {                                                                                                     \
+        /* the padding from the low address bits, as Valigned_malloc() */                                              \
+        (work) = (float*)(void*)((unsigned char*)lines_stack + ((64u - ((uintptr_t)lines_stack & 63u)) & 63u));        \
+    }                                                                                                                  \
+    PF_LINES_COUNT((((uintptr_t)(work)) & 63u) == 0 ? PFFFT_LINES_COUNT_CALLS : PFFFT_LINES_COUNT_MISALIGNED)
+#endif
+
+/* the transforms of the breadth-first setups, past the tests for the
+   others */
+static ALWAYS_INLINE(void) pffft_transform_unordered_body(const SETUP_STRUCT* setup, const float* input, float* output,
+                                                          float* work, pffft_direction_t direction) {
+#if SIMD_SZ == 4
     if (input == output && setup->transform == PFFFT_COMPLEX && !(setup->ifac[1] & 1)) {
         pffft_transform_complex_inplace(setup, output, (v4sf*)work, direction);
         return;
@@ -1645,19 +1669,9 @@ FUNC_TRANSFORM_UNORDRD(const SETUP_STRUCT* setup, const float* input, float* out
     FUNC_TRANSFORM_INTERNAL(setup, input, output, (v4sf*)work, direction, 0);
 }
 
-void
-FUNC_TRANSFORM_ORDERED(const SETUP_STRUCT* setup, const float* input, float* output, float* work,
-                       pffft_direction_t direction) {
-    assert(PFFFT_API_ALIGNED(input));
-    assert(PFFFT_API_ALIGNED(output));
-    assert(work == NULL || PFFFT_API_ALIGNED(work));
+static ALWAYS_INLINE(void) pffft_transform_ordered_body(const SETUP_STRUCT* setup, const float* input, float* output,
+                                                        float* work, pffft_direction_t direction) {
 #if SIMD_SZ == 4
-#if PF_SCHEDULED
-    if (setup->df_levels) {
-        pffft_transform_scheduled(setup, input, output, (v4sf*)work, direction, 1);
-        return;
-    }
-#endif
     if (setup->transform == PFFFT_COMPLEX) {
         pffft_transform_complex_ordered(setup, input, output, (v4sf*)work, direction);
     } else if (input == output && !(setup->ifac[1] & 1)) {
@@ -1670,7 +1684,91 @@ FUNC_TRANSFORM_ORDERED(const SETUP_STRUCT* setup, const float* input, float* out
 #endif
 }
 
-#if !defined(PFFFT_PREFETCH_TU_PART) /* not in pffft_prefetch_tu.c */
+#if PFFFT_LINES && !defined(PFFFT_VARIANT_TU_PART)
+/* the transforms of the setups other than breadth-first ones without line
+   stores: line stores for buffers on the lines, then the other schedules,
+   then the plain transforms. Out of line, and the transform functions test
+   'kind' alone for these setups (PFFFT_SETUP_OTHER), as the other builds
+   test df_levels, and call it as their last step: an extra test for the
+   line-store bit, or kind and df_levels tested together, cost transforms
+   of 16 points on a Cortex-A53 up to 1.9% (two library copies timed in
+   one process, against a copy of main), as did calling this and going on
+   with the plain transforms where it returned. */
+static NEVER_INLINE(void) pffft_transform_other(const SETUP_STRUCT* setup, const float* input, float* output,
+                                                float* work, pffft_direction_t direction, int ordered) {
+    if (PFFFT_LINES_TAKEN(setup, output, work)) {
+        if (ordered) {
+            pffft_native_transform_ordered_ln(setup, input, output, work, direction);
+        } else {
+            pffft_native_transform_ln(setup, input, output, work, direction);
+        }
+        return;
+    }
+#if PF_SCHEDULED
+    if (setup->df_levels) {
+        pffft_transform_scheduled(setup, input, output, (v4sf*)work, direction, ordered);
+        return;
+    }
+#endif
+    if (ordered) {
+        pffft_transform_ordered_body(setup, input, output, work, direction);
+    } else {
+        pffft_transform_unordered_body(setup, input, output, work, direction);
+    }
+}
+#endif
+
+void
+FUNC_TRANSFORM_UNORDRD(const SETUP_STRUCT* setup, const float* input, float* output, float* work,
+                       pffft_direction_t direction) {
+    assert(PFFFT_API_ALIGNED(input));
+    assert(PFFFT_API_ALIGNED(output));
+    assert(work == NULL || PFFFT_API_ALIGNED(work));
+#if PFFFT_LINES && !defined(PFFFT_VARIANT_TU_PART)
+    if (PFFFT_OTHER_SETUP(setup)) {
+        pffft_transform_other(setup, input, output, work, direction, 0);
+        return;
+    }
+#else
+#if defined(PFFFT_LINES_TU_PART)
+    PFFFT_LINES_SCRATCH(setup, work);
+#endif
+#if SIMD_SZ == 4 && PF_SCHEDULED
+    if (setup->df_levels) {
+        pffft_transform_scheduled(setup, input, output, (v4sf*)work, direction, 0);
+        return;
+    }
+#endif
+#endif
+    pffft_transform_unordered_body(setup, input, output, work, direction);
+}
+
+void
+FUNC_TRANSFORM_ORDERED(const SETUP_STRUCT* setup, const float* input, float* output, float* work,
+                       pffft_direction_t direction) {
+    assert(PFFFT_API_ALIGNED(input));
+    assert(PFFFT_API_ALIGNED(output));
+    assert(work == NULL || PFFFT_API_ALIGNED(work));
+#if PFFFT_LINES && !defined(PFFFT_VARIANT_TU_PART)
+    if (PFFFT_OTHER_SETUP(setup)) {
+        pffft_transform_other(setup, input, output, work, direction, 1);
+        return;
+    }
+#else
+#if defined(PFFFT_LINES_TU_PART)
+    PFFFT_LINES_SCRATCH(setup, work);
+#endif
+#if SIMD_SZ == 4 && PF_SCHEDULED
+    if (setup->df_levels) {
+        pffft_transform_scheduled(setup, input, output, (v4sf*)work, direction, 1);
+        return;
+    }
+#endif
+#endif
+    pffft_transform_ordered_body(setup, input, output, work, direction);
+}
+
+#if !defined(PFFFT_VARIANT_TU_PART) /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
 #if (SIMD_SZ == 4)
 
 #define assertv4(v, f0, f1, f2, f3) assert((v).f[0] == (f0) && (v).f[1] == (f1) && (v).f[2] == (f2) && (v).f[3] == (f3))
@@ -2308,6 +2406,6 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
 }
 
 #endif /* end if ( SIMD_SZ == 4 ) */
-#endif /* !PFFFT_PREFETCH_TU_PART */
+#endif /* !PFFFT_VARIANT_TU_PART */
 
 #endif /* PFFFT_PRIV_IMPL_H */

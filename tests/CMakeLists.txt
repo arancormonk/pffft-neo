@@ -89,6 +89,12 @@ if(TARGET pffft_prefetch_object)
         PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>
     )
 endif()
+if(TARGET pffft_lines_object)
+    target_sources(
+        test_pffft_passes_float
+        PRIVATE $<TARGET_OBJECTS:pffft_lines_object>
+    )
+endif()
 if(TARGET pffft_wide_object)
     target_sources(
         test_pffft_passes_float
@@ -97,6 +103,70 @@ if(TARGET pffft_wide_object)
     target_compile_definitions(test_pffft_wide PRIVATE PFFFT_WIDE_TU=1)
 endif()
 add_test(NAME test_pffft_passes_float COMMAND test_pffft_passes_float)
+
+# The line-store transforms with their counters (PFFFT_TEST_HOOKS): the
+# library's sources again, as an instrumented library of the tests only,
+# so that the library itself has no counter, and test_pffft_accuracy's
+# line-store checks run on it (T_LINES_ONLY), where they can see each
+# line-store form run. Wherever the library compiles pffft_lines_tu.c;
+# elsewhere the test is built against the library itself, which has no
+# line stores. Without them (other targets and backends too) the test
+# exits 77 (skipped), or fails with PFFFT_TEST_REQUIRE_LINES=1: it is
+# always there for ctest to run.
+if(TARGET pffft_lines_object)
+    add_library(
+        pffft_lines_instrumented
+        STATIC
+        ../src/pffft.c
+        ../src/pffft_common.c
+        ../src/pffft_lines_tu.c
+    )
+    pffft_target_options(pffft_lines_instrumented)
+    # pffft_lines_tu.c is a translation unit of its own: in one with pffft.c
+    # (a unity build) the include guards would leave its transforms out
+    set_target_properties(pffft_lines_instrumented PROPERTIES UNITY_BUILD OFF)
+    if(TARGET pffft_prefetch_object)
+        target_sources(
+            pffft_lines_instrumented
+            PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>
+        )
+    endif()
+    target_include_directories(
+        pffft_lines_instrumented
+        PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+    )
+    target_compile_definitions(
+        pffft_lines_instrumented
+        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS> PFFFT_TEST_HOOKS=1
+    )
+    # the library's options, as its line-store object has them
+    pffft_variant_options(pffft_lines_instrumented)
+endif()
+add_executable(test_pffft_accuracy_lines test_pffft_accuracy.c)
+pffft_target_options(test_pffft_accuracy_lines)
+target_include_directories(
+    test_pffft_accuracy_lines
+    PRIVATE ../src $<TARGET_PROPERTY:PFFFT,INTERFACE_INCLUDE_DIRECTORIES>
+)
+target_compile_definitions(
+    test_pffft_accuracy_lines
+    PRIVATE
+        T_LINES_ONLY=1
+        $<TARGET_PROPERTY:PFFFT,INTERFACE_COMPILE_DEFINITIONS>
+)
+if(TARGET pffft_lines_instrumented)
+    target_link_libraries(
+        test_pffft_accuracy_lines
+        PRIVATE pffft_lines_instrumented
+    )
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(test_pffft_accuracy_lines PRIVATE m)
+    endif()
+else()
+    target_link_libraries(test_pffft_accuracy_lines PRIVATE PFFFT)
+endif()
+add_test(NAME test_pffft_accuracy_lines COMMAND test_pffft_accuracy_lines)
+set_tests_properties(test_pffft_accuracy_lines PROPERTIES SKIP_RETURN_CODE 77)
 
 # Buffers in the caller's structs, with the library compiled together with
 # the caller (test_struct_buffers.c): included into the test (unity) with
@@ -268,6 +338,12 @@ if(PFFFT_STRICT_FP_SUPPORTED)
         target_sources(
             test_pffft_twiddles_strict
             PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>
+        )
+    endif()
+    if(TARGET pffft_lines_object)
+        target_sources(
+            test_pffft_twiddles_strict
+            PRIVATE $<TARGET_OBJECTS:pffft_lines_object>
         )
     endif()
     if(TARGET pffft_wide_object)

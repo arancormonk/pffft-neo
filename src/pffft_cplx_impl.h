@@ -78,6 +78,18 @@
    and pair K of the natural order is pair K / p of block K % p. Not in
    place. */
 
+/* PFFFT_CPLX_LINES: the ordered finalize of the line-store transforms
+   (PF_LINE_STORES, pffft_lines_tu.c) stores two blocks at a time when
+   there is an even number of them and the array has at least
+   PFFFT_LINES_FINALIZE_MIN_BYTES (pffft_pass_config.h), so that each
+   quarter of the output gets four consecutive vectors, a whole 64-byte
+   line, at a time; the blocks are computed as the others, one at a time */
+#if PFFFT_CPLX_ORDERED && defined(PF_LINE_STORES) && PF_LINE_STORES
+#define PFFFT_CPLX_LINES 1
+#else
+#define PFFFT_CPLX_LINES 0
+#endif
+
 #if defined(PFFFT_CPLX_GATHER)
 /* the next pair of the natural order: r, i from x, then x moves on */
 #define PFFFT_CPLX_GATHER_LOAD(r, i)                                                                                   \
@@ -106,6 +118,15 @@ PFFFT_CPLX_FINALIZE(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
     int k, dk = Ncvec / SIMD_SZ; /* number of 4x4 matrix blocks */
     v4sf r0, i0, r1, i1, r2, i2, r3, i3;
     v4sf sr0, dr0, sr1, dr1, si0, di0, si1, di1;
+#if PFFFT_CPLX_LINES
+    /* (bytes of the array: 32 per vector pair; the threshold as
+       pffft_impl.h evaluates it, pffft_lines_finalize_min) */
+    const int pairs = dk % 2 == 0 && 32ull * (unsigned)Ncvec >= pffft_lines_finalize_min;
+    v4sf w[8]; /* the even block of a pair, interleaved */
+    for (k = 0; k < 8; ++k) {
+        w[k] = VZERO(); /* (set before it is read; compilers cannot tell) */
+    }
+#endif
 #if PFFFT_CPLX_ORDERED || PFFFT_CPLX_STREAMS || defined(PFFFT_CPLX_GATHER)
     assert(in != out);
 #endif
@@ -171,6 +192,35 @@ PFFFT_CPLX_FINALIZE(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
         r3 = VSUB(dr0, di1);
         i3 = VADD(di0, dr1);
 
+#if PFFFT_CPLX_LINES
+        if (pairs) {
+            if (!(k & 1)) {
+                INTERLEAVE2(r0, i0, w[0], w[1]);
+                INTERLEAVE2(r1, i1, w[2], w[3]);
+                INTERLEAVE2(r2, i2, w[4], w[5]);
+                INTERLEAVE2(r3, i3, w[6], w[7]);
+                continue;
+            }
+            /* blocks k - 1 and k: a line of each quarter (counted once
+               a call, at the first pair, in the tests' instrumented copy) */
+            if (k == 1) {
+                PF_LINES_COUNT(PFFFT_LINES_COUNT_FINALIZE);
+            }
+            out[2 * (k - 1)] = w[0];
+            out[2 * (k - 1) + 1] = w[1];
+            INTERLEAVE2(r0, i0, out[2 * k], out[2 * k + 1]);
+            out[2 * (dk + k - 1)] = w[2];
+            out[2 * (dk + k - 1) + 1] = w[3];
+            INTERLEAVE2(r1, i1, out[2 * (dk + k)], out[2 * (dk + k) + 1]);
+            out[2 * (2 * dk + k - 1)] = w[4];
+            out[2 * (2 * dk + k - 1) + 1] = w[5];
+            INTERLEAVE2(r2, i2, out[2 * (2 * dk + k)], out[2 * (2 * dk + k) + 1]);
+            out[2 * (3 * dk + k - 1)] = w[6];
+            out[2 * (3 * dk + k - 1) + 1] = w[7];
+            INTERLEAVE2(r3, i3, out[2 * (3 * dk + k)], out[2 * (3 * dk + k) + 1]);
+            continue;
+        }
+#endif
 #if PFFFT_CPLX_ORDERED
         INTERLEAVE2(r0, i0, out[2 * k], out[2 * k + 1]);
         INTERLEAVE2(r1, i1, out[2 * (dk + k)], out[2 * (dk + k) + 1]);
@@ -264,3 +314,4 @@ PFFFT_CPLX_PREPROCESS(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
     }
 }
 #endif /* PFFFT_CPLX_GATHER */
+#undef PFFFT_CPLX_LINES

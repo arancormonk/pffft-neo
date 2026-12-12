@@ -45,6 +45,11 @@ option(
     OFF
 )
 option(
+    PFFFT_DISABLE_LINE_STORES
+    "Leave out the whole-line store passes that Linux AArch64 builds use on Cortex-A53 systems"
+    OFF
+)
+option(
     PFFFT_DISABLE_ARM_CPU_PROBE
     "Leave out the Arm CPU identification of Linux AArch64 builds"
     OFF
@@ -120,6 +125,9 @@ if(PFFFT_DISABLE_PREFETCH)
 endif()
 if(PFFFT_DISABLE_ARM_CPU_PROBE)
     target_compile_definitions(PFFFT PRIVATE PFFFT_DISABLE_ARM_CPU_PROBE=1)
+endif()
+if(PFFFT_DISABLE_LINE_STORES)
+    target_compile_definitions(PFFFT PRIVATE PFFFT_DISABLE_LINE_STORES=1)
 endif()
 if(PFFFT_DISABLE_FMA)
     target_compile_definitions(PFFFT PRIVATE PFFFT_DISABLE_FMA=1)
@@ -316,26 +324,53 @@ if(
     endif()
 endif()
 
+# The compile options of a target that compiles one of the library's
+# variant translation units (src/pffft_prefetch_tu.c, src/pffft_lines_tu.c;
+# tests/ builds an instrumented copy of the second with this too): the
+# library's own, without interprocedural optimization in any
+# configuration, so that pffft.c's code stays that of a build without the
+# variant. The options that turn link-time optimization on or off are left
+# out of the ones the target inherits and copies, and -fno-lto (/GL-)
+# comes last: CMake keeps only the first of repeated options, so a -fno-lto
+# copied ahead of a -flto would drop this one. Options inside generator
+# expressions (a parent's "$<$<CONFIG:Release>:-flto>") are not seen by
+# this filter and can still compile these units with LTO: their results
+# keep their bits, only the separation of their code from pffft.c's is
+# lost.
+set(pffft_lto_option_regex "^(-flto(=.*)?|-fno-lto|[-/]GL-?)$")
+function(pffft_variant_options target)
+    set_target_properties(${target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+    foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES CMAKE_BUILD_TYPE)
+        string(TOUPPER "${config}" upper)
+        set_property(
+            TARGET ${target}
+            PROPERTY INTERPROCEDURAL_OPTIMIZATION_${upper} OFF
+        )
+    endforeach()
+    get_target_property(options ${target} COMPILE_OPTIONS)
+    if(options)
+        list(FILTER options EXCLUDE REGEX "${pffft_lto_option_regex}")
+        set_property(TARGET ${target} PROPERTY COMPILE_OPTIONS "${options}")
+    endif()
+    target_compile_options(
+        ${target}
+        PRIVATE
+            "$<FILTER:$<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>,EXCLUDE,${pffft_lto_option_regex}>"
+            $<$<C_COMPILER_ID:MSVC>:/GL->
+            $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-fno-lto>
+    )
+endfunction()
+
 # The transforms with prefetching passes for Intel CPUs, in a translation
-# unit of their own (src/pffft_prefetch_tu.c), with pffft.c's flags. Keep
-# IPO off for it, so that pffft.c's code stays that of a build without them.
+# unit of their own (src/pffft_prefetch_tu.c), with pffft.c's flags and
+# without IPO (pffft_variant_options()).
 if(PFFFT_USE_SIMD AND PFFFT_ENABLE_WIDE_DISPATCH AND NOT PFFFT_DISABLE_PREFETCH)
     add_library(pffft_prefetch_object OBJECT src/pffft_prefetch_tu.c)
     pffft_target_options(pffft_prefetch_object)
     set_target_properties(
         pffft_prefetch_object
-        PROPERTIES
-            POSITION_INDEPENDENT_CODE ON
-            C_VISIBILITY_PRESET hidden
-            INTERPROCEDURAL_OPTIMIZATION OFF
+        PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden
     )
-    foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES CMAKE_BUILD_TYPE)
-        string(TOUPPER "${config}" upper)
-        set_property(
-            TARGET pffft_prefetch_object
-            PROPERTY INTERPROCEDURAL_OPTIMIZATION_${upper} OFF
-        )
-    endforeach()
     target_compile_definitions(PFFFT PRIVATE PFFFT_PREFETCH_TU=1)
     target_compile_definitions(
         pffft_prefetch_object
@@ -345,14 +380,58 @@ if(PFFFT_USE_SIMD AND PFFFT_ENABLE_WIDE_DISPATCH AND NOT PFFFT_DISABLE_PREFETCH)
         pffft_prefetch_object
         PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
     )
-    target_compile_options(
-        pffft_prefetch_object
-        PRIVATE
-            $<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>
-            $<$<C_COMPILER_ID:MSVC>:/GL->
-            $<$<C_COMPILER_ID:GNU,Clang>:-fno-lto>
-    )
+    pffft_variant_options(pffft_prefetch_object)
     target_sources(PFFFT PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>)
+endif()
+
+# The transforms with whole-line stores for Cortex-A53 systems, in a
+# translation unit of their own (src/pffft_lines_tu.c), as the prefetching
+# ones, also in unity builds. Built for GCC and Clang with a SIMD backend
+# and the Arm CPU probe, unless CMake knows the target is not one: a
+# system name other than Linux or Android, or an x86 processor name. Any
+# other processor name, or none, builds it (AArch64 toolchain files name
+# the processor in many ways, aarch64, arm64, armv8-a, ...), and the
+# sources decide whether it has them (PFFFT_LINES_TARGET,
+# src/pffft_pass_config.h: Linux and Android AArch64 with the NEON
+# backend); elsewhere it compiles to nothing. A cross build whose toolchain
+# file leaves the host's x86 processor name gets no line stores.
+set(pffft_lines_system TRUE)
+if(
+    (CMAKE_SYSTEM_NAME AND NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$")
+    OR CMAKE_SYSTEM_PROCESSOR
+        MATCHES
+        "^(x86_64|AMD64|amd64|x64|X64|i[3-6]86|x86|X86)$"
+)
+    set(pffft_lines_system FALSE)
+endif()
+if(
+    pffft_lines_system
+    AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$"
+    AND NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"
+    AND PFFFT_USE_SIMD
+    AND NOT PFFFT_DISABLE_LINE_STORES
+    AND NOT PFFFT_DISABLE_ARM_CPU_PROBE
+)
+    add_library(pffft_lines_object OBJECT src/pffft_lines_tu.c)
+    pffft_target_options(pffft_lines_object)
+    set_target_properties(
+        pffft_lines_object
+        PROPERTIES
+            POSITION_INDEPENDENT_CODE ON
+            C_VISIBILITY_PRESET hidden
+            UNITY_BUILD OFF
+    )
+    target_compile_definitions(PFFFT PRIVATE PFFFT_LINES_TU=1)
+    target_compile_definitions(
+        pffft_lines_object
+        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
+    )
+    target_include_directories(
+        pffft_lines_object
+        PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+    )
+    pffft_variant_options(pffft_lines_object)
+    target_sources(PFFFT PRIVATE $<TARGET_OBJECTS:pffft_lines_object>)
 endif()
 
 # A test of tests/test_struct_buffers.c with the library's definitions,
@@ -392,6 +471,12 @@ function(pffft_struct_buffers_test target scalar)
             target_sources(
                 ${target}
                 PRIVATE $<TARGET_OBJECTS:pffft_wide_object>
+            )
+        endif()
+        if(TARGET pffft_lines_object)
+            target_sources(
+                ${target}
+                PRIVATE $<TARGET_OBJECTS:pffft_lines_object>
             )
         endif()
     endif()

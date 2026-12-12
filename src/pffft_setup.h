@@ -25,6 +25,15 @@
    transforms run the passes that prefetch the lines they write
    (pffft_prefetch_tu.c) */
 #define PFFFT_SETUP_PF          0x100
+/* added to PFFFT_SETUP_KIND_NATIVE in 'kind' (PFFFT_LINES): the
+   transforms run the passes that store whole lines (pffft_lines_tu.c) when
+   their buffers are 64-byte aligned */
+#define PFFFT_SETUP_LN          0x200
+/* added to PFFFT_SETUP_KIND_NATIVE in 'kind' in builds with the line
+   stores (PFFFT_LINES), with PFFFT_SETUP_LN or a nonzero df_levels: the
+   transform functions test 'kind' alone for the setups that do not run the
+   plain breadth-first transforms */
+#define PFFFT_SETUP_OTHER       0x800
 
 /* PFFFT_DEPTH_FIRST (pffft_pass_config.h) for a new complex setup. The
    backends' setup functions get PFFFT_DF_AUTO only for a buffer that

@@ -180,7 +180,9 @@ breadth-first ones in the last bits, as any two compilations under fast
 contraction can. The same holds for targets that evaluate floating point
 in excess precision (x87, `FLT_EVAL_METHOD` not 0, as with
 `-m32 -mno-sse`): they are outside the bit-for-bit guarantee between
-schedules. To measure a
+schedules. So are builds with `-ffast-math` or `-fassociative-math`, which
+let the compiler reorder sums, between the schedules and between the
+line-store and plain passes of Arm CPUs (below). To measure a
 limit, `pffft_internal_new_setup_split()` (`src/pffft_internal.h`) takes it
 as an argument, and the internal flags `PFFFT_BACKEND_SPLIT` and
 `PFFFT_BACKEND_NO_SPLIT` force the schedule either way.
@@ -190,7 +192,8 @@ as an argument, and the internal flags `PFFFT_BACKEND_SPLIT` and
 On Linux and Android AArch64, builds with the NEON backend made by GCC or
 Clang identify the CPUs at the first complex setup whose schedule depends on
 them: a valid size from 512 KiB to below 8 MiB per buffer (8 N bytes) whose
-plan can run depth first. They read the MIDR of every CPU that
+plan can run depth first, or a setup that the whole-line stores (below) can
+change. They read the MIDR of every CPU that
 `/sys/devices/system/cpu/possible` lists
 (`cpuN/regs/identification/midr_el1`) with `open` and `read`, allocating
 nothing, and keep the result for the process; setups made at the same time
@@ -219,6 +222,35 @@ depending on the plan's factors, so no limit makes every larger size gain
 split depends on them: one with a plan the split takes for which the class's
 limits and those of other CPUs give different split depths, as when the
 array lies between the two limits, or only a first-level block does.
+
+On systems whose CPUs are all Cortex-A53 (not A55), setups of real arrays
+from 2 KiB and complex ones from 4 KiB also take transforms whose radix-4 passes store each output stream in
+whole 64-byte lines, and whose ordered complex finalize does from 512 KiB,
+compiled in a translation unit of their own (`src/pffft_lines_tu.c`), so that
+the code of the other transforms stays as it is. FFTPACK's radix-4 passes
+fill a line of each of their four output streams over two steps, between
+stores to the other three; the A53 then reads every such line before it
+writes it, and does not when a line is written whole by consecutive stores.
+On a Raspberry Pi 3B that took 2 to 5% off real transforms from 2 to 24 KiB
+per array, 9 to 30% from 32 to 320 KiB and 33 to 37% from 768 KiB to 16 MiB,
+and off complex ones 3 to 31% from 4 to 256 KiB and 9 to 10.5% at the
+depth-first sizes (geometric means over the eight modes). The results are
+the same bits (not under `-ffast-math` or `-fassociative-math`, above). A
+transform takes them only when its output and work buffers
+start on a 64-byte line, as those of `pffft_aligned_malloc()` do (or work is
+NULL): with buffers 16 to 48 bytes off the lines they gained nothing and
+lost up to 8%. They lose on x86, and other Arm CPUs, the A55 included, are
+not measured, so other systems keep the plain passes; Arm32, Apple and MSVC
+builds do not have them. GCC and Clang builds with SIMD compile
+`src/pffft_lines_tu.c` unless CMake knows the target is not Linux or Android
+AArch64 (another `CMAKE_SYSTEM_NAME`, or an x86 `CMAKE_SYSTEM_PROCESSOR`; a
+cross build whose toolchain file leaves the host's x86 processor name gets
+no line stores), and the sources decide (`PFFFT_LINES_TARGET` in `src/pffft_pass_config.h`): where
+they do not have them it compiles to no code.
+`-DPFFFT_DISABLE_LINE_STORES=ON` leaves them out of the build;
+`-DCMAKE_C_FLAGS=-DPFFFT_LINES_MIN_BYTES_REAL=...` and `..._COMPLEX` set the
+threshold for other CPUs (`..._REAL_A53`, `..._COMPLEX_A53` for the A53;
+`src/pffft_pass_config.h`).
 
 `-DPFFFT_DISABLE_ARM_CPU_PROBE=ON` leaves the identification out. A build
 for a known board can set the threshold itself:

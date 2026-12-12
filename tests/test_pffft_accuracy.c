@@ -189,7 +189,8 @@ new_test_setup(int N, int cplx) {
     if (s) {
         const int backend = g_backend
                             & ~(PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH
-                                | PFFFT_BACKEND_NO_PREFETCH | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT);
+                                | PFFFT_BACKEND_NO_PREFETCH | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT
+                                | PFFFT_BACKEND_LINES | PFFFT_BACKEND_NO_LINES);
         const int lanes = pffft_setup_simd_size(s);
         if ((backend == PFFFT_BACKEND_NATIVE && lanes != pffft_simd_size())
             || (backend == PFFFT_BACKEND_W8 && lanes != 8)) {
@@ -776,6 +777,133 @@ done:
     return built;
 }
 
+/* the calls of the four line-store forms so far (0 where not counted) */
+static unsigned long
+lines_form_calls(void) {
+    return pffft_internal_line_store_calls(PFFFT_LINES_COUNT_RADF4)
+           + pffft_internal_line_store_calls(PFFFT_LINES_COUNT_RADB4)
+           + pffft_internal_line_store_calls(PFFFT_LINES_COUNT_PASSF4)
+           + pffft_internal_line_store_calls(PFFFT_LINES_COUNT_FINALIZE);
+}
+
+/* The passes that store whole lines (PFFFT_BACKEND_LINES, pffft_lines_tu.c)
+   against the others, on setups of the schedule 'sched' (backend
+   modifiers; with split_two, split twice where the plan allows): every
+   transform mode, out of place and in place, with scratch given or on the
+   stack (work NULL), must give the same bits. Where the build has them, a
+   setup forced to them must have them and run them for buffers that start
+   on 64-byte lines, with a 64-byte-aligned scratch buffer, and must not
+   run them when the output or the work buffer is 16, 32 or 48 bytes off
+   (offsets: every combination of output and work offset; an input off the
+   lines does not matter). Where the library counts, the line-store forms
+   must have run in some mode exactly where pffft_internal_lines_eligible()
+   says the setup's plan and schedule have one, the condition of the
+   default setups. Without them only the forced modifiers are checked,
+   and nothing is allocated. Returns 1 if compared (in builds with them). */
+static int
+test_lines_size(int N, int cplx, int sched, int split_two, int offsets) {
+    const pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
+    const int has = pffft_internal_has_line_stores();
+    PFFFT_Setup *on, *off;
+    const int nf = cplx ? 2 * N : N, pad = 16; /* 64 bytes */
+    float *xb = NULL, *wb = NULL, *yb = NULL, *z = NULL, *zw = NULL;
+    int k, ord, dir, inplace, nullwork, oo, ow, oi, tested = 0;
+    unsigned long forms;
+    if (split_two) {
+        on = pffft_internal_new_setup_split(N, tt, PFFFT_BACKEND_NATIVE | sched | PFFFT_BACKEND_LINES, 0);
+        off = pffft_internal_new_setup_split(N, tt, PFFFT_BACKEND_NATIVE | sched | PFFFT_BACKEND_NO_LINES, 0);
+    } else {
+        on = pffft_internal_new_setup(N, tt, PFFFT_BACKEND_NATIVE | sched | PFFFT_BACKEND_LINES);
+        off = pffft_internal_new_setup(N, tt, PFFFT_BACKEND_NATIVE | sched | PFFFT_BACKEND_NO_LINES);
+    }
+    if (!on || !off) {
+        /* the callers give valid sizes of the native backend */
+        report_failure("lines: new_setup() returned NULL", N, cplx, sched);
+        goto done;
+    }
+    if (pffft_internal_line_stores(off) || pffft_internal_line_stores(on) != has) {
+        report_failure("lines: the setup does not have what was forced", N, cplx, sched);
+        goto done;
+    }
+    if (pffft_internal_depth_first_levels(on) != pffft_internal_depth_first_levels(off)
+        || pffft_internal_split_levels(on) != pffft_internal_split_levels(off)) {
+        report_failure("lines: the schedules differ", N, cplx, sched);
+        goto done;
+    }
+    if (!has) {
+        goto done; /* the same passes on both sides */
+    }
+    xb = alloc_buf(nf + pad);
+    wb = alloc_buf(nf + pad);
+    yb = alloc_buf(nf + pad);
+    z = alloc_buf(nf);
+    zw = alloc_buf(nf);
+    tested = 1;
+    for (k = 0; k < nf + pad; ++k) {
+        xb[k] = (float)urand();
+    }
+    forms = lines_form_calls();
+    for (ord = 0; ord < 2; ++ord) {
+        transform_fn fn = ord ? pffft_transform_ordered : pffft_transform;
+        for (dir = 0; dir < 2; ++dir) {
+            const pffft_direction_t d = dir ? PFFFT_BACKWARD : PFFFT_FORWARD;
+            for (inplace = 0; inplace < 2; ++inplace) {
+                for (nullwork = 0; nullwork < (nf <= 16384 ? 2 : 1); ++nullwork) {
+                    for (oo = 0; oo < (offsets ? 4 : 1); ++oo) {
+                        for (ow = 0; ow < (offsets && !nullwork ? 4 : 1); ++ow) {
+                            for (oi = 0; oi < (offsets && !inplace && !oo && !ow ? 2 : 1); ++oi) {
+                                /* offsets in floats: 4 per 16 bytes */
+                                float *x = xb + 4 * oi, *y = yb + 4 * oo, *w = nullwork ? NULL : wb + 4 * ow;
+                                const int aligned = !oo && !ow;
+                                const unsigned long before = pffft_internal_line_store_calls(PFFFT_LINES_COUNT_CALLS);
+                                if (inplace) {
+                                    memcpy(y, x, sizeof(float) * (size_t)nf);
+                                    memcpy(z, x, sizeof(float) * (size_t)nf);
+                                    fn(on, y, y, w, d);
+                                    fn(off, z, z, zw, d);
+                                } else {
+                                    fn(on, x, y, w, d);
+                                    fn(off, x, z, zw, d);
+                                }
+                                if (!same_bits(y, z, nf)) {
+                                    report_failure("lines: the line-store passes change the bits", N, cplx,
+                                                   1000 * sched + 100 * oo + 10 * ow + 8 * nullwork + 4 * ord + 2 * dir
+                                                       + inplace);
+                                }
+                                if (pffft_internal_line_store_hooks()
+                                    && pffft_internal_line_store_calls(PFFFT_LINES_COUNT_CALLS)
+                                           != before + (unsigned long)aligned) {
+                                    report_failure("lines: taken where they must not be, or not where they must", N,
+                                                   cplx, 100 * oo + 10 * ow + nullwork);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (pffft_internal_line_store_calls(PFFFT_LINES_COUNT_MISALIGNED) != 0) {
+        report_failure("lines: a scratch buffer off the lines", N, cplx, 1);
+    }
+    if (pffft_internal_line_store_hooks()
+        && (lines_form_calls() != forms) != (pffft_internal_lines_eligible(on) == 1)) {
+        printf("  (depth-first levels %d, split levels %d, eligible %d)\n", pffft_internal_depth_first_levels(on),
+               pffft_internal_split_levels(on), pffft_internal_lines_eligible(on));
+        report_failure("lines: the line-store forms ran where the setup is not eligible, or not where it is", N, cplx,
+                       sched + split_two);
+    }
+done:
+    pffft_aligned_free(xb);
+    pffft_aligned_free(wb);
+    pffft_aligned_free(yb);
+    pffft_aligned_free(z);
+    pffft_aligned_free(zw);
+    pffft_destroy_setup(on);
+    pffft_destroy_setup(off);
+    return tested;
+}
+
 /* the split levels the plan of N on 'backend' (PFFFT_BACKEND_NATIVE or
    _W8) allows where the build has the split: 1 for more than two passes,
    2 for more than three and 'levels' 2, on real transforms with 4 or 8
@@ -1022,6 +1150,178 @@ test_reference(void) {
     return worst <= 64 * LDBL_EPSILON * log2(200.0);
 }
 
+/* the result of the run */
+static int
+finish(void) {
+    if (num_failures) {
+        printf("%d FAILURES\n", num_failures);
+        return 1;
+    }
+    printf("all checks passed\n");
+    return 0;
+}
+
+/* the split depth of the native setup of N with the given modifiers
+   (two levels: pffft_internal_new_setup_split() with a limit of 0), or -1
+   without a setup */
+static int
+lines_split_depth(int N, int cplx, int backend, int two) {
+    const pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
+    PFFFT_Setup* s = two ? pffft_internal_new_setup_split(N, tt, PFFFT_BACKEND_NATIVE | backend, 0)
+                         : pffft_internal_new_setup(N, tt, PFFFT_BACKEND_NATIVE | backend);
+    int depth = -1;
+    if (s) {
+        depth = pffft_internal_split_levels(s);
+        pffft_destroy_setup(s);
+    }
+    return depth;
+}
+
+/* the smallest complex size of the library whose ordered finalize the
+   line-store transforms store two blocks at a time: an array of at least
+   PFFFT_LINES_FINALIZE_MIN_BYTES and an even number of 4x4 blocks (N a
+   multiple of 32); 0 if there is none, as for a threshold above the
+   largest array. The threshold is the library's, as it was built. */
+static int
+lines_finalize_size(void) {
+    const unsigned long long min_bytes = pffft_internal_lines_finalize_min_bytes();
+    unsigned long long n;
+    if (min_bytes > 8ull * PFFFT_MAX_N) {
+        return 0;
+    }
+    /* 8 bytes a point, rounded up to a multiple of 32 points */
+    for (n = (min_bytes + 255) / 256 * 32; n <= PFFFT_MAX_N; n += 32) {
+        if (n >= 32 && pffft_is_valid_size((int)n, PFFFT_COMPLEX)) {
+            return (int)n;
+        }
+    }
+    return 0;
+}
+
+/* 1 in test_pffft_accuracy_lines (T_LINES_ONLY), which runs only the
+   line-store checks, on the instrumented library */
+#if defined(T_LINES_ONLY)
+static const int t_lines_only = 1;
+#else
+static const int t_lines_only = 0;
+#endif
+
+/* PFFFT_TEST_REQUIRE_LINES=1: the build must have the line stores */
+static int
+lines_required(void) {
+    const char* require = getenv("PFFFT_TEST_REQUIRE_LINES");
+    return require && strcmp(require, "1") == 0;
+}
+
+/* The line-store passes, where the build has them (test_lines_size()):
+   the same bits on every size up to max_n and schedule, and only for
+   buffers on the lines; whatever max_n, also on sizes where each form
+   runs: real 2048 (radix 4, 4, 4, 8), complex 256 (4, 4, 4) and the
+   smallest size of the ordered finalize's (lines_finalize_size()).
+   Without them, only the forced modifiers at those small sizes.
+   PFFFT_TEST_REQUIRE_LINES=1 (the Linux Arm64 CI jobs): the build must
+   have them, and where the library counts (the instrumented one of
+   test_pffft_accuracy_lines, which must count), each of the four
+   line-store forms must have run: the real radix-4 passes both ways, the
+   complex one and, unless no size of the library reaches the finalize's
+   threshold, the ordered complex finalize. The library of
+   test_pffft_accuracy_float does not count: there only the first is
+   checked. */
+static void
+test_lines(int max_n) {
+    const int has = pffft_internal_has_line_stores(), hooks = pffft_internal_line_store_hooks();
+    int counts[2] = {0, 0}, cplx, N, i;
+    const int nfin = has ? lines_finalize_size() : 0;
+    for (cplx = 0; has && cplx < 2; ++cplx) {
+        const int nmin = pffft_min_fft_size(cplx ? PFFFT_COMPLEX : PFFFT_REAL);
+        for (N = nmin; N <= max_n; N += nmin) {
+            if (is_smooth(N / nmin)) {
+                counts[cplx] += test_lines_size(N, cplx, PFFFT_BACKEND_BREADTH_FIRST, 0, N <= 4 * nmin || N == 2048);
+                (void)test_lines_size(N, cplx, 0, 0, 0);
+                (void)test_lines_size(N, cplx, PFFFT_BACKEND_SPLIT, 0, 0);
+                (void)test_lines_size(N, cplx, 0, 1, 0);
+                if (cplx) {
+                    (void)test_lines_size(N, cplx, PFFFT_BACKEND_DEPTH_FIRST, 0, 0);
+                }
+            }
+        }
+    }
+    /* the sizes where each form runs, if the sizes above left them out */
+    if (!has || max_n < 2048) {
+        counts[0] += test_lines_size(2048, 0, PFFFT_BACKEND_BREADTH_FIRST, 0, 0);
+    }
+    if (!has || max_n < 256) {
+        counts[1] += test_lines_size(256, 1, PFFFT_BACKEND_BREADTH_FIRST, 0, 0);
+    }
+    /* the offsets on both split depths: real 2048 (4, 4, 4, 8) and
+       complex 576 (3, 3, 4, 4), split at one level and at two */
+    {
+        static const int split_sizes[][2] = {{2048, 0}, {576, 1}};
+        for (i = 0; i < 2; ++i) {
+            const int n = split_sizes[i][0], c = split_sizes[i][1];
+            if (n > max_n || pffft_simd_size() != 4 || !t_split) {
+                continue;
+            }
+            if (lines_split_depth(n, c, PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_LINES, 0) != 1
+                || lines_split_depth(n, c, PFFFT_BACKEND_LINES, 1) != 2) {
+                report_failure("lines: not split at one and two levels", n, c, 1);
+            }
+            (void)test_lines_size(n, c, PFFFT_BACKEND_SPLIT, 0, 1);
+            (void)test_lines_size(n, c, 0, 1, 1);
+        }
+    }
+    /* the offsets depth first: complex 1024 (4, 4, 4, 4, with or without
+       the terminal radix-8 pass), whose plan the schedule takes */
+    if (has && t_depth_first && pffft_simd_size() == 4) {
+        PFFFT_Setup* s = pffft_internal_new_setup(
+            1024, PFFFT_COMPLEX, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_LINES);
+        if (!s || pffft_internal_depth_first_levels(s) <= 0) {
+            report_failure("lines: not depth first", 1024, 1, 1);
+        }
+        pffft_destroy_setup(s);
+        (void)test_lines_size(1024, 1, PFFFT_BACKEND_DEPTH_FIRST, 0, 1);
+    }
+    /* the ordered finalize's smallest size, breadth first and as the size
+       picks the schedule */
+    if (nfin > 0 && nfin > max_n) {
+        counts[1] += test_lines_size(nfin, 1, PFFFT_BACKEND_BREADTH_FIRST, 0, 0);
+        counts[1] += test_lines_size(nfin, 1, 0, 0, 0);
+    }
+    printf("line-store passes: compared %d REAL and %d COMPLEX sizes (%s; %s)\n", counts[0], counts[1],
+           has ? "in this build" : "not in this build", hooks ? "counted" : "not counted");
+    if (hooks) {
+        printf("  line-store transforms %lu, radf4 %lu, radb4 %lu, passf4 %lu, ordered finalize %lu (from %d points)\n",
+               pffft_internal_line_store_calls(PFFFT_LINES_COUNT_CALLS),
+               pffft_internal_line_store_calls(PFFFT_LINES_COUNT_RADF4),
+               pffft_internal_line_store_calls(PFFFT_LINES_COUNT_RADB4),
+               pffft_internal_line_store_calls(PFFFT_LINES_COUNT_PASSF4),
+               pffft_internal_line_store_calls(PFFFT_LINES_COUNT_FINALIZE), nfin);
+    }
+    /* test_pffft_accuracy_lines exists to count: a library without the
+       counters cannot show what ran */
+    if (t_lines_only && has && !hooks) {
+        printf("FAIL: the library of test_pffft_accuracy_lines does not count the line-store forms\n");
+        ++num_failures;
+    }
+    if (lines_required()) {
+        int ran = has;
+        if (has && hooks) {
+            ran = pffft_internal_line_store_calls(PFFFT_LINES_COUNT_RADF4) > 0
+                  && pffft_internal_line_store_calls(PFFFT_LINES_COUNT_RADB4) > 0
+                  && pffft_internal_line_store_calls(PFFFT_LINES_COUNT_PASSF4) > 0
+                  && (nfin == 0 || pffft_internal_line_store_calls(PFFFT_LINES_COUNT_FINALIZE) > 0);
+        } else if (has && !t_lines_only) {
+            printf("PFFFT_TEST_REQUIRE_LINES=1: the build has the line-store passes (this library does not "
+                   "count them: test_pffft_accuracy_lines checks that each form runs)\n");
+        }
+        if (!ran) {
+            printf("FAIL: PFFFT_TEST_REQUIRE_LINES=1, but %s\n",
+                   has ? "the line-store forms did not all run" : "the build does not have the line-store passes");
+            ++num_failures;
+        }
+    }
+}
+
 int
 main(int argc, char** argv) {
     const int max_n = argc > 1 ? parse_test_size(argv[1], PFFFT_MAX_N) : DEFAULT_MAX_N;
@@ -1032,11 +1332,28 @@ main(int argc, char** argv) {
         return 2;
     }
     printf("pffft accuracy test: simd_size %d (%s), sizes up to %d\n", pffft_simd_size(), pffft_simd_arch(), max_n);
+    if (t_lines_only && !pffft_internal_has_line_stores()) {
+        /* test_pffft_accuracy_lines in a build without the line stores:
+           skipped (77) at once, unless they are required */
+        if (!lines_required()) {
+            printf("line-store passes: not in this build (skipped)\n");
+            return 77;
+        }
+        printf("FAIL: PFFFT_TEST_REQUIRE_LINES=1, but the build does not have the line-store passes\n");
+        return 1;
+    }
     if (!test_reference()) {
         printf("FAIL: reference DFT disagrees with the naive DFT\n");
         return 1;
     }
     test_size_helpers();
+    if (t_lines_only) {
+        /* test_pffft_accuracy_lines: only the line-store checks, on the
+           instrumented library that counts them */
+        test_lines(max_n);
+        release_twiddles();
+        return finish();
+    }
 
     g_backend = PFFFT_BACKEND_NATIVE;
     for (cplx = 0; cplx < 2; ++cplx) {
@@ -1064,6 +1381,8 @@ main(int argc, char** argv) {
         }
     }
     printf("prefetching passes: compared %d REAL and %d COMPLEX sizes\n", counts[0], counts[1]);
+
+    test_lines(max_n);
 
     /* the depth-first schedule: none where the build has it off, or
      without lanes; pffft_new_setup() uses it for larger sizes than the
@@ -1182,11 +1501,5 @@ main(int argc, char** argv) {
         g_backend = PFFFT_BACKEND_AUTO;
     }
     release_twiddles();
-
-    if (num_failures) {
-        printf("%d FAILURES\n", num_failures);
-        return 1;
-    }
-    printf("all checks passed\n");
-    return 0;
+    return finish();
 }

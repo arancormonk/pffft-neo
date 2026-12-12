@@ -119,6 +119,51 @@
 #include "simd/pf_float.h"
 #include "pffft_internal.h"
 #include "pffft_wide_config.h"
+#include "pffft_pass_config.h"
+
+/* PFFFT_LINES_FINALIZE_MIN_BYTES (pffft_pass_config.h) as the C code
+   compares it, the one place it is evaluated: as unsigned long long (the
+   preprocessor would evaluate an expression such as (~0U + 1ULL) at
+   another width), and in a variable, so that no comparison with a
+   threshold of 0 or of the largest value is a constant one, which
+   -Wtype-limits reports */
+static const unsigned long long pffft_lines_finalize_min = (unsigned long long)(PFFFT_LINES_FINALIZE_MIN_BYTES);
+
+/*
+  PFFFT_LINES: 1 when the library has the 4-lane NEON transforms whose
+  radix-4 passes and ordered complex finalize store each output stream in
+  whole 64-byte lines (pffft_passes_impl.h, PF_LINE_STORES), in a
+  translation unit of their own, pffft_lines_tu.c, which pffft_new_setup()
+  picks by the Arm CPU class and the size (PFFFT_LINES_MIN_BYTES_*,
+  pffft_pass_config.h) and the transforms take when the output and work
+  buffers are 64-byte aligned. Only where the Arm CPU probe is
+  (PFFFT_LINES_TARGET, pffft_pass_config.h), and only in builds that
+  compile pffft_lines_tu.c and define PFFFT_LINES_TU for it and pffft.c
+  (CMakeLists.txt does both there).
+*/
+#if PFFFT_LINES_TARGET && defined(PFFFT_LINES_TU)
+#define PFFFT_LINES 1
+#else
+#define PFFFT_LINES 0
+#endif
+
+/* PFFFT_LINES_HOOKS: the counters of the line-store transforms for the
+   tests (PFFFT_TEST_HOOKS, defined only for the instrumented library that
+   tests/CMakeLists.txt builds); PF_LINES_COUNT(c) counts c there and is
+   nothing elsewhere */
+#if PFFFT_LINES && defined(PFFFT_TEST_HOOKS)
+#define PFFFT_LINES_HOOKS 1
+#define PF_LINES_COUNT(c) pffft_lines_count(c)
+#else
+#define PFFFT_LINES_HOOKS 0
+#define PF_LINES_COUNT(c) ((void)0)
+#endif
+
+/* the translation units that compile the transforms again, with other
+   passes, under their own names: pffft_prefetch_tu.c and pffft_lines_tu.c */
+#if defined(PFFFT_PREFETCH_TU_PART) || defined(PFFFT_LINES_TU_PART)
+#define PFFFT_VARIANT_TU_PART 1
+#endif
 
 #if defined(PFFFT_WIDE_TU_PART)
 /*
@@ -191,7 +236,46 @@ void pffft_cplx_preprocess(int n, const v4sf* in, v4sf* out, const v4sf* e);
 #include "pffft_priv_impl.h"
 #endif /* PFFFT_PREFETCH */
 
-#else /* PFFFT_WIDE_TU_PART, PFFFT_PREFETCH_TU_PART */
+#elif defined(PFFFT_LINES_TU_PART)
+/*
+  pffft_lines_tu.c: the transforms of the native 4-lane NEON implementation
+  again, with the passes that store whole lines (PF_LINE_STORES,
+  pffft_passes_impl.h), under their own names; pffft.c's transform
+  functions call pffft_native_transform_ln and
+  pffft_native_transform_ordered_ln for a setup with PFFFT_SETUP_LN when
+  the buffers allow (pffft_priv_impl.h). As pffft_prefetch_tu.c, so that
+  pffft.c compiles the code of a build without them.
+*/
+#if PFFFT_LINES
+#define SETUP_STRUCT             PFFFT_Setup
+#define FUNC_TRANSFORM_UNORDRD   pffft_native_transform_ln
+#define FUNC_TRANSFORM_ORDERED   pffft_native_transform_ordered_ln
+#define FUNC_TRANSFORM_INTERNAL  pffft_ln_transform_internal
+#define FUNC_ZREORDER            pffft_zreorder
+#define FUNC_CPLX_FINALIZE       pffft_cplx_finalize
+#define FUNC_CPLX_PREPROCESS     pffft_cplx_preprocess
+#define FUNC_REAL_PREPROCESS_4X4 pffft_real_preprocess_4x4
+#define FUNC_REAL_PREPROCESS     pffft_real_preprocess
+#define FUNC_REAL_FINALIZE_4X4   pffft_real_finalize_4x4
+#define FUNC_REAL_FINALIZE       pffft_real_finalize
+#define FUNC_ALIGNED_MALLOC      pffft_aligned_malloc
+#define FUNC_ALIGNED_FREE        pffft_aligned_free
+void pffft_native_transform_ln(const PFFFT_Setup* setup, const float* input, float* output, float* work,
+                               pffft_direction_t direction);
+void pffft_native_transform_ordered_ln(const PFFFT_Setup* setup, const float* input, float* output, float* work,
+                                       pffft_direction_t direction);
+void pffft_ln_transform_internal(const PFFFT_Setup* setup, const float* in, float* out, v4sf* work,
+                                 pffft_direction_t direction, int ordered);
+void pffft_zreorder(const PFFFT_Setup* setup, const float* input, float* output, pffft_direction_t direction);
+void pffft_cplx_finalize(int n, const v4sf* in, v4sf* out, const v4sf* e);
+void pffft_cplx_preprocess(int n, const v4sf* in, v4sf* out, const v4sf* e);
+#if PFFFT_LINES_HOOKS
+void pffft_lines_count(int counter);
+#endif
+#include "pffft_priv_impl.h"
+#endif /* PFFFT_LINES */
+
+#else /* PFFFT_WIDE_TU_PART, PFFFT_PREFETCH_TU_PART, PFFFT_LINES_TU_PART */
 
 /* have code comparable with this definition */
 #define SETUP_STRUCT PFFFT_Setup
@@ -232,6 +316,16 @@ void pffft_native_transform_ordered_pf(const PFFFT_Setup* setup, const float* in
 #else
 PFFFT_Setup* pffft_native_new_setup(int N, pffft_transform_t transform, int depth_first, int split,
                                     unsigned long long split_max_bytes);
+#if PFFFT_LINES
+/* pffft_lines_tu.c */
+void pffft_native_transform_ln(const PFFFT_Setup* setup, const float* input, float* output, float* work,
+                               pffft_direction_t direction);
+void pffft_native_transform_ordered_ln(const PFFFT_Setup* setup, const float* input, float* output, float* work,
+                                       pffft_direction_t direction);
+#if PFFFT_LINES_HOOKS
+void pffft_lines_count(int counter);
+#endif
+#endif
 #define FUNC_NEW_SETUP            pffft_native_new_setup
 #define FUNC_DESTROY              pffft_destroy_setup
 #define FUNC_TRANSFORM_UNORDRD    pffft_transform
@@ -323,7 +417,7 @@ pffft_backend_schedule(int backend) {
 /* the flags added to a PFFFT_BACKEND_* backend */
 #define PFFFT_BACKEND_MODIFIERS                                                                                        \
     (PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH | PFFFT_BACKEND_NO_PREFETCH      \
-     | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT)
+     | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_LINES | PFFFT_BACKEND_NO_LINES)
 
 /* the prefetch mode of the PFFFT_BACKEND_* flags: 1 forced on, -1 off, 0
    as pffft_new_setup() picks it */
@@ -335,6 +429,54 @@ pffft_backend_prefetch(int backend) {
 int
 pffft_internal_prefetch_passes(const PFFFT_Setup* setup) {
     return (setup->kind & PFFFT_SETUP_PF) != 0;
+}
+
+#if !PFFFT_WIDE
+/* the line-store mode of the PFFFT_BACKEND_* flags: 1 forced on, -1 off, 0
+   as pffft_new_setup() picks it (only builds without the 8-lane backend
+   can have them) */
+static int
+pffft_backend_lines(int backend) {
+    return (backend & PFFFT_BACKEND_LINES) ? 1 : (backend & PFFFT_BACKEND_NO_LINES) ? -1 : 0;
+}
+#endif
+
+int
+pffft_internal_line_stores(const PFFFT_Setup* setup) {
+    return (setup->kind & PFFFT_SETUP_LN) != 0;
+}
+
+int
+pffft_internal_has_line_stores(void) {
+    return PFFFT_LINES;
+}
+
+#if PFFFT_LINES_HOOKS
+/* the counters of the line-store transforms (pffft_internal.h), in the
+   instrumented library of the tests only */
+static unsigned long pffft_lines_counters[PFFFT_LINES_COUNTERS];
+
+void
+pffft_lines_count(int counter) {
+    (void)__atomic_fetch_add(&pffft_lines_counters[counter], 1ul, __ATOMIC_RELAXED);
+}
+#endif
+
+unsigned long
+pffft_internal_line_store_calls(int counter) {
+#if PFFFT_LINES_HOOKS
+    return counter >= 0 && counter < PFFFT_LINES_COUNTERS
+               ? __atomic_load_n(&pffft_lines_counters[counter], __ATOMIC_RELAXED)
+               : 0;
+#else
+    (void)counter;
+    return 0;
+#endif
+}
+
+int
+pffft_internal_line_store_hooks(void) {
+    return PFFFT_LINES_HOOKS;
 }
 
 #if defined(__GNUC__)
@@ -417,6 +559,129 @@ pffft_arm_split_probe(void) {
     return pffft_arm_split_kind(pffft_arm_this_class());
 }
 #endif
+
+#if PFFFT_LINES
+/* the line-store threshold (pffft_pass_config.h) of a transform on
+   systems of only Cortex-A53 cores (only_a53) or on others; all ones for
+   PFFFT_LINES_NEVER */
+static unsigned long long
+pffft_lines_min_bytes(pffft_transform_t transform, int only_a53) {
+    const long long v =
+        transform == PFFFT_REAL
+            ? (only_a53 ? (long long)(PFFFT_LINES_MIN_BYTES_REAL_A53) : (long long)(PFFFT_LINES_MIN_BYTES_REAL))
+            : (only_a53 ? (long long)(PFFFT_LINES_MIN_BYTES_COMPLEX_A53) : (long long)(PFFFT_LINES_MIN_BYTES_COMPLEX));
+    return v < 0 ? ~0ull : (unsigned long long)v;
+}
+
+/* whether a transform of the 4-lane setup s runs, in some mode, a pass or
+   a finalize that has a line-store form (pffft_passes_impl.h,
+   PF_LINE_STORES), on the schedule s has. The ordered complex finalize:
+   with an even number of 4x4 blocks and an array of at least
+   PFFFT_LINES_FINALIZE_MIN_BYTES, on every schedule. A radix-4 pass, at
+   factor k of the plan, with ido = n / (factors 0 .. k) (in vectors for
+   real plans, vector pairs for complex ones) and l1 the product of the
+   factors before it in its block: real, with ido a multiple of 4 and at
+   least 8, on every schedule (the passes of a split block have the ido of
+   the breadth-first ones); complex, with ido even, or 1 with l1 even, if
+   the schedule runs it through passf4_ps:
+     breadth first   every pass (the first one backward); l1 from factor 0
+     split, L levels every pass (the first one backward); a block of level
+                     j (j <= L) starts at factor j, so l1 runs from factor
+                     min(k, L)
+     depth first     not the leading pass (deinterleaving forward,
+                     decimation in time backward), nor the 'deep' ones
+                     after it that run in place, nor the first pass of a
+                     leaf of an odd number of passes, which does too; the
+                     first 'deep' one (forward, l1 == 1) and the others of
+                     the leaf, whose l1 runs from the leaf's first factor
+   tests/test_pffft_accuracy.c checks against the passes that run, size by
+   size and schedule by schedule (pffft_internal_lines_eligible()). */
+static int
+pffft_lines_eligible(const PFFFT_Setup* s) {
+    const int* ifac = s->ifac;
+    const int nf = ifac[1], n = s->Ncvec * (s->transform == PFFFT_REAL ? 2 : 1);
+    /* the first factor of a depth-first leaf: after the leading pass and
+       the 'deep' ones */
+    const int leaf = s->df_levels > 0 ? s->df_levels : 0;
+    /* l1 starts again at 1 up to this factor: a block of each split level,
+       or the depth-first passes and the leaf */
+    const int restart = s->df_levels > 0 ? leaf : -s->df_levels;
+    int k, prefix = 1, l1 = 1;
+    if (s->transform == PFFFT_COMPLEX && (s->Ncvec / 4) % 2 == 0
+        && pffft_array_bytes(s->N, s->transform) >= pffft_lines_finalize_min) {
+        return 1;
+    }
+    for (k = 0; k < nf; ++k) {
+        const int ip = ifac[2 + k];
+        int ido;
+        if (k <= restart) {
+            l1 = 1;
+        }
+        prefix *= ip;
+        ido = n / prefix;
+        if (ip == 4) {
+            if (s->transform == PFFFT_REAL) {
+                if (ido % 4 == 0 && ido >= 8) {
+                    return 1;
+                }
+            } else if (!(leaf && (k == 0 || (k < leaf && k != 1) || (k == leaf && (nf - leaf) % 2 == 1)))
+                       && (ido % 2 == 0 || (ido == 1 && l1 % 2 == 0))) {
+                return 1;
+            }
+        }
+        l1 *= ip;
+    }
+    return 0;
+}
+
+/* whether the new setup s takes the line-store passes: 'mode' as
+   pffft_backend_lines() gives it; for 0, by the size and, where the
+   thresholds of the systems differ for it and a pass of its schedule can
+   use them, by the system (only then scanned) */
+static int
+pffft_lines_wanted(const PFFFT_Setup* s, int mode) {
+    const int N = s->N;
+    const pffft_transform_t transform = s->transform;
+    const unsigned long long bytes = pffft_array_bytes(N, transform);
+    const unsigned long long other = pffft_lines_min_bytes(transform, 0), a53 = pffft_lines_min_bytes(transform, 1);
+    if (mode) {
+        return mode > 0;
+    }
+    if ((bytes < other && bytes < a53) || !pffft_lines_eligible(s)) {
+        return 0;
+    }
+    if (bytes >= other && bytes >= a53) {
+        return 1;
+    }
+    return bytes >= pffft_lines_min_bytes(transform, (pffft_arm_this_info() & PFFFT_ARM_ONLY_A53) != 0);
+}
+#endif
+
+int
+pffft_internal_lines_eligible(const PFFFT_Setup* setup) {
+#if PFFFT_LINES
+    return pffft_lines_eligible(setup); /* (every setup is native here) */
+#else
+    (void)setup;
+    return -1;
+#endif
+}
+
+unsigned long long
+pffft_internal_lines_min_bytes(pffft_transform_t transform, int only_a53) {
+#if PFFFT_LINES
+    return pffft_lines_min_bytes(transform, only_a53);
+#else
+    (void)transform;
+    (void)only_a53;
+    return ~0ull;
+#endif
+}
+
+unsigned long long
+pffft_internal_lines_finalize_min_bytes(void) {
+    return pffft_lines_finalize_min;
+}
 
 /* whether a setup of N for 'transform' can exist: a known transform and a
    valid size. pffft_new_setup_with() checks it first, so that the split
@@ -860,6 +1125,7 @@ pffft_native_setup(int N, pffft_transform_t transform, int depth_first, int spli
 static PFFFT_Setup*
 pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pffft_split_limit* limit) {
     const int depth_first = pffft_backend_schedule(backend), prefetch = pffft_backend_prefetch(backend);
+    const int lines = pffft_backend_lines(backend);
     int split = pffft_backend_split(backend);
     /* the values of other CPUs, unless the probe finds a class */
     unsigned long long df_min_bytes = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES);
@@ -895,8 +1161,23 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
     }
 #endif
     split = pffft_split_by_size(N, transform, split, max_bytes);
+#if PFFFT_LINES
+    {
+        PFFFT_Setup* s = pffft_native_setup(N, transform, pffft_df_by_size(N, transform, depth_first, df_min_bytes),
+                                            split, max_bytes, prefetch);
+        if (s && pffft_lines_wanted(s, lines)) {
+            s->kind |= PFFFT_SETUP_LN;
+        }
+        if (s && ((s->kind & PFFFT_SETUP_LN) || s->df_levels)) {
+            s->kind |= PFFFT_SETUP_OTHER;
+        }
+        return s;
+    }
+#else
+    (void)lines;
     return pffft_native_setup(N, transform, pffft_df_by_size(N, transform, depth_first, df_min_bytes), split, max_bytes,
                               prefetch);
+#endif
 }
 
 #endif /* PFFFT_WIDE */

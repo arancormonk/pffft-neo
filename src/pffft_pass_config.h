@@ -67,6 +67,12 @@
 #ifndef PFFFT_PASS_CONFIG_H
 #define PFFFT_PASS_CONFIG_H
 
+/* a definition of the build may use the limits and the constant macros
+   of these (ULLONG_MAX, UINT64_C(...)), and the checks below evaluate the
+   definitions */
+#include <limits.h>
+#include <stdint.h>
+
 /* The defaults: all 1, except the terminal radix-8 pass on the
    single-lane scalar build (complex transforms measured slower with it
    there; see above); the build may define any of them beforehand. */
@@ -337,6 +343,79 @@
 #endif
 #endif
 
+/* Tuning of the whole-line stores (PFFFT_LINES, pffft_impl.h), integer
+   constant expressions too. PFFFT_LINES_MIN_BYTES_REAL and ..._COMPLEX:
+   the smallest array, 4 N bytes of a real transform and 8 N of a complex
+   one, whose setup takes the passes that store whole lines;
+   PFFFT_LINES_NEVER: none; 0: every one. With ..._A53 the values for
+   systems whose CPUs are all Cortex-A53 (pffft_cpu_arm.h,
+   PFFFT_ARM_ONLY_A53); the ones without a suffix apply to other CPUs, and
+   a build that defines one sets it for the A53 too unless it defines that
+   one as well. PFFFT_LINES_FINALIZE_MIN_BYTES: in those transforms, the
+   smallest complex array whose ordered finalize stores whole lines too.
+
+   A radix-4 pass writes four output streams, two vectors (half a 64-byte
+   line) into each per step, and the ordered complex finalize two into each
+   quarter per block; the Cortex-A53 reads a line before a partial write of
+   it, and not before a line written whole by consecutive stores. Measured
+   on a Raspberry Pi 3B (four A53, 32 KiB of L1d per core, 512 KiB of L2,
+   GCC 14), one setup timed with the passes of pffft.c and with these in
+   turn, 64-byte-aligned buffers, the geometric mean over the eight modes
+   (forward and backward, ordered or not, in place or not): real
+   transforms 2% to 5% faster from 2 KiB to 24 KiB, 9% to 13% at 32 to 80
+   KiB, 19% to 30% at 192 to 320 KiB and 33% to 37% from 768 KiB to 16
+   MiB; at 1 KiB and below 1.6% to 13% slower. Complex ones 3% to 7% at 4
+   KiB to 24 KiB, 12% to 31% at 32 to 256 KiB (breadth first) and 9% to
+   10.5% from 512 KiB to 4 MiB (depth first, whose backward passes are
+   other codelets: 2% to 4% there); at 3 KiB one mode 0.6% slower, at 1 KiB
+   and below 3.7% to 7% slower. The
+   ordered complex finalize alone (plans without a radix-4 pass that can
+   use them) cost ordered forward transforms up to 1.2% at 32 KiB, did not
+   change them at 156 KiB and took 4.3% and 3.7% off at 781 KiB and 3.9
+   MiB, so it starts at 512 KiB, the A53's depth-first threshold. With
+   buffers 16 to 48 bytes off the lines the passes gain nothing and lose
+   up to 8%, so the transforms take them only for output and work buffers
+   that start on a line (pffft_priv_impl.h). Plans with no pass that can
+   use them were not changed (within 0.3%). On x86 they lose (Zen 3 10% to
+   20% with 4 lanes; Haswell 3% to 10% against its prefetching passes);
+   other Arm CPUs are not measured: none. */
+#define PFFFT_LINES_NEVER (-1)
+#if defined(PFFFT_LINES_MIN_BYTES_REAL) && !defined(PFFFT_LINES_MIN_BYTES_REAL_A53)
+#define PFFFT_LINES_MIN_BYTES_REAL_A53 (PFFFT_LINES_MIN_BYTES_REAL)
+#endif
+#if defined(PFFFT_LINES_MIN_BYTES_COMPLEX) && !defined(PFFFT_LINES_MIN_BYTES_COMPLEX_A53)
+#define PFFFT_LINES_MIN_BYTES_COMPLEX_A53 (PFFFT_LINES_MIN_BYTES_COMPLEX)
+#endif
+#ifndef PFFFT_LINES_MIN_BYTES_REAL
+#define PFFFT_LINES_MIN_BYTES_REAL PFFFT_LINES_NEVER
+#endif
+#ifndef PFFFT_LINES_MIN_BYTES_COMPLEX
+#define PFFFT_LINES_MIN_BYTES_COMPLEX PFFFT_LINES_NEVER
+#endif
+#ifndef PFFFT_LINES_MIN_BYTES_REAL_A53
+#define PFFFT_LINES_MIN_BYTES_REAL_A53 (2 * 1024)
+#endif
+#ifndef PFFFT_LINES_MIN_BYTES_COMPLEX_A53
+#define PFFFT_LINES_MIN_BYTES_COMPLEX_A53 (4 * 1024)
+#endif
+#ifndef PFFFT_LINES_FINALIZE_MIN_BYTES
+#define PFFFT_LINES_FINALIZE_MIN_BYTES (512 * 1024)
+#endif
+/* PFFFT_LINES_TARGET: 1 where the line-store transforms can be built:
+   where the Arm CPU probe is (Linux and Android AArch64 with the NEON
+   backend of simd/pf_float.h, GCC or Clang, no PFFFT_DISABLE_ARM_CPU_PROBE)
+   and the build does not define PFFFT_DISABLE_LINE_STORES. PFFFT_LINES
+   (pffft_impl.h) needs PFFFT_LINES_TU too, which CMakeLists.txt defines
+   wherever it compiles pffft_lines_tu.c (GCC and Clang builds with SIMD
+   whose target may be Linux or Android AArch64): this macro decides where
+   that unit has the transforms. */
+#if defined(__aarch64__) && defined(__linux__) && defined(__GNUC__) && defined(PFFFT_SIMD_NEON)                        \
+    && !defined(PFFFT_DISABLE_ARM_CPU_PROBE) && !defined(PFFFT_DISABLE_LINE_STORES)
+#define PFFFT_LINES_TARGET 1
+#else
+#define PFFFT_LINES_TARGET 0
+#endif
+
 /* A definition of the build may be any expression, without parentheses
    (-DPFFFT_TERMINAL_RADIX8=0?0:1): checked in parentheses, then redefined
    as the literal 0 or 1, so that every later use (#if X && ..., and the
@@ -391,6 +470,15 @@
     || ((PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD) < 0 && (PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD) != -1)                          \
     || ((PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53) < 0 && (PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53) != -1)
 #error "PFFFT_SPLIT_MAX_BYTES_* must be PFFFT_SPLIT_NEVER (-1) or not negative"
+#endif
+#if ((PFFFT_LINES_MIN_BYTES_REAL) < 0 && (PFFFT_LINES_MIN_BYTES_REAL) != -1)                                           \
+    || ((PFFFT_LINES_MIN_BYTES_COMPLEX) < 0 && (PFFFT_LINES_MIN_BYTES_COMPLEX) != -1)                                  \
+    || ((PFFFT_LINES_MIN_BYTES_REAL_A53) < 0 && (PFFFT_LINES_MIN_BYTES_REAL_A53) != -1)                                \
+    || ((PFFFT_LINES_MIN_BYTES_COMPLEX_A53) < 0 && (PFFFT_LINES_MIN_BYTES_COMPLEX_A53) != -1)
+#error "PFFFT_LINES_MIN_BYTES_* must be PFFFT_LINES_NEVER (-1) or not negative"
+#endif
+#if (PFFFT_LINES_FINALIZE_MIN_BYTES) < 0
+#error "PFFFT_LINES_FINALIZE_MIN_BYTES must not be negative"
 #endif
 #if (PFFFT_DEPTH_FIRST_MIN_BYTES) < 0 || (PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE) < 0 || (PFFFT_DEPTH_FIRST_LEAF_BYTES) < 0
 #error "PFFFT_DEPTH_FIRST_MIN_BYTES, ..._MIN_BYTES_WIDE and ..._LEAF_BYTES must not be negative"

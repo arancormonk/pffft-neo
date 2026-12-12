@@ -17,6 +17,10 @@
  * not differ between the classes, none needs the class for the split). Without arguments the
  * probe reads this system; with them it reads FIXTURE (a directory like
  * /sys/devices/system/cpu) and must find CLASS (PFFFT_ARM_CLASS_*).
+ * Default setups also take the line-store passes (PFFFT_LINES) exactly where
+ * their plan has a pass that can use them and their array reaches the
+ * threshold of the system (all Cortex-A53 cores or not); they ask for the
+ * class only where the thresholds differ.
  * Whether the build has the probe is derived here from the target and the
  * library's definitions, not asked of the library.
  */
@@ -57,6 +61,13 @@
 #define T_PROBE 1
 #else
 #define T_PROBE 0
+#endif
+/* the condition of PFFFT_LINES there: the probe, and the line-store
+   passes built (CMakeLists.txt defines PFFFT_LINES_TU) */
+#if T_PROBE && defined(PFFFT_LINES_TU) && !defined(PFFFT_DISABLE_LINE_STORES)
+#define T_LINES 1
+#else
+#define T_LINES 0
 #endif
 
 static int calls, fail_at, live;
@@ -160,14 +171,16 @@ t_plan_allows(const PFFFT_Setup* s) {
     return pffft_setup_simd_size(s) == 4 && count >= 3 && f[0] == 4;
 }
 
+/* the forced modifiers of a setup that cannot need the class */
+#define T_FORCED (PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_NO_LINES)
+
 /* the plan of the setup of N on 4 lanes, from a setup that cannot need
-   the class (forced breadth first, unsplit): its number of passes and
-   first factor, and whether it can run depth first (in builds with that
-   schedule) */
+   the class (forced breadth first, unsplit, no line stores): its number of
+   passes and first factor, and whether it can run depth first (in builds
+   with that schedule) */
 static int
 t_plan(int n, pffft_transform_t t, int* first, int* df) {
-    PFFFT_Setup* s =
-        pffft_internal_new_setup(n, t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT);
+    PFFFT_Setup* s = pffft_internal_new_setup(n, t, PFFFT_BACKEND_NATIVE | T_FORCED);
     int count;
     const int* f;
     assert(s);
@@ -209,28 +222,107 @@ t_split_needed(int n, pffft_transform_t t) {
     return t_split_depth(n, t, PFFFT_SPLIT_CPU_OTHER) != t_split_depth(n, t, PFFFT_SPLIT_CPU_ARM_A53);
 }
 
-/* whether the default setup of N may use the class: depth first or split */
+/* whether the transforms of the 4-lane setup s of N run, in some mode, a
+   pass or a finalize with a line-store form on its plan and schedule, as
+   pffft_impl.h's pffft_lines_eligible() counts them (written out here):
+   the ordered complex finalize with an even number of 4x4 blocks and an
+   array of at least PFFFT_LINES_FINALIZE_MIN_BYTES; a radix-4 pass with
+   ido = the vectors (real) or vector pairs (complex) over the product of
+   the factors up to it: real with ido a multiple of 4 and at least 8;
+   complex with ido even, or 1 with an even product of the factors before
+   it in its block (of a split of L levels from factor L on; depth first,
+   in the leaf, after the leading pass and the depth-first ones), not the
+   leading pass of a depth-first setup, nor the depth-first passes after
+   the first of them, which run in place, nor the first pass of a leaf of
+   an odd number of passes, which does too */
+static int
+t_lines_plan(const PFFFT_Setup* s, int n, pffft_transform_t t) {
+    const int vectors = n / 4, split = pffft_internal_split_levels(s), df = pffft_internal_depth_first_levels(s);
+    const int leaf = df; /* the leaf's first factor: 1 + the depth-first passes after the leading one */
+    const unsigned long long finalize_min = pffft_internal_lines_finalize_min_bytes();
+    int count, k, j;
+    const int* f = pffft_internal_plan(s, &count);
+    if (t == PFFFT_COMPLEX && (vectors / 4) % 2 == 0 && pffft_array_bytes(n, t) >= finalize_min) {
+        return 1;
+    }
+    for (k = 0; k < count; ++k) {
+        int ido = vectors, l1 = 1, from = split < k ? split : k;
+        for (j = 0; j <= k; ++j) {
+            ido /= f[j];
+        }
+        if (f[k] != 4) {
+            continue;
+        }
+        if (t == PFFFT_REAL) {
+            if (ido % 4 == 0 && ido >= 8) {
+                return 1;
+            }
+            continue;
+        }
+        if (df > 0) {
+            if (k == 0 || (k > 1 && k < leaf) || (k == leaf && (count - leaf) % 2 == 1)) {
+                continue;
+            }
+            from = k < leaf ? k : leaf;
+        }
+        for (j = from; j < k; ++j) {
+            l1 *= f[j];
+        }
+        if (ido % 2 == 0 || (ido == 1 && l1 % 2 == 0)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* whether the default setup of N, whose schedule s has, takes the
+   line-store passes on a system of only Cortex-A53 cores or another one */
+static int
+t_lines(const PFFFT_Setup* s, int n, pffft_transform_t t, int only_a53) {
+    return T_LINES && pffft_array_bytes(n, t) >= pffft_internal_lines_min_bytes(t, only_a53) && t_lines_plan(s, n, t);
+}
+
+/* whether the default setup of N may use the class: depth first, split
+   or, on the schedule that it then has whatever the class (that of a
+   setup without line stores, which does not scan), the line-store
+   passes */
 static int
 t_class_needed(int n, pffft_transform_t t) {
+    int needed;
+    PFFFT_Setup* s;
     if (t == PFFFT_COMPLEX && pffft_arm_class_needed(n, t, PFFFT_DF_AUTO) && t_df_plan(n)) {
         return 1;
     }
-    return T_PROBE && t_split_needed(n, t);
+    if (T_PROBE && t_split_needed(n, t)) {
+        return 1;
+    }
+    if (!T_LINES) {
+        return 0;
+    }
+    s = pffft_internal_new_setup(n, t, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_LINES);
+    assert(s);
+    needed = t_lines(s, n, t, 0) != t_lines(s, n, t, 1);
+    pffft_destroy_setup(s);
+    return needed;
 }
 
 /* the complex sizes of the checks: powers of two, 3 * 2^k (plans with a
    radix-6 pass), and plans with radix-5 passes */
-static const int t_sizes[] = {16,    32,    64,     128,     256,    512,     1024,    2048,    4096,  8192, 16384,
-                              32768, 65536, 131072, 262144,  524288, 1048576, 2097152, 4194304, 96,    768,  6144,
-                              24576, 98304, 393216, 1572864, 48000,  96000,   100000,  192000,  800000};
+static const int t_sizes[] = {16,    32,    64,     128,     256,    512,     1024,    2048,    4096,   8192, 16384,
+                              32768, 65536, 131072, 262144,  524288, 1048576, 2097152, 4194304, 96,     768,  6144,
+                              24576, 98304, 393216, 1572864, 48000,  96000,   100000,  192000,  800000, 800};
 #define T_SIZE_COUNT ((int)(sizeof(t_sizes) / sizeof(t_sizes[0])))
 
 /* setups that the class cannot decide, in a process that has not
    scanned: no CPU file */
 static void
 check_no_scan(void) {
-    static const int ineligible[] = {96000, 100000, 192000, 800000, 48000}; /* plans with radix 5 first */
-    static const int invalid[] = {70000, 65552, 100001, 1 << 27};           /* not sizes of the library */
+    /* plans with radix 5 first; 800 (5, 5, 8): no radix-4 pass and a
+       finalize below the line stores' threshold, so no line stores either
+       (with PFFFT_TERMINAL_RADIX8 0: 2, 5, 5, 4, whose last pass has an
+       even l1 but an odd one in the blocks of a split) */
+    static const int ineligible[] = {96000, 100000, 192000, 800000, 48000, 800};
+    static const int invalid[] = {70000, 65552, 100001, 1 << 27}; /* not sizes of the library */
     size_t i;
     PFFFT_Setup* s;
     for (i = 0; i < sizeof(ineligible) / sizeof(ineligible[0]); ++i) {
@@ -239,6 +331,7 @@ check_no_scan(void) {
         }
         s = pffft_new_setup(ineligible[i], PFFFT_COMPLEX);
         assert(s && pffft_internal_depth_first_levels(s) == 0);
+        assert(pffft_internal_line_stores(s) == t_lines(s, ineligible[i], PFFFT_COMPLEX, 0));
         pffft_destroy_setup(s);
     }
     for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
@@ -265,11 +358,22 @@ check_no_scan(void) {
             assert(s && pffft_internal_depth_first_levels(s) == 0);
             pffft_destroy_setup(s);
         }
-        s = pffft_internal_new_setup(n, PFFFT_COMPLEX, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_BREADTH_FIRST);
+        s = pffft_internal_new_setup(n, PFFFT_COMPLEX,
+                                     PFFFT_BACKEND_AUTO | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_LINES);
         assert(s);
         pffft_destroy_setup(s);
+        /* the line stores alone forced: they never scan */
+        s = pffft_internal_new_setup(n, PFFFT_COMPLEX, PFFFT_BACKEND_AUTO | T_FORCED);
+        assert(s);
+        pffft_destroy_setup(s);
+        s = pffft_internal_new_setup(n, PFFFT_COMPLEX,
+                                     PFFFT_BACKEND_AUTO | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT
+                                         | PFFFT_BACKEND_LINES);
+        assert(s && pffft_internal_line_stores(s) == T_LINES);
+        pffft_destroy_setup(s);
         if (!(T_PROBE && t_split_needed(n, PFFFT_COMPLEX))) { /* the split of a forced depth first may */
-            s = pffft_internal_new_setup(n, PFFFT_COMPLEX, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_DEPTH_FIRST);
+            s = pffft_internal_new_setup(n, PFFFT_COMPLEX,
+                                         PFFFT_BACKEND_AUTO | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_LINES);
             assert(s);
             pffft_destroy_setup(s);
         }
@@ -327,6 +431,7 @@ check_setups(int cls) {
     const unsigned long long min_bytes = pffft_arm_row(cls)->df_min_bytes;
     const int before = cpu_opens;
     int i;
+    const int only_a53 = cls >= 0 && pffft_internal_arm_only_a53() == 1;
     for (i = 0; i < T_SIZE_COUNT; ++i) {
         const int n = t_sizes[i];
         const int df_plan = t_df_plan(n);
@@ -337,6 +442,7 @@ check_setups(int cls) {
             assert((pffft_internal_depth_first_levels(s) > 0) == expected);
             assert(pffft_internal_split_levels(s) == t_split_depth(n, PFFFT_COMPLEX, t_split_kind(cls)));
         }
+        assert(pffft_internal_line_stores(s) == (cls >= 0 && t_lines(s, n, PFFFT_COMPLEX, only_a53)));
         pffft_destroy_setup(s);
         if (n >= pffft_min_fft_size(PFFFT_REAL) && n % 32 == 0) {
             s = pffft_new_setup(n, PFFFT_REAL);
@@ -344,6 +450,7 @@ check_setups(int cls) {
             if (cls >= 0) {
                 assert(pffft_internal_split_levels(s) == t_split_depth(n, PFFFT_REAL, t_split_kind(cls)));
             }
+            assert(pffft_internal_line_stores(s) == (cls >= 0 && t_lines(s, n, PFFFT_REAL, only_a53)));
             pffft_destroy_setup(s);
         }
     }
@@ -393,6 +500,7 @@ check_cpu_files(const char* fixture, int expected) {
     /* no CPU file since the process started, not even in the allocation
        checks of a run without arguments (the control does not count) */
     assert(cpu_opens == 0);
+    assert(pffft_internal_has_line_stores() == T_LINES);
     check_interception();
     assert(cpu_opens == 0);
     cpu_fixture = fixture;
@@ -450,18 +558,21 @@ main(int argc, char** argv) {
     }
     assert(argc == 1);
     (void)argv;
-    /* unsplit real setups, which never ask for the class, so that the
+    /* unsplit real setups without line stores, which never ask for the
+       class, so that the
        checks of the CPU files below start before the first scan */
     for (n = 256; n <= 512; n *= 2) {
         for (point = 1; point <= 2; ++point) {
             PFFFT_Setup* s;
             calls = 0;
             fail_at = point;
-            s = pffft_internal_new_setup(n, PFFFT_REAL, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_SPLIT);
+            s = pffft_internal_new_setup(n, PFFFT_REAL,
+                                         PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_NO_LINES);
             assert(!s && calls == point && live == 0);
             calls = 0;
             fail_at = 0;
-            s = pffft_internal_new_setup(n, PFFFT_REAL, PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_SPLIT);
+            s = pffft_internal_new_setup(n, PFFFT_REAL,
+                                         PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_NO_LINES);
             assert(s && calls == 2);
             pffft_destroy_setup(s);
             assert(live == 0);

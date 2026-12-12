@@ -447,6 +447,83 @@ static ALWAYS_INLINE(void)
 }
 
 #if !PF_INPLACE_CODELETS
+#if defined(PF_LINE_STORES) && PF_LINE_STORES
+/* PF_LINE_STORES (pffft_lines_tu.c): passf4 with each output stream
+   stored in whole 64-byte lines. An element is two vectors per stream,
+   half a line: a step does two elements (ido a multiple of 4, in vectors)
+   or, with one element per leg (ido == 2), two groups k, k + 1, whose
+   outputs follow each other (l1 even), and stores four consecutive vectors
+   into each stream. The arithmetic is passf4's, in the same order: the
+   same bits. Out of place only (ch never cc). */
+#define PASSF4_LINES_ELEM(c, w_i, twiddled, o)                                                                         \
+    {                                                                                                                  \
+        v4sf tr1 = VSUB(VLD(c, 0), VLD(c, 2 * ido + 0));                                                               \
+        v4sf tr2 = VADD(VLD(c, 0), VLD(c, 2 * ido + 0));                                                               \
+        v4sf ti1 = VSUB(VLD(c, 1), VLD(c, 2 * ido + 1));                                                               \
+        v4sf ti2 = VADD(VLD(c, 1), VLD(c, 2 * ido + 1));                                                               \
+        v4sf tr4 = VSUB(VLD(c, 3 * ido + 1), VLD(c, 1 * ido + 1));                                                     \
+        v4sf ti4 = VSUB(VLD(c, 1 * ido + 0), VLD(c, 3 * ido + 0));                                                     \
+        v4sf tr3 = VADD(VLD(c, ido + 0), VLD(c, 3 * ido + 0));                                                         \
+        v4sf ti3 = VADD(VLD(c, ido + 1), VLD(c, 3 * ido + 1));                                                         \
+        v4sf cr2, cr3, cr4, ci2, ci3, ci4;                                                                             \
+        (o)[0] = VADD(tr2, tr3);                                                                                       \
+        cr3 = VSUB(tr2, tr3);                                                                                          \
+        (o)[1] = VADD(ti2, ti3);                                                                                       \
+        ci3 = VSUB(ti2, ti3);                                                                                          \
+        cr2 = VADD_FSIGN(tr1, tr4, fsign);                                                                             \
+        cr4 = VSUB_FSIGN(tr1, tr4, fsign);                                                                             \
+        ci2 = VADD_FSIGN(ti1, ti4, fsign);                                                                             \
+        ci4 = VSUB_FSIGN(ti1, ti4, fsign);                                                                             \
+        if (twiddled) {                                                                                                \
+            VCPLXMUL_FSIGN(cr2, ci2, wa1[w_i], wa1[(w_i) + 1], fsign);                                                 \
+            VCPLXMUL_FSIGN(cr3, ci3, wa2[w_i], wa2[(w_i) + 1], fsign);                                                 \
+            VCPLXMUL_FSIGN(cr4, ci4, wa3[w_i], wa3[(w_i) + 1], fsign);                                                 \
+        }                                                                                                              \
+        (o)[2] = cr2;                                                                                                  \
+        (o)[3] = ci2;                                                                                                  \
+        (o)[4] = cr3;                                                                                                  \
+        (o)[5] = ci3;                                                                                                  \
+        (o)[6] = cr4;                                                                                                  \
+        (o)[7] = ci4;                                                                                                  \
+    }
+
+/* passf4_ps's body for ido % 4 == 0, or ido == 2 with l1 even */
+static ALWAYS_INLINE(void) passf4_lines_body(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch,
+                                             const float* wa1, const float* wa2, const float* wa3, float fsign) {
+    const int l1ido = l1 * ido;
+    v4sf o[8], q[8];
+    int i, j, k;
+    PF_LINES_COUNT(PFFFT_LINES_COUNT_PASSF4);
+    if (ido == 2) {
+        for (k = 0; k < l1ido; k += 2 * ido, ch += 2 * ido, cc += 8 * ido) {
+            PASSF4_LINES_ELEM(cc, 0, 0, o);
+            PASSF4_LINES_ELEM(cc + 4 * ido, 0, 0, q);
+            for (j = 0; j < 4; ++j) {
+                VST(ch, j * l1ido + 0, o[2 * j]);
+                VST(ch, j * l1ido + 1, o[2 * j + 1]);
+                VST(ch, j * l1ido + 2, q[2 * j]);
+                VST(ch, j * l1ido + 3, q[2 * j + 1]);
+            }
+        }
+        return;
+    }
+    for (k = 0; k < l1ido; k += ido, ch += ido, cc += 4 * ido) {
+        for (i = 0; i < ido - 1; i += 4) {
+            PASSF4_LINES_ELEM(cc + i, i, 1, o);
+            PASSF4_LINES_ELEM(cc + i + 2, i + 2, 1, q);
+            for (j = 0; j < 4; ++j) {
+                VST(ch, i + j * l1ido + 0, o[2 * j]);
+                VST(ch, i + j * l1ido + 1, o[2 * j + 1]);
+                VST(ch, i + j * l1ido + 2, q[2 * j]);
+                VST(ch, i + j * l1ido + 3, q[2 * j + 1]);
+            }
+        }
+    }
+}
+
+#undef PASSF4_LINES_ELEM
+#endif
+
 /* the four codelets as functions, for either direction */
 static NEVER_INLINE(void)
     passf2_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1, float fsign) {
@@ -460,6 +537,12 @@ static NEVER_INLINE(void) passf3_ps(int ido, int l1, const v4sf* RESTRICT cc, v4
 
 static NEVER_INLINE(void) passf4_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
                                     const float* wa2, const float* wa3, float fsign) {
+#if defined(PF_LINE_STORES) && PF_LINE_STORES
+    if (ido % 4 == 0 || (ido == 2 && l1 % 2 == 0)) {
+        PF_PASS_DIRECTIONS(fsign, passf4_lines_body, ido, l1, cc, ch, wa1, wa2, wa3);
+        return;
+    }
+#endif
     PF_PASS_DIRECTIONS(fsign, passf4_op_body, ido, l1, cc, ch, wa1, wa2, wa3);
 }
 
@@ -1126,10 +1209,134 @@ static ALWAYS_INLINE(void) radf4_groups(int ido, int l1, const v4sf* RESTRICT cc
     }
 }
 
+#if defined(PF_LINE_STORES) && PF_LINE_STORES
+/* PF_LINE_STORES (pffft_lines_tu.c): radf4_groups with each of a row's
+   four output blocks stored in whole 64-byte lines. With 16-byte vectors a
+   line is four vectors, two pairs: a step computes the pairs i and i + 2
+   and stores, into each block, a line made of them and a vector carried
+   from the step before (the first, s0[0], s2[0], s1[ido-1] and s3[ido-1],
+   from the DC terms), so that each line is written by consecutive stores;
+   radf4_groups fills a line over two steps, between stores to the other
+   three blocks, and the Cortex-A53 then reads the line from memory first.
+   The lines are aligned where ch is: the row's blocks are ido vectors
+   apart, ido a multiple of 4 (and at least 8). The arithmetic is that of
+   radf4_groups, in the same order: the same bits. */
+#define RADF4_LINES_PAIR(i_, o)                                                                                        \
+    {                                                                                                                  \
+        const int ip_ = (i_);                                                                                          \
+        v4sf cr2 = VLD(cc, stride + ip_ - 1), ci2 = VLD(cc, stride + ip_);                                             \
+        v4sf cr3 = VLD(cc, 2 * stride + ip_ - 1), ci3 = VLD(cc, 2 * stride + ip_);                                     \
+        v4sf cr4 = VLD(cc, 3 * stride + ip_ - 1), ci4 = VLD(cc, 3 * stride + ip_);                                     \
+        VCPLXMULCONJ(cr2, ci2, LD_PS1(wa1[ip_ - 2]), LD_PS1(wa1[ip_ - 1]));                                            \
+        VCPLXMULCONJ(cr3, ci3, LD_PS1(wa2[ip_ - 2]), LD_PS1(wa2[ip_ - 1]));                                            \
+        VCPLXMULCONJ(cr4, ci4, LD_PS1(wa3[ip_ - 2]), LD_PS1(wa3[ip_ - 1]));                                            \
+        v4sf sum_r = VADD(cr2, cr4), diff_i = VSUB(ci2, ci4);                                                          \
+        v4sf even_r = VADD(VLD(cc, ip_ - 1), cr3), odd_r = VSUB(VLD(cc, ip_ - 1), cr3);                                \
+        (o)[0] = VADD(sum_r, even_r);                                                                                  \
+        (o)[6] = VSUB(even_r, sum_r);                                                                                  \
+        (o)[2] = VADD(diff_i, odd_r);                                                                                  \
+        (o)[4] = VSUB(odd_r, diff_i);                                                                                  \
+        v4sf sum_i = VADD(ci2, ci4), diff_r = VSUB(cr4, cr2);                                                          \
+        v4sf even_i = VADD(VLD(cc, ip_), ci3), odd_i = VSUB(VLD(cc, ip_), ci3);                                        \
+        (o)[1] = VADD(sum_i, even_i);                                                                                  \
+        (o)[7] = VSUB(sum_i, even_i);                                                                                  \
+        (o)[3] = VADD(diff_r, odd_i);                                                                                  \
+        (o)[5] = VSUB(diff_r, odd_i);                                                                                  \
+    }
+
+static ALWAYS_INLINE(void) radf4_lines(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
+                                       const float* wa2, const float* wa3) {
+    static const float minus_hsqt2 = (float)-M_SQRT1_2;
+    const int stride = l1 * ido;
+    PF_LINES_COUNT(PFFFT_LINES_COUNT_RADF4);
+    for (int k = 0; k < l1; ++k, cc += ido, ch += 4 * ido) {
+        v4sf* RESTRICT s0 = ch;
+        v4sf* RESTRICT s1 = ch + ido;
+        v4sf* RESTRICT s2 = ch + 2 * ido;
+        v4sf* RESTRICT s3 = ch + 3 * ido;
+        /* o, q: the pairs of a step, in the order of the stores of
+           radf4_groups: s0[i-1], s0[i], s2[i-1], s2[i], s1[ic-1], s1[ic],
+           s3[ic-1], s3[ic] (ic = ido - i); x: the carried vectors */
+        v4sf o[8], q[8], x0, x1, x2, x3, y0, y1, y2, y3;
+        int i;
+        {
+            v4sf a0 = VLD(cc, 0), a1 = VLD(cc, stride), a2 = VLD(cc, 2 * stride), a3 = VLD(cc, 3 * stride);
+            v4sf tr1 = VADD(a1, a3), tr2 = VADD(a0, a2);
+            x0 = VADD(tr1, tr2);
+            x1 = VSUB(a0, a2);
+            x2 = VSUB(a3, a1);
+            x3 = VSUB(tr2, tr1);
+        }
+        /* the lines s0[i-2 .. i+1], s2[i-2 .. i+1], s1[ic-2 .. ic+1] and
+           s3[ic-2 .. ic+1] */
+        for (i = 2; i < ido - 2; i += 4) {
+            const int ic = ido - i;
+            RADF4_LINES_PAIR(i, o);
+            RADF4_LINES_PAIR(i + 2, q);
+            VST(s0, i - 2, x0);
+            VST(s0, i - 1, o[0]);
+            VST(s0, i, o[1]);
+            VST(s0, i + 1, q[0]);
+            x0 = q[1];
+            VST(s2, i - 2, x2);
+            VST(s2, i - 1, o[2]);
+            VST(s2, i, o[3]);
+            VST(s2, i + 1, q[2]);
+            x2 = q[3];
+            VST(s1, ic - 2, q[5]);
+            VST(s1, ic - 1, o[4]);
+            VST(s1, ic, o[5]);
+            VST(s1, ic + 1, x1);
+            x1 = q[4];
+            VST(s3, ic - 2, q[7]);
+            VST(s3, ic - 1, o[6]);
+            VST(s3, ic, o[7]);
+            VST(s3, ic + 1, x3);
+            x3 = q[6];
+        }
+        /* the pair ido - 2 and the Nyquist terms, the last lines */
+        RADF4_LINES_PAIR(ido - 2, o);
+        {
+            v4sf a = VLD(cc, ido - 1 + stride), b = VLD(cc, ido - 1 + 3 * stride);
+            v4sf c = VLD(cc, ido - 1), d = VLD(cc, ido - 1 + 2 * stride);
+            v4sf ti = SVMUL(minus_hsqt2, VADD(a, b)), tr = SVMUL(minus_hsqt2, VSUB(b, a));
+            y0 = VADD(tr, c);
+            y2 = VSUB(c, tr);
+            y1 = VSUB(ti, d);
+            y3 = VADD(ti, d);
+        }
+        VST(s0, ido - 4, x0);
+        VST(s0, ido - 3, o[0]);
+        VST(s0, ido - 2, o[1]);
+        VST(s0, ido - 1, y0);
+        VST(s2, ido - 4, x2);
+        VST(s2, ido - 3, o[2]);
+        VST(s2, ido - 2, o[3]);
+        VST(s2, ido - 1, y2);
+        VST(s1, 0, y1);
+        VST(s1, 1, o[4]);
+        VST(s1, 2, o[5]);
+        VST(s1, 3, x1);
+        VST(s3, 0, y3);
+        VST(s3, 1, o[6]);
+        VST(s3, 2, o[7]);
+        VST(s3, 3, x3);
+    }
+}
+
+#undef RADF4_LINES_PAIR
+#endif
+
 /* Specialize the twiddle-free case and the two short legs with a single
    interior pair. The compiler can hoist their twiddles out of the group loop. */
 static NEVER_INLINE(void) radf4_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
                                    const float* wa2, const float* wa3) {
+#if defined(PF_LINE_STORES) && PF_LINE_STORES
+    if (ido % 4 == 0 && ido >= 8) {
+        radf4_lines(ido, l1, cc, ch, wa1, wa2, wa3);
+        return;
+    }
+#endif
     if (ido == 1) {
         radf4_groups(1, l1, cc, ch, wa1, wa2, wa3);
         return;
@@ -1208,8 +1415,123 @@ static ALWAYS_INLINE(void) radb4_groups(int ido, int l1, const v4sf* RESTRICT cc
     }
 }
 
+#if defined(PF_LINE_STORES) && PF_LINE_STORES
+/* radb4_groups with whole-line stores, as radf4_lines: the four output
+   blocks of a row are stride apart and fill from the front */
+#define RADB4_LINES_PAIR(i_, o)                                                                                        \
+    {                                                                                                                  \
+        const int ip_ = (i_);                                                                                          \
+        v4sf r0 = VLD(cc, ip_ - 1), r1 = VLD(cc, 2 * ido - ip_ - 1);                                                   \
+        v4sf r2 = VLD(cc, 2 * ido + ip_ - 1), r3 = VLD(cc, 4 * ido - ip_ - 1);                                         \
+        v4sf i0 = VLD(cc, ip_), i1 = VLD(cc, 2 * ido - ip_);                                                           \
+        v4sf i2 = VLD(cc, 2 * ido + ip_), i3 = VLD(cc, 4 * ido - ip_);                                                 \
+        v4sf tr1 = VSUB(r0, r3), tr2 = VADD(r0, r3);                                                                   \
+        v4sf tr3 = VADD(r2, r1), ti4 = VSUB(r2, r1);                                                                   \
+        v4sf ti1 = VADD(i0, i3), ti2 = VSUB(i0, i3);                                                                   \
+        v4sf tr4 = VADD(i2, i1), ti3 = VSUB(i2, i1);                                                                   \
+        (o)[0] = VADD(tr2, tr3);                                                                                       \
+        (o)[1] = VADD(ti2, ti3);                                                                                       \
+        v4sf cr2 = VSUB(tr1, tr4), ci2 = VADD(ti1, ti4);                                                               \
+        v4sf cr3 = VSUB(tr2, tr3), ci3 = VSUB(ti2, ti3);                                                               \
+        v4sf cr4 = VADD(tr1, tr4), ci4 = VSUB(ti1, ti4);                                                               \
+        VCPLXMUL(cr2, ci2, LD_PS1(wa1[ip_ - 2]), LD_PS1(wa1[ip_ - 1]));                                                \
+        (o)[2] = cr2;                                                                                                  \
+        (o)[3] = ci2;                                                                                                  \
+        VCPLXMUL(cr3, ci3, LD_PS1(wa2[ip_ - 2]), LD_PS1(wa2[ip_ - 1]));                                                \
+        (o)[4] = cr3;                                                                                                  \
+        (o)[5] = ci3;                                                                                                  \
+        VCPLXMUL(cr4, ci4, LD_PS1(wa3[ip_ - 2]), LD_PS1(wa3[ip_ - 1]));                                                \
+        (o)[6] = cr4;                                                                                                  \
+        (o)[7] = ci4;                                                                                                  \
+    }
+
+static ALWAYS_INLINE(void) radb4_lines(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
+                                       const float* wa2, const float* wa3) {
+    static const float minus_sqrt2 = (float)-M_SQRT2, two = 2.f;
+    const int stride = l1 * ido;
+    PF_LINES_COUNT(PFFFT_LINES_COUNT_RADB4);
+    for (int k = 0; k < l1; ++k, cc += 4 * ido, ch += ido) {
+        v4sf* RESTRICT s0 = ch;
+        v4sf* RESTRICT s1 = ch + stride;
+        v4sf* RESTRICT s2 = ch + 2 * stride;
+        v4sf* RESTRICT s3 = ch + 3 * stride;
+        /* o, q: a pair's outputs, two per block in block order */
+        v4sf o[8], q[8], x0, x1, x2, x3, y0, y1, y2, y3;
+        int i;
+        {
+            v4sf a = VLD(cc, 0), b = VLD(cc, 4 * ido - 1);
+            v4sf c = SVMUL(two, VLD(cc, 2 * ido)), d = SVMUL(two, VLD(cc, 2 * ido - 1));
+            v4sf sum = VADD(a, b), diff = VSUB(a, b);
+            x0 = VADD(sum, d);
+            x1 = VSUB(diff, c);
+            x2 = VSUB(sum, d);
+            x3 = VADD(diff, c);
+        }
+        for (i = 2; i < ido - 2; i += 4) {
+            RADB4_LINES_PAIR(i, o);
+            RADB4_LINES_PAIR(i + 2, q);
+            VST(s0, i - 2, x0);
+            VST(s0, i - 1, o[0]);
+            VST(s0, i, o[1]);
+            VST(s0, i + 1, q[0]);
+            x0 = q[1];
+            VST(s1, i - 2, x1);
+            VST(s1, i - 1, o[2]);
+            VST(s1, i, o[3]);
+            VST(s1, i + 1, q[2]);
+            x1 = q[3];
+            VST(s2, i - 2, x2);
+            VST(s2, i - 1, o[4]);
+            VST(s2, i, o[5]);
+            VST(s2, i + 1, q[4]);
+            x2 = q[5];
+            VST(s3, i - 2, x3);
+            VST(s3, i - 1, o[6]);
+            VST(s3, i, o[7]);
+            VST(s3, i + 1, q[6]);
+            x3 = q[7];
+        }
+        RADB4_LINES_PAIR(ido - 2, o);
+        {
+            v4sf r1 = VLD(cc, ido - 1), r3 = VLD(cc, 3 * ido - 1);
+            v4sf i1 = VLD(cc, ido), i3 = VLD(cc, 3 * ido);
+            v4sf tr1 = VSUB(r1, r3), tr2 = VADD(r1, r3);
+            v4sf ti1 = VADD(i3, i1), ti2 = VSUB(i3, i1);
+            y0 = VADD(tr2, tr2);
+            y1 = SVMUL(minus_sqrt2, VSUB(ti1, tr1));
+            y2 = VADD(ti2, ti2);
+            y3 = SVMUL(minus_sqrt2, VADD(ti1, tr1));
+        }
+        VST(s0, ido - 4, x0);
+        VST(s0, ido - 3, o[0]);
+        VST(s0, ido - 2, o[1]);
+        VST(s0, ido - 1, y0);
+        VST(s1, ido - 4, x1);
+        VST(s1, ido - 3, o[2]);
+        VST(s1, ido - 2, o[3]);
+        VST(s1, ido - 1, y1);
+        VST(s2, ido - 4, x2);
+        VST(s2, ido - 3, o[4]);
+        VST(s2, ido - 2, o[5]);
+        VST(s2, ido - 1, y2);
+        VST(s3, ido - 4, x3);
+        VST(s3, ido - 3, o[6]);
+        VST(s3, ido - 2, o[7]);
+        VST(s3, ido - 1, y3);
+    }
+}
+
+#undef RADB4_LINES_PAIR
+#endif
+
 static NEVER_INLINE(void) radb4_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
                                    const float* wa2, const float* wa3) {
+#if defined(PF_LINE_STORES) && PF_LINE_STORES
+    if (ido % 4 == 0 && ido >= 8) {
+        radb4_lines(ido, l1, cc, ch, wa1, wa2, wa3);
+        return;
+    }
+#endif
     if (ido == 1) {
         radb4_groups(1, l1, cc, ch, wa1, wa2, wa3);
         return;
@@ -2003,6 +2325,7 @@ rfftb_split_ps(int n, v4sf* a, v4sf* b, const float* wa, const int* ifac, int le
 }
 #endif /* PFFFT_SPLIT && (SIMD_SZ == 4) */
 
+#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
 static int
 decompose(int n, int* ifac, const int* ntryh) {
     int nl = n, nf = 0, i, j = 0;
@@ -2031,6 +2354,7 @@ decompose(int n, int* ifac, const int* ntryh) {
     ifac[1] = nf;
     return nf;
 }
+#endif
 
 /*
   cos and sin of 2*pi*m/n for 0 <= m < n. The angle is reduced exactly in
@@ -2067,6 +2391,7 @@ decompose(int n, int* ifac, const int* ntryh) {
 #if PF_TWIDDLE_DOUBLE
 #include <fenv.h>
 #endif
+#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
 static void
 twiddle_cos_sin(int m, int n, float* c, float* s) {
     const long double pi_2 = 1.570796326794896619231321691639751442L;
@@ -2141,6 +2466,7 @@ twiddle_cos_sin(int m, int n, float* c, float* s) {
     *c = (float)cx;
     *s = (float)sx;
 }
+#endif
 
 #if PFFFT_TERMINAL_RADIX8
 /*
@@ -2186,6 +2512,7 @@ twiddle_cos_sin(int m, int n, float* c, float* s) {
   which is what rffti1_ps fills. A list without a 4 (one lane only:
   2, 3..., 5...) takes the radix-6 merge too.
 */
+#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
 static int
 terminal_merge_plan(int* ifac, int radix6) {
     int nf = ifac[1], j = 3, k, merged = 6;
@@ -2216,10 +2543,12 @@ terminal_merge_plan(int* ifac, int radix6) {
     ifac[1] = --nf;
     return nf;
 }
+#endif
 #endif /* PFFFT_TERMINAL_RADIX8 */
 
 /* the factors of the real plan of n vectors of 'lanes' floats, as
    rffti1_ps stores them in ifac; returns their number */
+#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
 static int
 rffti1_factors(int n, int lanes, int* ifac) {
     static const int ntryh[] = {4, 2, 3, 5, 0};
@@ -2262,9 +2591,11 @@ rffti1_ps(int n, float* wa, int* ifac) {
         l1 = l2;
     }
 } /* rffti1 */
+#endif
 
 /* the factors of the complex plan of n, as cffti1_ps stores them in ifac;
    returns their number */
+#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
 static int
 cffti1_factors(int n, int* ifac) {
 #if PFFFT_TERMINAL_RADIX8
@@ -2335,6 +2666,7 @@ cffti1_ps(int n, float* wa, int* ifac) {
         l1 = l2;
     }
 } /* cffti1 */
+#endif
 
 #ifndef PF_FUSED_LAYOUT /* superseded by cfftf1_il_ps / cfftf1_tail_ol_ps below */
 static v4sf*
@@ -3062,6 +3394,7 @@ cfftf1_il_ps(int n, const v4sf* input, v4sf* work1, v4sf* work2, const float* wa
 /* Whether the plan in ifac of a transform runs its first 'top' passes
    depth first (top: 1 with 4 lanes, 2 with 8, see above): they have to be
    radix-4 passes, and two more passes make the smallest leaf. */
+#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
 static int
 cfft_df_top(const int* ifac, int top) {
     int k;
@@ -3105,6 +3438,7 @@ cfft_df_rev(int* rev, int regions) {
         rev[J] = r;
     }
 }
+#endif
 
 /*
   passb4_dit: the radix-4 decimation-in-time pass of the backward transform

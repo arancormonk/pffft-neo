@@ -56,6 +56,18 @@ PFFFT_EXPORT int validate_pffft_simd_ex(FILE* out);
 #define PFFFT_BACKEND_SPLIT         0x1000
 #define PFFFT_BACKEND_NO_SPLIT      0x2000
 
+/* added to a backend: whether the transforms of a native setup store each
+   output stream of the radix-4 passes and of the ordered complex finalize
+   in whole 64-byte lines (PFFFT_LINES, pffft_impl.h), which
+   pffft_new_setup() picks from the Arm CPU class and the transform size
+   where the build has those passes (Linux AArch64, NEON).
+   PFFFT_BACKEND_LINES gives a setup them at any size and on any CPU,
+   PFFFT_BACKEND_NO_LINES never. A transform takes them only when its
+   output and work buffers are 64-byte aligned (or work is NULL). No effect
+   on the results, nor in builds without them. */
+#define PFFFT_BACKEND_LINES         0x10000
+#define PFFFT_BACKEND_NO_LINES      0x20000
+
 /*
   pffft_new_setup() with a forced backend. PFFFT_BACKEND_W8 ignores the
   CPU-model and size tables (but not the instruction-set checks) so tests
@@ -106,6 +118,47 @@ PFFFT_EXPORT int pffft_internal_arm_class(void);
    pffft_cpu_arm.h), else 0, scanning as pffft_internal_arm_class() does;
    -1 in builds without the Arm CPU probe */
 PFFFT_EXPORT int pffft_internal_arm_only_a53(void);
+
+/* 1 if the transforms of setup take the line-store passes
+   (PFFFT_BACKEND_LINES) for 64-byte-aligned buffers, else 0 */
+PFFFT_EXPORT int pffft_internal_line_stores(const PFFFT_Setup* setup);
+
+/* 1 if the build has the line-store passes (PFFFT_LINES), else 0 */
+PFFFT_EXPORT int pffft_internal_has_line_stores(void);
+
+/* 1 if a transform of setup, a native setup, runs in some mode a pass or
+   a finalize that has a line-store form, on its schedule: the condition
+   of the line stores besides the thresholds (pffft_lines_eligible() in
+   pffft_impl.h); else 0, and -1 in builds without the line-store passes */
+PFFFT_EXPORT int pffft_internal_lines_eligible(const PFFFT_Setup* setup);
+
+/* The line-store thresholds the library was built with
+   (pffft_pass_config.h), for tests that mirror its choice: the smallest
+   array (bytes) whose setups take the line stores, for a transform on
+   systems of only Cortex-A53 cores (only_a53) or on others, all ones for
+   none (PFFFT_LINES_NEVER, and builds without them); and the smallest
+   complex array whose ordered finalize stores whole lines. */
+PFFFT_EXPORT unsigned long long pffft_internal_lines_min_bytes(pffft_transform_t transform, int only_a53);
+PFFFT_EXPORT unsigned long long pffft_internal_lines_finalize_min_bytes(void);
+
+/* Counters of the line-store transforms, in builds with PFFFT_TEST_HOOKS
+   (the instrumented library of the tests; never in the library itself),
+   counted in all threads; 0 elsewhere. PFFFT_LINES_COUNT_CALLS: the
+   transforms that took the line-store passes with a 64-byte-aligned
+   scratch buffer (given or their own), ..._MISALIGNED: with another one
+   (must stay 0); ..._RADF4, _RADB4, _PASSF4: calls of the line-store forms
+   of those passes; ..._FINALIZE: ordered complex finalizes that stored
+   two blocks at a time. pffft_internal_line_store_hooks(): 1 in builds
+   that count. */
+#define PFFFT_LINES_COUNT_CALLS      0
+#define PFFFT_LINES_COUNT_MISALIGNED 1
+#define PFFFT_LINES_COUNT_RADF4      2
+#define PFFFT_LINES_COUNT_RADB4      3
+#define PFFFT_LINES_COUNT_PASSF4     4
+#define PFFFT_LINES_COUNT_FINALIZE   5
+#define PFFFT_LINES_COUNTERS         6
+PFFFT_EXPORT unsigned long pffft_internal_line_store_calls(int counter);
+PFFFT_EXPORT int pffft_internal_line_store_hooks(void);
 
 #ifdef __cplusplus
 }
