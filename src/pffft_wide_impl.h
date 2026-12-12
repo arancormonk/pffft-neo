@@ -130,111 +130,11 @@ typedef __m256 pffft_v8sf __attribute__((aligned(16)));
 #undef VLD
 #undef VST
 /* p[i]: the API promises 16-byte aligned buffers only */
-#define VLD(p, i)               _mm256_loadu_ps((const float*)((p) + (i)))
-#define VST(p, i, v)            _mm256_storeu_ps((float*)((p) + (i)), (v))
+#define VLD(p, i)      _mm256_loadu_ps((const float*)((p) + (i)))
+#define VST(p, i, v)   _mm256_storeu_ps((float*)((p) + (i)), (v))
 
-#define passf2_ps               pffft_w8_passf2_ps
-#define passf3_ps               pffft_w8_passf3_ps
-#define passf4_ps               pffft_w8_passf4_ps
-#define passf5_ps               pffft_w8_passf5_ps
-#define passf8_ps               pffft_w8_passf8_ps
-#define passf6_ps               pffft_w8_passf6_ps
-#define passf2_op_body          pffft_w8_passf2_op_body
-#define passf3_op_body          pffft_w8_passf3_op_body
-#define passf4_op_body          pffft_w8_passf4_op_body
-#define passf5_op_body          pffft_w8_passf5_op_body
-#define passf8_op_body          pffft_w8_passf8_op_body
-#define radf2_ps                pffft_w8_radf2_ps
-#define radb2_ps                pffft_w8_radb2_ps
-#define radf3_dc                pffft_w8_radf3_dc
-#define radf3_rows              pffft_w8_radf3_rows
-#define radf3_ps                pffft_w8_radf3_ps
-#define radb3_dc                pffft_w8_radb3_dc
-#define radb3_rows              pffft_w8_radb3_rows
-#define radb3_ps                pffft_w8_radb3_ps
-#define radf4_groups            pffft_w8_radf4_groups
-#define radf4_ps                pffft_w8_radf4_ps
-#define radb4_groups            pffft_w8_radb4_groups
-#define radb4_ps                pffft_w8_radb4_ps
-#define radf5_dc                pffft_w8_radf5_dc
-#define radf5_rows              pffft_w8_radf5_rows
-#define radf5_ps                pffft_w8_radf5_ps
-#define radb5_dc                pffft_w8_radb5_dc
-#define radb5_rows              pffft_w8_radb5_rows
-#define radb5_ps                pffft_w8_radb5_ps
-#define radf6_ps                pffft_w8_radf6_ps
-#define radb6_ps                pffft_w8_radb6_ps
-#define radf8_ps                pffft_w8_radf8_ps
-#define radb8_ps                pffft_w8_radb8_ps
-#define rfftf1_ps               pffft_w8_rfftf1_ps
-#define rfftb1_ps               pffft_w8_rfftb1_ps
-#define decompose               pffft_w8_decompose
-#define twiddle_cos_sin         pffft_w8_twiddle_cos_sin
-#define terminal_merge_plan     pffft_w8_terminal_merge_plan
-#define rffti1_ps               pffft_w8_rffti1_ps
-#define rffti1_factors          pffft_w8_rffti1_factors
-#define cffti1_ps               pffft_w8_cffti1_ps
-#define cffti1_factors          pffft_w8_cffti1_factors
-#define cfft_df_top             pffft_w8_cfft_df_top
-#define cfft_df_deep            pffft_w8_cfft_df_deep
-#define cfft_df_rev             pffft_w8_cfft_df_rev
-#define passb4_dit_body         pffft_w8_passb4_dit_body
-#define passb4_dit_ip_ps        pffft_w8_passb4_dit_ip_ps
-#define passb4_dit_op_ps        pffft_w8_passb4_dit_op_ps
-#define passb4_dit_ol_ps        pffft_w8_passb4_dit_ol_ps
-#define cfft_df_leaf_ps         pffft_w8_cfft_df_leaf_ps
-#define cfft_df_forward_ps      pffft_w8_cfft_df_forward_ps
-#define cfft_df_backward_ps     pffft_w8_cfft_df_backward_ps
-#define cfftf1_df_natural_ps    pffft_w8_cfftf1_df_natural_ps
-#define cfftb1_df_natural_ps    pffft_w8_cfftb1_df_natural_ps
-#define cfftf1_df_slices_ps     pffft_w8_cfftf1_df_slices_ps
-#define cfftb1_df_slices_ps     pffft_w8_cfftb1_df_slices_ps
-#define cfftf1_df_ps            pffft_w8_cfftf1_df_ps
-#define cfftb1_df_ps            pffft_w8_cfftb1_df_ps
-#define cfftf1_il_ps            pffft_w8_cfftf1_il_ps
-#define cfftf1_tail_ps          pffft_w8_cfftf1_tail_ps
-#define cfftf1_tail_ol_ps       pffft_w8_cfftf1_tail_ol_ps
-#define cfftf1_passes_ps        pffft_w8_cfftf1_passes_ps
-#define passf2_il_ps            pffft_w8_passf2_il_ps
-#define passf3_il_ps            pffft_w8_passf3_il_ps
-#define passf4_il_ps            pffft_w8_passf4_il_ps
-#define passf5_il_ps            pffft_w8_passf5_il_ps
-#define passf2_il_op_body       pffft_w8_passf2_il_op_body
-#define passf3_il_op_body       pffft_w8_passf3_il_op_body
-#define passf4_il_op_body       pffft_w8_passf4_il_op_body
-#define passf5_il_op_body       pffft_w8_passf5_il_op_body
-#define passf4_ol_body          pffft_w8_passf4_ol_body
-#define passf4_ol_ps            pffft_w8_passf4_ol_ps
-#define passf8_ol_ps            pffft_w8_passf8_ol_ps
-#define passf6_ol_ps            pffft_w8_passf6_ol_ps
-#define passf4_il_butterfly     pffft_w8_passf4_il_butterfly
-#define passf2_body             pffft_w8_passf2_body
-#define passf2_ip_ps            pffft_w8_passf2_ip_ps
-#define passf2_il_body          pffft_w8_passf2_il_body
-#define passf2_il_ip_ps         pffft_w8_passf2_il_ip_ps
-#define passf3_body             pffft_w8_passf3_body
-#define passf3_ip_ps            pffft_w8_passf3_ip_ps
-#define passf3_il_body          pffft_w8_passf3_il_body
-#define passf3_il_ip_ps         pffft_w8_passf3_il_ip_ps
-#define passf4_body             pffft_w8_passf4_body
-#define passf4_ip_ps            pffft_w8_passf4_ip_ps
-#define passf4_il_body          pffft_w8_passf4_il_body
-#define passf4_il_ip_ps         pffft_w8_passf4_il_ip_ps
-#define passf5_body             pffft_w8_passf5_body
-#define passf5_ip_ps            pffft_w8_passf5_ip_ps
-#define passf5_il_body          pffft_w8_passf5_il_body
-#define passf5_il_ip_ps         pffft_w8_passf5_il_ip_ps
-#define split_block_plan        pffft_w8_split_block_plan
-#define rfft_split_deinterleave pffft_w8_rfft_split_deinterleave
-#define rfft_split_interleave   pffft_w8_rfft_split_interleave
-#define radf_split_ps           pffft_w8_radf_split_ps
-#define radb_split_ps           pffft_w8_radb_split_ps
-#define rfftf_split_ps          pffft_w8_rfftf_split_ps
-#define rfftb_split2_ps         pffft_w8_rfftb_split2_ps
-#define rfftb_split1_ps         pffft_w8_rfftb_split1_ps
-#define rfftf_split2_ps         pffft_w8_rfftf_split2_ps
-#define rfftf_split1_ps         pffft_w8_rfftf_split1_ps
-#define rfftb_split_ps          pffft_w8_rfftb_split_ps
+#define PF_PASS_PREFIX pffft_w8_
+#include "pffft_pass_names.h"
 
 /* [r0 i0 r1 i1 r2 i2 r3 i3], [r4 i4 .. r7 i7] <-> [r0 .. r7], [i0 .. i7] */
 #define W8_INTERLEAVE2(in1, in2, out1, out2)                                                                           \
