@@ -746,11 +746,12 @@ test_prefetch_size(int N, int cplx) {
         transform_fn fn = ord ? pffft_transform_ordered : pffft_transform;
         for (dir = 0; dir < 2; ++dir) {
             const pffft_direction_t d = dir ? PFFFT_BACKWARD : PFFFT_FORWARD;
-            for (inplace = 0; inplace < 2; ++inplace) {
-                /* the prefetching side with scratch on the stack where that
-                   is small */
-                float* won = nf <= 16384 ? NULL : work;
-                if (inplace) {
+            /* the prefetching side with the caller's work buffer and (where
+               that is small) with scratch on the stack; in place and not */
+            const int variants = nf <= 16384 ? 4 : 2;
+            for (inplace = 0; inplace < variants; ++inplace) {
+                float* won = (inplace & 2) ? NULL : work;
+                if (inplace & 1) {
                     memcpy(y, x, sizeof(float) * (size_t)nf);
                     memcpy(z, x, sizeof(float) * (size_t)nf);
                     fn(on, y, y, won, d);
@@ -760,7 +761,7 @@ test_prefetch_size(int N, int cplx) {
                     fn(off, x, z, work, d);
                 }
                 if (!same_bits(y, z, nf)) {
-                    report_failure("prefetching passes change the bits", N, cplx, 4 * ord + 2 * dir + inplace);
+                    report_failure("prefetching passes change the bits", N, cplx, 8 * ord + 4 * dir + inplace);
                 }
             }
         }
