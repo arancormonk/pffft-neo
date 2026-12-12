@@ -20,7 +20,8 @@ for config in plain zero-regs; do
   build="$top/$config"
   cmake -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS="$flags" -DCMAKE_EXE_LINKER_FLAGS=-static
-  cmake --build "$build" --parallel --target test_pffft_float test_pffft_accuracy_float
+  cmake --build "$build" --parallel --target test_pffft_float test_pffft_accuracy_float \
+    test_struct_buffers test_struct_buffers_scalar4
   ctest --test-dir "$build" -R '^check_isa_baseline$' --output-on-failure --no-tests=error
 
   cd "$build/tests"
@@ -38,6 +39,16 @@ for config in plain zero-regs; do
     if ! grep -F "$expected" "$log"; then
       echo "Unexpected backend on $cpu ($config)"
       tail -10 "$log"
+      exit 1
+    fi
+    # Buffers in the caller's structs: the build's backend (on Haswell it
+    # must include the 8-lane cases), and the four-lane scalar code.
+    sb_log="$build/$cpu-struct-buffers.log"
+    require=0
+    if [[ $cpu == Haswell ]]; then require=1; fi
+    if ! PFFFT_TEST_REQUIRE_WIDE=$require "$qemu" -cpu "$cpu" ./test_struct_buffers > "$sb_log" 2>&1 ||
+      ! "$qemu" -cpu "$cpu" ./test_struct_buffers_scalar4 >> "$sb_log" 2>&1; then
+      tail -20 "$sb_log"
       exit 1
     fi
     echo "Passed $cpu ($config)"

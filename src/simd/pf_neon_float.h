@@ -57,7 +57,7 @@ typedef float32x4_t v4sf;
 #define SIMD_SZ         4
 #define PFFFT_SIMD_NEON 1 /* this backend is the one selected */
 
-typedef union v4sf_union {
+typedef union PF_MAY_ALIAS v4sf_union {
     v4sf v;
     float f[SIMD_SZ];
 } v4sf_union;

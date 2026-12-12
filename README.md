@@ -28,6 +28,12 @@ Clang-tidy reports integer index widening for review because the FFT kernels
 use bounded 32-bit indices. The project's promoted diagnostics fail the quality
 check.
 
+`test_struct_buffers` compiles the library into the test, so that the
+compiler sees the library together with callers whose buffers are members
+of their structs. Its link-time-optimization variants (`_lto`) are built
+only in a top-level GCC build with a single-configuration generator, a
+build type, no CMake unity build, and a linker for GCC's LTO objects.
+
 For the Linux ASan and UBSan checks, run the following with Clang and Ninja.
 The ordinary build owns the instruction-set audit of the compiled library.
 The sanitizer preset still runs the audit's assembly fixtures. The library

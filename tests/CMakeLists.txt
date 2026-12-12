@@ -83,6 +83,109 @@ if(TARGET pffft_wide_object)
 endif()
 add_test(NAME test_pffft_passes_float COMMAND test_pffft_passes_float)
 
+# Buffers in the caller's structs, with the library compiled together with
+# the caller (test_struct_buffers.c): included into the test (unity) with
+# every compiler, and linked with link-time optimization with GCC, the
+# compiler that miscompiled these callers. The _scalar4 targets compile the
+# four-lane scalar code whatever the build selects, so that every job runs
+# it; the others compile the build's own backend, with the library's
+# definitions and options (pffft_struct_buffers_test(), CMakeLists.txt).
+foreach(variant IN ITEMS "" _scalar4)
+    add_executable(
+        test_struct_buffers${variant}
+        test_struct_buffers.c
+        ../src/pffft_common.c
+    )
+    target_compile_definitions(test_struct_buffers${variant} PRIVATE T_UNITY=1)
+    if(variant STREQUAL "_scalar4")
+        pffft_struct_buffers_test(test_struct_buffers${variant} ON)
+    else()
+        pffft_struct_buffers_test(test_struct_buffers${variant} OFF)
+    endif()
+endforeach()
+
+# Only in the one case the build can vouch for: this project built on its
+# own (a parent project's options, such as -fno-lto, would apply to the
+# targets too), a single-configuration generator with CMAKE_BUILD_TYPE set,
+# GCC, no CMake unity build (which would merge the test with the library
+# sources), and an executable of two LTO objects that links with that
+# configuration's compiler and linker flags and linker type (LLD, for one,
+# cannot read GCC's LTO objects). Elsewhere the targets are left out; the
+# unity targets above test the same cases in every build.
+get_property(pffft_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+set(pffft_lto_links FALSE)
+if(
+    CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR
+    AND NOT pffft_multi_config
+    AND CMAKE_BUILD_TYPE
+    AND CMAKE_C_COMPILER_ID STREQUAL "GNU"
+    AND CMAKE_C_COMPILE_OPTIONS_IPO
+    AND NOT CMAKE_UNITY_BUILD
+)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" pffft_config)
+    set(pffft_lto_probe "${CMAKE_CURRENT_BINARY_DIR}/lto_probe")
+    file(
+        WRITE "${pffft_lto_probe}/main.c"
+        "int pffft_lto_probe_value(void);\nint main(void) { return pffft_lto_probe_value(); }\n"
+    )
+    file(
+        WRITE "${pffft_lto_probe}/value.c"
+        "int pffft_lto_probe_value(void);\nint pffft_lto_probe_value(void) { return 0; }\n"
+    )
+    # an executable, built in this configuration (its CMAKE_C_FLAGS_<CONFIG>
+    # reach compile and link, as for the targets) with CMake's own IPO
+    set(pffft_saved_target_type "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
+    set(pffft_saved_configuration "${CMAKE_TRY_COMPILE_CONFIGURATION}")
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+    set(CMAKE_TRY_COMPILE_CONFIGURATION "${CMAKE_BUILD_TYPE}")
+    try_compile(
+        pffft_lto_links
+        "${pffft_lto_probe}/build"
+        SOURCES "${pffft_lto_probe}/main.c" "${pffft_lto_probe}/value.c"
+        CMAKE_FLAGS
+            "-DCMAKE_LINKER_TYPE=${CMAKE_LINKER_TYPE}"
+            "-DCMAKE_EXE_LINKER_FLAGS_${pffft_config}=${CMAKE_EXE_LINKER_FLAGS_${pffft_config}}"
+            "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON"
+        OUTPUT_VARIABLE pffft_lto_output
+    )
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE "${pffft_saved_target_type}")
+    set(CMAKE_TRY_COMPILE_CONFIGURATION "${pffft_saved_configuration}")
+    # the check must have compiled with LTO, or it proves nothing
+    if(pffft_lto_links AND NOT pffft_lto_output MATCHES "-flto")
+        set(pffft_lto_links FALSE)
+    endif()
+endif()
+if(pffft_lto_links)
+    foreach(variant IN ITEMS "" _scalar4)
+        set(target test_struct_buffers${variant}_lto)
+        add_executable(
+            ${target}
+            test_struct_buffers.c
+            ../src/pffft.c
+            ../src/pffft_common.c
+        )
+        # on whatever CMAKE_INTERPROCEDURAL_OPTIMIZATION_<CONFIG> says:
+        # without LTO these tests would pass without testing anything
+        set_target_properties(
+            ${target}
+            PROPERTIES
+                INTERPROCEDURAL_OPTIMIZATION ON
+                INTERPROCEDURAL_OPTIMIZATION_${pffft_config} ON
+                UNITY_BUILD OFF
+        )
+        if(variant STREQUAL "_scalar4")
+            pffft_struct_buffers_test(${target} ON)
+        else()
+            pffft_struct_buffers_test(${target} OFF)
+        endif()
+    endforeach()
+else()
+    message(
+        STATUS
+        "test_struct_buffers*_lto: left out (they need a top-level single-configuration GCC build with a build type, no unity build, and a linker for GCC's LTO objects)"
+    )
+endif()
+
 # twiddle_cos_sin() in every rounding mode (test_pffft_passes.c --twiddles):
 # the same source with floating-point semantics that keep the rounding mode
 # set at run time, where the compiler supports them for the target with

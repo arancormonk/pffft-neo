@@ -41,7 +41,7 @@
 */
 
 #if !defined(SIMD_SZ) && defined(PFFFT_SCALVEC_ENABLED)
-typedef struct {
+typedef struct PF_MAY_ALIAS {
     vsfscalar a;
     vsfscalar b;
     vsfscalar c;
@@ -50,7 +50,7 @@ typedef struct {
 
 #define SIMD_SZ 4
 
-typedef union v4sf_union {
+typedef union PF_MAY_ALIAS v4sf_union {
     v4sf v;
     vsfscalar f[SIMD_SZ];
 } v4sf_union;
@@ -160,7 +160,7 @@ typedef vsfscalar v4sf;
 
 #define SIMD_SZ 1
 
-typedef union v4sf_union {
+typedef union PF_MAY_ALIAS v4sf_union {
     v4sf v;
     vsfscalar f[SIMD_SZ];
 } v4sf_union;

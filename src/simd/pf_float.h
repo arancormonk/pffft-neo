@@ -55,6 +55,24 @@
 
 typedef float vsfscalar;
 
+/*
+  PF_MAY_ALIAS goes on the vector types that are structs (four scalar lanes)
+  and on every v4sf_union. The library reads and writes its callers' float
+  buffers through pointers to these types. Without the attribute, C's
+  aliasing rules let a compiler assume that such an access touches no object
+  of another struct type, such as a caller's struct holding the buffer: GCC,
+  compiling the library together with the caller (a unity build, LTO),
+  removed the caller's copy into an input as a dead store and read an
+  output's old values after the call. The attribute makes the accesses alias
+  every type, as a char access does. The compilers' own vector types alias
+  their element type already. MSVC does no type-based alias analysis.
+*/
+#if defined(__GNUC__) || defined(__clang__)
+#define PF_MAY_ALIAS __attribute__((__may_alias__))
+#else
+#define PF_MAY_ALIAS
+#endif
+
 #include "pf_sse1_float.h"
 #include "pf_neon_float.h"
 

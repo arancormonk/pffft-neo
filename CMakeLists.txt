@@ -151,6 +151,29 @@ endif()
 # breadth first (README). So can targets that evaluate in excess precision
 # (x87, FLT_EVAL_METHOD != 0, as -m32 -mno-sse), which no flag here
 # changes.
+# -ffp-contract=on for one configuration ("" without a build type)
+function(pffft_contract_on_config target config)
+    if(config STREQUAL "")
+        target_compile_options(${target} PRIVATE ${pffft_contract_on})
+    else()
+        target_compile_options(
+            ${target}
+            PRIVATE $<$<CONFIG:${config}>:${pffft_contract_on}>
+        )
+    endif()
+endfunction()
+# The same for a target that compiles the scalar backend whatever the build
+# selects (tests/): every configuration whose flags ask for fast contraction
+# (pffft_fast_contract_configs, collected below).
+function(pffft_scalar_contraction target)
+    foreach(config IN LISTS pffft_fast_contract_configs)
+        if(config STREQUAL "-")
+            set(config "")
+        endif()
+        pffft_contract_on_config(${target} "${config}")
+    endforeach()
+endfunction()
+set(pffft_fast_contract_configs "")
 get_property(pffft_inherited_options DIRECTORY PROPERTY COMPILE_OPTIONS)
 if(
     CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
@@ -205,6 +228,11 @@ if(
         if(NOT pffft_mode MATCHES "fast")
             continue()
         endif()
+        if(pffft_config STREQUAL "")
+            list(APPEND pffft_fast_contract_configs "-")
+        else()
+            list(APPEND pffft_fast_contract_configs "${pffft_config}")
+        endif()
         # whether the backend is scalar with this configuration's flags;
         # one cached result per combination of them
         set(CMAKE_TRY_COMPILE_CONFIGURATION "${pffft_config}")
@@ -227,14 +255,7 @@ if(
             ${pffft_simd_backend_var}
         )
         if(NOT ${pffft_simd_backend_var})
-            if(pffft_config STREQUAL "")
-                target_compile_options(PFFFT PRIVATE ${pffft_contract_on})
-            else()
-                target_compile_options(
-                    PFFFT
-                    PRIVATE $<$<CONFIG:${pffft_config}>:${pffft_contract_on}>
-                )
-            endif()
+            pffft_contract_on_config(PFFFT "${pffft_config}")
         endif()
     endforeach()
     set(CMAKE_REQUIRED_DEFINITIONS "${pffft_saved_required_definitions}")
@@ -333,6 +354,52 @@ if(PFFFT_USE_SIMD AND PFFFT_ENABLE_WIDE_DISPATCH AND NOT PFFFT_DISABLE_PREFETCH)
     )
     target_sources(PFFFT PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>)
 endif()
+
+# A test of tests/test_struct_buffers.c with the library's definitions,
+# options and include directories: of the four-lane scalar code if 'scalar'
+# is ON, else of the build's backend, with its other objects.
+function(pffft_struct_buffers_test target scalar)
+    pffft_target_options(${target})
+    target_include_directories(
+        ${target}
+        PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+    )
+    target_compile_definitions(
+        ${target}
+        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
+    )
+    target_compile_options(
+        ${target}
+        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>
+    )
+    if(scalar)
+        target_compile_definitions(
+            ${target}
+            PRIVATE
+                PFFFT_SIMD_DISABLE=1
+                PFFFT_SCALVEC_ENABLED=1
+                T_FORCED_SCALAR=1
+        )
+        pffft_scalar_contraction(${target})
+    else()
+        if(TARGET pffft_prefetch_object)
+            target_sources(
+                ${target}
+                PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>
+            )
+        endif()
+        if(TARGET pffft_wide_object)
+            target_sources(
+                ${target}
+                PRIVATE $<TARGET_OBJECTS:pffft_wide_object>
+            )
+        endif()
+    endif()
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(${target} PRIVATE m)
+    endif()
+    add_test(NAME ${target} COMMAND ${target})
+endfunction()
 
 if(PFFFT_BUILD_TESTS)
     enable_testing()
