@@ -260,7 +260,7 @@ t_lines_plan(const PFFFT_Setup* s, int n, pffft_transform_t t) {
             continue;
         }
         if (df > 0) {
-            if (k == 0 || (k > 1 && k < leaf) || (k == leaf && (count - leaf) % 2 == 1)) {
+            if (k == 0 || (k > 1 && k < leaf) || (k == leaf && (count - leaf) % 2 != 0)) {
                 continue;
             }
             from = k < leaf ? k : leaf;

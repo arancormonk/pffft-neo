@@ -624,7 +624,7 @@ pffft_lines_eligible(const PFFFT_Setup* s) {
                 if (ido % 4 == 0 && ido >= 8) {
                     return 1;
                 }
-            } else if (!(leaf && (k == 0 || (k < leaf && k != 1) || (k == leaf && (nf - leaf) % 2 == 1)))
+            } else if (!(leaf && (k == 0 || (k < leaf && k != 1) || (k == leaf && (nf - leaf) % 2 != 0)))
                        && (ido % 2 == 0 || (ido == 1 && l1 % 2 == 0))) {
                 return 1;
             }
