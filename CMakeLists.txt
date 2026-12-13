@@ -95,6 +95,23 @@ function(pffft_target_options target)
     )
 endfunction()
 
+# The compile options of a target that compiles the library's code, or
+# code linked with it, made exactly PFFFT's, in PFFFT's order (options
+# added to the target afterwards come after them). A target starts with
+# the options of its directory (add_compile_options()), which PFFFT has
+# too, and CMake keeps only the first of repeated options: PFFFT's options
+# added after those could come out in another order (a directory's
+# -march=x86-64 ahead of an earlier -march=x86-64-v3 of PFFFT's own), and
+# compile the target for another instruction set than pffft.c.
+# tests/option_order checks it (tools/quality.sh). Call it after
+# pffft_target_options(), whose options PFFFT has too.
+function(pffft_library_options target)
+    set_property(
+        TARGET ${target}
+        PROPERTY COMPILE_OPTIONS "$<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>"
+    )
+endfunction()
+
 add_library(PFFFT STATIC src/pffft.c src/pffft_common.c)
 add_library(PFFFT::PFFFT ALIAS PFFFT)
 pffft_target_options(PFFFT)
@@ -312,10 +329,7 @@ if(
             pffft_wide_object
             PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
         )
-        target_compile_options(
-            pffft_wide_object
-            PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>
-        )
+        pffft_library_options(pffft_wide_object)
         set_source_files_properties(
             src/pffft_wide_tu.c
             PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/GL-"
@@ -326,13 +340,14 @@ endif()
 
 # The compile options of a target that compiles one of the library's
 # variant translation units (src/pffft_prefetch_tu.c, src/pffft_lines_tu.c;
-# tests/ builds an instrumented copy of the second with this too): the
-# library's own, without interprocedural optimization in any
-# configuration, so that pffft.c's code stays that of a build without the
-# variant. The options that turn link-time optimization on or off are left
-# out of the ones the target inherits and copies, and -fno-lto (/GL-)
-# comes last: CMake keeps only the first of repeated options, so a -fno-lto
-# copied ahead of a -flto would drop this one. Options inside generator
+# tests/ builds an instrumented copy of the second with this too): exactly
+# the library's own, in its order (as pffft_library_options() gives
+# them), without interprocedural optimization in any configuration, so
+# that pffft.c's code stays that of a build without the variant. The
+# options that turn link-time optimization on or off are left out of the
+# ones it copies, and -fno-lto (/GL-) comes last: CMake keeps only the
+# first of repeated options, so a -fno-lto copied ahead of a -flto would
+# drop this one. Options inside generator
 # expressions (a parent's "$<$<CONFIG:Release>:-flto>") are not seen by
 # this filter and can still compile these units with LTO: their results
 # keep their bits, only the separation of their code from pffft.c's is
@@ -347,17 +362,13 @@ function(pffft_variant_options target)
             PROPERTY INTERPROCEDURAL_OPTIMIZATION_${upper} OFF
         )
     endforeach()
-    get_target_property(options ${target} COMPILE_OPTIONS)
-    if(options)
-        list(FILTER options EXCLUDE REGEX "${pffft_lto_option_regex}")
-        set_property(TARGET ${target} PROPERTY COMPILE_OPTIONS "${options}")
-    endif()
-    target_compile_options(
-        ${target}
-        PRIVATE
-            "$<FILTER:$<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>,EXCLUDE,${pffft_lto_option_regex}>"
-            $<$<C_COMPILER_ID:MSVC>:/GL->
-            $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-fno-lto>
+    set_property(
+        TARGET ${target}
+        PROPERTY
+            COMPILE_OPTIONS
+                "$<FILTER:$<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>,EXCLUDE,${pffft_lto_option_regex}>"
+                $<$<C_COMPILER_ID:MSVC>:/GL->
+                $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-fno-lto>
     )
 endfunction()
 
@@ -447,10 +458,7 @@ function(pffft_struct_buffers_test target scalar)
         ${target}
         PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
     )
-    target_compile_options(
-        ${target}
-        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>
-    )
+    pffft_library_options(${target})
     if(scalar)
         target_compile_definitions(
             ${target}

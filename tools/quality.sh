@@ -23,6 +23,15 @@ cmake --build build/private-definitions --parallel 4 --target test_pffft_accurac
   test_pffft_accuracy_lines
 ctest --test-dir build/private-definitions -R '^(test_pffft_accuracy_float|test_pffft_wide|test_pffft_accuracy_lines)$' \
   --output-on-failure --no-tests=error
+# The library's options in its order in every target that compiles its
+# code or code linked with it, under a parent's directory option and an
+# earlier option of PFFFT's own (x86-64 -march options)
+if [[ $(uname -m) == x86_64 ]]; then
+  rm -rf build/option-order
+  cmake -S tests/option_order -B build/option-order -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null
+  python3 tests/option_order/check_options.py build/option-order
+  cmake --build build/option-order --parallel 4 > /dev/null
+fi
 # The layout pads (bench_compare.py --pads) build on Linux only.
 pads=OFF
 if [[ $(uname -s) == Linux ]]; then pads=ON; fi

@@ -86,10 +86,7 @@ target_compile_definitions(
     test_pffft_passes_float
     PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
 )
-target_compile_options(
-    test_pffft_passes_float
-    PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>
-)
+pffft_library_options(test_pffft_passes_float)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_pffft_passes_float PRIVATE m)
 endif()
@@ -331,10 +328,7 @@ if(PFFFT_STRICT_FP_SUPPORTED)
         test_pffft_twiddles_strict
         PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS> T_STRICT_FP=1
     )
-    target_compile_options(
-        test_pffft_twiddles_strict
-        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_OPTIONS>
-    )
+    pffft_library_options(test_pffft_twiddles_strict)
     target_compile_options(
         test_pffft_twiddles_strict
         PRIVATE ${pffft_strict_fp_flags}
