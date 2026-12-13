@@ -3,8 +3,10 @@
 # Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 """Check the instruction-set contract of a baseline x86-64 build.
 
-The 8-lane AVX2 backend (functions named pffft_w8_* or w8_*) only runs
-after the CPU check; everything else must run on any x86-64 CPU. For each
+The 8-lane AVX2 backend (functions named pffft_w8_* or w8_*) and the
+4-lane transforms with FMA (pffft_v3_*) only run after the CPU
+check; everything else must run on any x86-64 CPU. Below, "the 8-lane
+backend" means both, except where the align rule says otherwise. For each
 function of the given objects, archives or binaries (disassembled with GNU
 objdump -d -r -w; ELF and PE/COFF), three rules are checked:
 
@@ -16,7 +18,8 @@ isa         Outside the 8-lane backend only baseline x86-64 (SSE2)
             is caught; legacy-encoded extensions (SSE3..SSE4.2, POPCNT,
             LZCNT, TZCNT, MOVBE, ...) by mnemonic.
 align       Every instruction that requires an aligned memory operand, in
-            the 8-lane backend, and every 32- or 64-byte one anywhere, must
+            the 8-lane functions proper (pffft_w8_*, w8_*), and every 32- or
+            64-byte one anywhere, must
             provably access an aligned address: a stack slot whose offset
             is known modulo 32 (tracked from rsp = 8 mod 16 at entry), or
             RIP-relative data whose section alignment and offset (with the
@@ -57,7 +60,14 @@ library's objects) holds no machine code (link-time code generation may
 inline them); without link-time code generation only the functions of those
 objects are audited (not all the code they call: MSVC may pick the copy of
 an inline CRT helper, such as printf, from another object; the object audit
-covers the library's own code). --require-wide needs some 8-lane function among them.
+covers the library's own code). --require-if-v3 names more where the audited
+files hold the marker "pffft-v3-copy:used" of pffft.c (MSVC builds whose
+pffft.c uses the 4-lane FMA copy: its baseline code is not fused).
+--require-wide needs some 8-lane function (pffft_w8_*, w8_*) among them.
+--v3-object names the object of src/pffft_v3_tu.c among the files: without
+the marker "pffft-v3-copy:built" (it compiled no copy) and without machine
+code (no section of code with bytes) it is skipped, as a unit of data only;
+otherwise it is audited as the others.
 
 The library records how its baseline code was compiled (src/pffft_common.c):
 the string "pffft-isa-x86-64:baseline" or "pffft-isa-x86-64:above-baseline"
@@ -79,7 +89,9 @@ the 8-lane prefixes.
 usage: check_isa_baseline.py [--objdump PATH] [--no-fma] [--no-transitions] [--wide-tu]
                              [--skip-empty [--all-il-ok]] [--map MAP [--map-objects REGEX]]
                              [--require NAME,...] [--require-unless-ltcg NAME,...
-                             --ltcg-objects FILE;...] [--require-wide] FILE...
+                             --ltcg-objects FILE;...] [--require-if-v3 NAME,...]
+                             [--v3-object FILE]...
+                             [--require-wide] FILE...
        check_isa_baseline.py --self-test --cc CC [--cc-arg ARG]... [--objdump PATH]
                              [--linker LINK]
        (exit status 1 on findings or when a file holds no functions)
@@ -93,13 +105,24 @@ import subprocess
 import sys
 import tempfile
 
-WIDE_PREFIXES = ("pffft_w8_", "w8_")
+# the 8-lane backend, and the 4-lane transforms with FMA (pffft_v3_tu.c,
+# whose functions are all named pffft_v3_*, without a short form): both
+# run only after the CPU check
+W8_PREFIXES = ("pffft_w8_", "w8_")
+V3_PREFIXES = ("pffft_v3_",)
+WIDE_PREFIXES = W8_PREFIXES + V3_PREFIXES
 HERE = os.path.dirname(os.path.abspath(__file__))
 CPU_HEADER = os.path.join(HERE, "..", "src", "pffft_cpu_x86.h")
 
 
 def wide(name):
+    """code that runs only after the CPU check (8-lane or 4-lane FMA)"""
     return name.startswith(WIDE_PREFIXES)
+
+
+def w8(name):
+    """the 8-lane backend"""
+    return name.startswith(W8_PREFIXES)
 
 
 # ---------------------------------------------------------------------------
@@ -321,6 +344,13 @@ class Function:
         """may use the 8-lane backend's extensions: only if no baseline code
         can reach it under another name"""
         return all(wide(n) for n in self.aliases)
+
+    @property
+    def w8_flow(self):
+        """8-lane code for the alignment rule: its 16-byte aligned accesses
+        must be proven too (the 4-lane code's go through the caller's
+        pointers, which the API promises to align to 16 bytes)"""
+        return any(w8(n) for n in self.aliases)
 
     @property
     def wide_flow(self):
@@ -1026,6 +1056,37 @@ def isa_markers(files):
     return found
 
 
+# pffft.c uses the 4-lane FMA copy (MSVC builds, PFFFT_V3); the copy's
+# object compiled it (src/pffft_v3_tu.c, PFFFT_V3_BUILT)
+V3_USED_MARKER = b"pffft-v3-copy:used\0"
+V3_BUILT_MARKER = b"pffft-v3-copy:built\0"
+
+
+def holds(files, marker):
+    """whether one of the files holds the marker"""
+    for path in files:
+        with open(path, "rb") as fh:
+            if marker in fh.read():
+                return True
+    return False
+
+
+def has_code(objdump, path):
+    """whether the object has a section of code with bytes (objdump -h)"""
+    out = subprocess.run([objdump, "-h", "-w", path], check=True, stdout=subprocess.PIPE, text=True).stdout
+    for line in out.splitlines():
+        p = line.split()
+        if len(p) >= 7 and p[0].isdigit() and "CODE" in line and int(p[2], 16) > 0:
+            return True
+    return False
+
+
+def v3_object_without_copy(objdump, path):
+    """the 4-lane FMA object of a build without the copy: no marker of it,
+    and no machine code (data only)"""
+    return not holds([path], V3_BUILT_MARKER) and not has_code(objdump, path)
+
+
 def marker_status(markers, without_code, required=False):
     """77 to skip the audit (built above baseline), 1 to fail (no marker,
     or both, or above baseline where the audit is required), None to
@@ -1652,7 +1713,7 @@ def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=Non
             findings.append(("isa", f, insn, f"{ext} {where}"))
 
     for f in funcs:
-        w = f.wide_flow
+        w = f.w8_flow
         needs = [(i, alignment_required(insn)) for i, insn in enumerate(f.insns)]
         needs = [(i, a) for i, a in needs if a and (w or a >= 32)]
         if not needs:
@@ -1922,8 +1983,72 @@ def self_test(objdump, cc, cc_args, allowed, linker=None):
                         print("ok   empty map: nothing audited (report() fails such a run)")
                     empty_map_checked = True
         status |= self_test_same_names(objdump, cc, cc_args, allowed, tmp, elf)
+        # pffft.c's marker of the copy (--require-if-v3): read from a file's
+        # bytes
+        for text, want in ((".asciz \"pffft-v3-copy:used\"", True), (".asciz \"pffft-v3-copy\"", False),
+                           (".asciz \"pffft-v3-copy:built\"", False)):
+            src, obj = os.path.join(tmp, "v3marker.S"), os.path.join(tmp, "v3marker.obj")
+            with open(src, "w") as fh:
+                fh.write(f".data\n{text}\n")
+            subprocess.run([*cc, *cc_args, "-c", src, "-o", obj], check=True)
+            if holds([obj], V3_USED_MARKER) != want:
+                print(f"FAIL 4-lane FMA copy used marker: expected {want}"); status = 1
+        print("ok   4-lane FMA copy used marker")
+        status |= self_test_v3_object(objdump, cc, cc_args, allowed, tmp)
     if n == 0:
         print("no fixtures found"); status = 1
+    return status
+
+
+def self_test_v3_object(objdump, cc, cc_args, allowed, tmp):
+    """--v3-object: the object of a build without the copy (data only, no
+    marker) is skipped, which the audit of its functions alone would fail
+    (no instructions); with the copy's marker, or with code, it is not"""
+    status = 0
+    cases = (
+        ("data only", ".section .rodata\n.long 0\n", True),
+        ("data and the marker", '.section .rodata\n.long 1\n.asciz "pffft-v3-copy:built"\n', False),
+        ("code", ".text\n.globl base_v3_code\nbase_v3_code:\nret\n.section .rodata\n.long 0\n", False),
+    )
+    for name, text, want in cases:
+        src, obj = os.path.join(tmp, "v3object.S"), os.path.join(tmp, "v3object.obj")
+        with open(src, "w") as fh:
+            fh.write(text)
+        subprocess.run([*cc, *cc_args, "-c", src, "-o", obj], check=True)
+        got = v3_object_without_copy(objdump, obj)
+        checked = check_file(objdump, obj, allowed)[0]
+        if got != want or (want and checked != 0):
+            print(f"FAIL 4-lane FMA object, {name}: skipped {got}, expected {want} ({checked} functions)")
+            status = 1
+        else:
+            print(f"ok   4-lane FMA object, {name}: {'skipped' if got else 'audited'}")
+    # with --skip-empty --all-il-ok: an object without machine code (an LLVM
+    # bitcode header) and the data-only object of the copy pass (as the
+    # bitcode one alone does); the data-only one alone, or not named by
+    # --v3-object, does not, each for its own reason (the data-only object
+    # carries the library's baseline ISA marker, so that the audit gets past
+    # the marker check to them)
+    src, v3 = os.path.join(tmp, "v3data.S"), os.path.join(tmp, "v3data.obj")
+    with open(src, "w") as fh:
+        fh.write(cases[0][1] + '.asciz "pffft-isa-x86-64:baseline"\n')
+    subprocess.run([*cc, *cc_args, "-c", src, "-o", v3], check=True)
+    bitcode = os.path.join(tmp, "bitcode.obj")
+    with open(bitcode, "wb") as fh:
+        fh.write(b"BC\xc0\xde" + bytes(60))
+    runs = (("bitcode", [bitcode], 0, None),
+            ("bitcode and the data-only copy object", ["--v3-object", v3, bitcode, v3], 0, None),
+            ("the data-only copy object alone", ["--v3-object", v3, v3], 1, "no file held machine code"),
+            ("bitcode and the data-only object unnamed", [bitcode, v3], 1, "no instructions disassembled"))
+    env = {k: v for k, v in os.environ.items() if k != "PFFFT_REQUIRE_ISA_AUDIT"}
+    for name, args, want, reason in runs:
+        run_ = subprocess.run([sys.executable, os.path.abspath(__file__), "--objdump", objdump, "--skip-empty",
+                               "--all-il-ok", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              env=env)
+        if run_.returncode != want or (reason and reason not in run_.stdout):
+            print(f"FAIL --all-il-ok, {name}: exit {run_.returncode}, expected {want} ({reason or 'no failure'})")
+            status = 1
+        else:
+            print(f"ok   --all-il-ok, {name}: exit {run_.returncode}{' (' + reason + ')' if reason else ''}")
     return status
 
 
@@ -1970,6 +2095,7 @@ def main():
     skip_empty = False
     map_file, map_objects, required = None, ".", []
     required_unless_ltcg, ltcg_objects, all_il_ok, linker = [], [], False, None
+    required_if_v3, v3_objects = [], []
     require_wide = False
     expect_marker = None
     header = CPU_HEADER
@@ -1995,6 +2121,10 @@ def main():
             required_unless_ltcg = [x for x in args.pop(0).split(",") if x]
         elif a == "--ltcg-objects":
             ltcg_objects = [x for x in args.pop(0).split(";") if x]
+        elif a == "--require-if-v3":
+            required_if_v3 = [x for x in args.pop(0).split(",") if x]
+        elif a == "--v3-object":
+            v3_objects += [x for x in args.pop(0).split(";") if x]
         elif a == "--require-wide":
             require_wide = True
         elif a == "--all-il-ok":
@@ -2030,6 +2160,9 @@ def main():
         markers = isa_markers(files)
         print(f"ISA markers: {', '.join(sorted(markers)) or 'none'} (expected {expect_marker})")
         return 0 if markers == {expect_marker} else 1
+    if required_if_v3 and holds(files, V3_USED_MARKER):
+        # the entries of the 4-lane FMA copy, where pffft.c says it uses it
+        required = required + required_if_v3
     ltcg = [p for p in ltcg_objects if object_kind(p) in ("il", "bitcode")]
     if required_unless_ltcg:
         if ltcg:
@@ -2048,12 +2181,16 @@ def main():
                            os.environ.get("PFFFT_REQUIRE_ISA_AUDIT") == "1")
     if marked is not None:
         return marked
-    status, checked_any, skipped = 0, False, 0
+    status, checked_any, skipped, data_only = 0, False, 0, 0
     for path in files:
         kind = object_kind(path)
         if skip_empty and kind in ("il", "bitcode"):
             print(f"{path}: {'MSVC /GL object' if kind == 'il' else 'LLVM bitcode'} (no machine code), skipped")
             skipped += 1
+            continue
+        if path in v3_objects and v3_object_without_copy(objdump, path):
+            print(f"{path}: the 4-lane FMA object without the copy (data only), skipped")
+            data_only += 1
             continue
         checked, findings, names = check_file(objdump, path, allowed, transitions_, map_file, map_objects)
         if required:
@@ -2061,13 +2198,15 @@ def main():
             if missing:
                 print(f"{path}: required functions not audited: {', '.join(missing)}")
                 status = 1
-        if require_wide and not any(wide(n) for n in names):
+        if require_wide and not any(w8(n) for n in names):
             print(f"{path}: no 8-lane function audited")
             status = 1
         checked_any = checked_any or checked > 0
         status |= report(path, checked, findings)
     if not checked_any:
-        if all_il_ok and skipped == len(files):
+        # (an object without machine code at least, besides the copy's
+        # object of a build without the copy)
+        if all_il_ok and skipped > 0 and skipped + data_only == len(files):
             print("no object holds machine code (link-time code generation): the linked image is audited")
         else:
             print("no file held machine code")
