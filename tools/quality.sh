@@ -32,6 +32,18 @@ if [[ $(uname -m) == x86_64 ]]; then
   python3 tests/option_order/check_options.py build/option-order
   cmake --build build/option-order --parallel 4 > /dev/null
 fi
+# The line-store object: left out where CMake names an x86 processor,
+# built for an AArch64 one (the sources decide the rest)
+for processor in x86_64 x86-64 x86-64-v3 AMD64 i686 aarch64; do
+  rm -rf build/processor-check
+  cmake -S . -B build/processor-check -G Ninja -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=$processor \
+    -DPFFFT_BUILD_TESTS=OFF > /dev/null
+  if grep -q 'pffft_lines_tu\.c' build/processor-check/build.ninja; then built=1; else built=0; fi
+  if [[ $built != $([[ $processor == aarch64 ]] && echo 1 || echo 0) ]]; then
+    echo "line-store object for the processor $processor: built $built"
+    exit 1
+  fi
+done
 # The layout pads (bench_compare.py --pads) build on Linux only.
 pads=OFF
 if [[ $(uname -s) == Linux ]]; then pads=ON; fi

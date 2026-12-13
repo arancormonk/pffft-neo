@@ -399,7 +399,8 @@ endif()
 # translation unit of their own (src/pffft_lines_tu.c), as the prefetching
 # ones, also in unity builds. Built for GCC and Clang with a SIMD backend
 # and the Arm CPU probe, unless CMake knows the target is not one: a
-# system name other than Linux or Android, or an x86 processor name. Any
+# system name other than Linux or Android, or an x86 processor name
+# (x86_64, x86-64 and its levels x86-64-v2 to v4, AMD64, i686, ...). Any
 # other processor name, or none, builds it (AArch64 toolchain files name
 # the processor in many ways, aarch64, arm64, armv8-a, ...), and the
 # sources decide whether it has them (PFFFT_LINES_TARGET,
@@ -411,7 +412,7 @@ if(
     (CMAKE_SYSTEM_NAME AND NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$")
     OR CMAKE_SYSTEM_PROCESSOR
         MATCHES
-        "^(x86_64|AMD64|amd64|x64|X64|i[3-6]86|x86|X86)$"
+        "^(x86_64|x86-64(-v[2-4])?|AMD64|amd64|x64|X64|i[3-6]86|x86|X86)$"
 )
     set(pffft_lines_system FALSE)
 endif()
