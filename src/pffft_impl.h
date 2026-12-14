@@ -1106,12 +1106,13 @@ pffft_wide_cpu_class_of(const pffft_x86_cpu_ops* ops, unsigned long long* l2, in
     if (!cls) {
         return -1;
     }
-#if defined(PFFFT_WIDE_UNKNOWN_CPUS)
-    (void)id;
-    cls = PFFFT_X86_WIDE_ZEN3; /* its table for every AVX2 CPU */
-#else
     cls = pffft_x86_wide_class(&id);
-#if !defined(PFFFT_WIDE_INFERRED)
+#if defined(PFFFT_WIDE_UNKNOWN_CPUS)
+    /* research: the Zen 3 table for every AVX2 CPU, whatever its class */
+    if (cls != PFFFT_X86_WIDE_ZEN3) {
+        cls = PFFFT_X86_WIDE_ZEN3;
+    }
+#elif !defined(PFFFT_WIDE_INFERRED)
     /* not measured: 4 lanes unless the build opts in */
     if (cls == PFFFT_X86_WIDE_INFERRED) {
         cls = PFFFT_X86_WIDE_OFF;
@@ -1120,7 +1121,6 @@ pffft_wide_cpu_class_of(const pffft_x86_cpu_ops* ops, unsigned long long* l2, in
     if (cls == PFFFT_X86_WIDE_INFERRED) {
         *l2 = pffft_x86_l2_bytes(ops, &id);
     }
-#endif
     return cls;
 }
 
