@@ -1472,13 +1472,37 @@ test_v3_setup(void) {
    Where it is not, pffft.c uses it on a CPU that runs the 8-lane backend
    (whose check asks for AVX2 and FMA too). PFFFT_TEST_V3_UNUSED=1 asks for
    a build with the copy built and unused (CI's fused builds). */
+/* whether the build has the copy's unit (PFFFT_V3_TU), and then whether
+   pffft.c's baseline code is fused and the unit compiled the copy; one
+   definition for each kind of build, so that the tests calling it read the
+   same in every build */
+#if defined(PFFFT_V3_TU)
+static int
+t_v3_unit_state(int* fused, int* built) {
+    *fused = pffft_internal_baseline_fma();
+    *built = pffft_internal_v3_unit_built();
+    return 1;
+}
+#else
+static int
+t_v3_unit_state(int* fused, int* built) {
+    *fused = 0;
+    *built = 0;
+    return 0;
+}
+#endif
+
 static void
 test_v3_unit(int have_wide) {
     const char* unused = getenv("PFFFT_TEST_V3_UNUSED");
     const int require_unused = unused && strcmp(unused, "1") == 0;
-#if defined(PFFFT_V3_TU)
-    const int fused = pffft_internal_baseline_fma();
-    const int built = pffft_internal_v3_unit_built();
+    int fused, built;
+    if (!t_v3_unit_state(&fused, &built)) {
+        /* a build without the copy's unit (PFFFT_DISABLE_V3,
+           PFFFT_DISABLE_FMA, no 8-lane backend) cannot have it unused */
+        check(!require_unused, "v3: built and unused required (PFFFT_TEST_V3_UNUSED=1), but no 4-lane FMA unit", 0, 0);
+        return;
+    }
     if (fused) {
         PFFFT_Setup* s = pffft_internal_new_setup(1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3);
         check(!pffft_internal_v3_available(), "v3: available where the baseline code is fused", built, fused);
@@ -1494,12 +1518,6 @@ test_v3_unit(int have_wide) {
            : fused ? "compiled, not used"
                    : "compiled, used",
            fused ? "fused" : "not fused");
-#else
-    (void)have_wide;
-    /* a build without the copy's unit (PFFFT_DISABLE_V3, PFFFT_DISABLE_FMA,
-       no 8-lane backend) cannot have it unused */
-    check(!require_unused, "v3: built and unused required (PFFFT_TEST_V3_UNUSED=1), but no 4-lane FMA unit", 0, 0);
-#endif
 }
 
 /* ---------------- one CPU probe per setup ---------------- */
@@ -1695,10 +1713,11 @@ test_setup_probes(int have_wide) {
         }
         printf("setup probes: the 8-lane check %s FMA\n", r.made ? "does not ask for" : "asks for");
     }
-#if defined(PFFFT_V3_TU)
     /* the copy that pffft.c uses: built, and the baseline code not fused */
-    v3_built = pffft_internal_v3_unit_built() && !pffft_internal_baseline_fma();
-#endif
+    {
+        int fused, built;
+        v3_built = t_v3_unit_state(&fused, &built) && built && !fused;
+    }
     /* Zen 3 desktop; Haswell with a 32 KiB L1d (prefetching); a vendor
        of neither kind with AVX2 and FMA; Sandy Bridge (AVX, no AVX2: the
        CPU check stops early, and it prefetches with its 32 KiB L1d); AMD
