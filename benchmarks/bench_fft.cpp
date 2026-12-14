@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -17,16 +18,55 @@
 namespace {
 
 using perf_clock = std::chrono::steady_clock;
-using Buffer = std::unique_ptr<float[], decltype(&pffft_aligned_free)>;
 
-Buffer
-make_buffer(int count) {
-    Buffer buffer(static_cast<float*>(pffft_aligned_malloc(count * sizeof(float))), pffft_aligned_free);
-    if (buffer == nullptr) {
-        throw std::bad_alloc();
+// A buffer of count floats starting `pad` floats into its allocation
+// (pffft_aligned_malloc(): 64-byte aligned), for the environment variable
+// PFFFT_BENCH_OFFSET, the bytes by which every buffer starts past a line:
+// 0 (the default), 16, 32 or 48, the API's 16-byte alignment. With 0 the
+// allocations are those of a driver without it.
+class Buffer {
+  public:
+    Buffer(int count, int pad)
+        : owner_(static_cast<float*>(pffft_aligned_malloc((count + pad) * sizeof(float))), pffft_aligned_free) {
+        if (owner_ == nullptr) {
+            throw std::bad_alloc();
+        }
+        data_ = owner_.get() + pad;
+        std::fill_n(owner_.get(), count + pad, 0.0f);
     }
-    std::fill_n(buffer.get(), count, 0.0f);
-    return buffer;
+
+    float*
+    get() const {
+        return data_;
+    }
+
+    float&
+    operator[](int i) const {
+        return data_[i];
+    }
+
+  private:
+    std::unique_ptr<float[], decltype(&pffft_aligned_free)> owner_;
+    float* data_ = nullptr;
+};
+
+// the floats of PFFFT_BENCH_OFFSET (no allocation: getenv())
+int
+buffer_pad() {
+    const char* text = std::getenv("PFFFT_BENCH_OFFSET");
+    if (text == nullptr || *text == '\0' || std::strcmp(text, "0") == 0) {
+        return 0;
+    }
+    if (std::strcmp(text, "16") == 0) {
+        return 4;
+    }
+    if (std::strcmp(text, "32") == 0) {
+        return 8;
+    }
+    if (std::strcmp(text, "48") == 0) {
+        return 12;
+    }
+    throw std::runtime_error("invalid PFFFT_BENCH_OFFSET: 0, 16, 32 or 48 bytes");
 }
 
 double
@@ -97,9 +137,12 @@ check_equal(const float* a, const float* b, int n, double scale) {
 
 // A BACKEND request: "auto" (pffft_new_setup()), or "native" or "w8",
 // each optionally followed by "+v3" or "+no-v3" (the 4-lane transforms
-// compiled for AVX2 and FMA, or the native ones) and "+split0" (the split
-// limit 0: as many split levels as the plan allows), where the library
-// has them (PFFFT_INTERNAL_HAS_V3, PFFFT_BACKEND_SPLIT): a request that
+// compiled for AVX2 and FMA, or the native ones), "+ri" or "+no-ri" (the
+// [re | im] kernels of their last complex pass forced or never taken; "+ri"
+// asks for the 4-lane FMA transforms too) and "+split0" (the split limit 0:
+// as many split levels as the plan allows), where the library has them
+// (PFFFT_INTERNAL_HAS_V3, PFFFT_INTERNAL_HAS_V3_RI, PFFFT_BACKEND_SPLIT);
+// "auto" with such options is pffft_new_setup()'s choice with them. A request that
 // needs a feature the library lacks is an error. Parsed once, before any
 // allocation, over the argument's characters: a valid request allocates
 // nothing, so that every request leaves the heap as main's driver does
@@ -125,7 +168,10 @@ parse_request(const char* request) {
     }
     r.automatic = false;
     const char* rest = request;
-    if (std::strncmp(rest, "native", 6) == 0) {
+    if (std::strncmp(rest, "auto+", 5) == 0) {
+        r.backend = PFFFT_BACKEND_AUTO;
+        rest += 4;
+    } else if (std::strncmp(rest, "native", 6) == 0) {
         r.backend = PFFFT_BACKEND_NATIVE;
         rest += 6;
     } else if (std::strncmp(rest, "w8", 2) == 0) {
@@ -152,6 +198,13 @@ parse_request(const char* request) {
 #else
             throw std::runtime_error("invalid arguments: " + std::string(rest, end)
                                      + " needs a library with the 4-lane FMA transforms");
+#endif
+        } else if (spells(rest, end, "+ri") || spells(rest, end, "+no-ri")) {
+#ifdef PFFFT_INTERNAL_HAS_V3_RI
+            r.backend |= spells(rest, end, "+ri") ? PFFFT_BACKEND_RI : PFFFT_BACKEND_NO_RI;
+#else
+            throw std::runtime_error("invalid arguments: " + std::string(rest, end)
+                                     + " needs a library with the [re | im] kernels");
 #endif
         } else {
             throw std::runtime_error(std::string("invalid arguments: unknown BACKEND ") + request);
@@ -185,16 +238,51 @@ timed_setup(int n, pffft_transform_t transform, const backend_request& r) {
     return setup;
 }
 
+#ifdef PFFFT_INTERNAL_HAS_V3_RI
+// the directions of the transforms an operation times: 1 forward, 2
+// backward, 3 both (pipeline), 0 none (reorder, zconv, setup)
+int
+timed_directions(const std::string& op) {
+    if (op == "forward" || op == "ordered-forward" || op == "inplace-forward" || op == "inplace-ordered-forward"
+        || op == "setup-transform") {
+        return 1;
+    }
+    if (op == "backward" || op == "ordered-backward" || op == "inplace-backward" || op == "inplace-ordered-backward") {
+        return 2;
+    }
+    return op == "pipeline" ? 3 : 0;
+}
+
+// whether the transforms an operation times (directions: timed_directions())
+// run a [re | im] kernel with the setup (not just the setup's permission: a
+// real transform, a forward one of a single radix-4 pass, or one whose last
+// passes are too small, runs none)
+bool
+runs_ri_kernels(const PFFFT_Setup* setup, int directions) {
+    return ((directions & 1) != 0 && pffft_internal_v3_ri_kernels(setup, PFFFT_FORWARD) != 0)
+           || ((directions & 2) != 0 && pffft_internal_v3_ri_kernels(setup, PFFFT_BACKWARD) != 0);
+}
+#endif
+
 // the backend column: the SIMD architecture, what the setup runs (+v3: the
-// 4-lane FMA transforms, +pf: prefetching passes, +df: depth first,
+// 4-lane FMA transforms, +ri: [re | im] kernels in the transforms the
+// operation op times,
+// +pf: prefetching passes, +df: depth first,
 // +splitL: L split levels) and its lanes (-xN, which the tools parse)
 std::string
-describe(const PFFFT_Setup* setup) {
+describe(const PFFFT_Setup* setup, const std::string& op) {
     std::string text = pffft_simd_arch();
 #ifdef PFFFT_INTERNAL_HAS_V3
     if (pffft_internal_v3_passes(setup) != 0) {
         text += "+v3";
     }
+#endif
+#ifdef PFFFT_INTERNAL_HAS_V3_RI
+    if (runs_ri_kernels(setup, timed_directions(op))) {
+        text += "+ri";
+    }
+#else
+    (void)op;
 #endif
 #ifdef PFFFT_BACKEND_PREFETCH
     if (pffft_internal_prefetch_passes(setup) != 0) {
@@ -225,7 +313,7 @@ main(int argc, char** argv) {
                            "inplace-forward inplace-backward inplace-ordered-forward "
                            "inplace-ordered-backward zconv "
                            "pipeline setup setup-transform\n"
-                           "BACKEND: auto (default), or native or w8 with +v3, +no-v3, +split0\n",
+                           "BACKEND: auto (default), or native or w8 with +v3, +no-v3, +ri, +no-ri, +split0\n",
                            argv[0]);
         return 2;
     }
@@ -247,13 +335,14 @@ main(int argc, char** argv) {
         const int count = complex ? 2 * n : n;
         const backend_request request = parse_request(argc == 7 ? argv[6] : "auto");
         // Allocate buffers before creating the setup. Their page offsets affect FFT timings.
-        auto input = make_buffer(count);
-        auto spectrum = make_buffer(count);
-        auto filter = make_buffer(count);
-        auto product = make_buffer(count);
-        auto output = make_buffer(count);
-        auto work = make_buffer(count);
-        auto ordered = make_buffer(count);
+        const int pad = buffer_pad();
+        Buffer input(count, pad);
+        Buffer spectrum(count, pad);
+        Buffer filter(count, pad);
+        Buffer product(count, pad);
+        Buffer output(count, pad);
+        Buffer work(count, pad);
+        Buffer ordered(count, pad);
 
         fill(input.get(), count);
 
@@ -264,6 +353,20 @@ main(int argc, char** argv) {
         if (setup == nullptr) {
             throw std::runtime_error("invalid arguments: no FFT setup for this KIND, N and BACKEND");
         }
+#ifdef PFFFT_INTERNAL_HAS_V3_RI
+        // the setup's choice as requested, then whether a kernel runs
+        if ((request.backend & PFFFT_BACKEND_NO_RI) != 0 && pffft_internal_v3_ri(setup) != 0) {
+            throw std::runtime_error("+no-ri, but the setup has the [re | im] kernels");
+        }
+        if ((request.backend & PFFFT_BACKEND_RI) != 0 && pffft_internal_v3_ri(setup) == 0) {
+            throw std::runtime_error("+ri, but the setup does not have the [re | im] kernels");
+        }
+        if ((request.backend & PFFFT_BACKEND_RI) != 0 && !runs_ri_kernels(setup, timed_directions(op))) {
+            throw std::runtime_error("invalid arguments: +ri, but no [re | im] kernel runs in the transforms OP "
+                                     "times for this KIND and N on this schedule (passes of more than "
+                                     + std::to_string(pffft_internal_v3_ri_min_bytes()) + " bytes take them)");
+        }
+#endif
 #ifdef PFFFT_BACKEND_SPLIT
         if (request.split0 && pffft_internal_split_levels(setup) == 0) {
             throw std::runtime_error("invalid arguments: the plan of this N does not split");
@@ -282,7 +385,7 @@ main(int argc, char** argv) {
         }
 #endif
 #endif
-        const std::string backend = describe(setup);
+        const std::string backend = describe(setup, op);
         pffft_transform(setup, input.get(), spectrum.get(), work.get(), PFFFT_FORWARD);
         pffft_transform(setup, spectrum.get(), output.get(), work.get(), PFFFT_BACKWARD);
         check_equal(output.get(), input.get(), count, 1.0 / n);

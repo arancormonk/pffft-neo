@@ -40,10 +40,11 @@ LEGEND = ("band: how much slower a build's slowest pad is than its fastest. slow
 
 def check_backend(request, reported):
     """Raises ValueError unless bench_fft's backend column `reported`
-    (ARCH[+v3][+pf][+df][+splitL]-xLANES) is what the BACKEND `request` asks
-    for: 8 lanes for w8, others for native, the 4-lane FMA transforms for
-    +v3 and not for +no-v3, split levels for +split0. "auto" (or no request)
-    asks for nothing in particular."""
+    (ARCH[+v3][+ri][+pf][+df][+splitL]-xLANES) is what the BACKEND `request`
+    asks for: 8 lanes for w8, others for native, the 4-lane FMA transforms
+    for +v3 and +ri and not for +no-v3, the [re | im] kernels for +ri and not
+    for +no-ri, split levels for +split0. "auto" (or no request) asks for
+    nothing in particular, "auto" with options for what they ask."""
     arch, sep, lanes = reported.rpartition("-x")
     if not sep or not lanes.isdigit() or not arch:
         raise ValueError(f"unreadable backend {reported!r}")
@@ -54,6 +55,8 @@ def check_backend(request, reported):
         raise ValueError(f"impossible split levels in backend {reported!r}")
     if "v3" in flags and lanes != "4":
         raise ValueError(f"the 4-lane FMA transforms on {lanes} lanes in backend {reported!r}")
+    if "ri" in flags and "v3" not in flags:
+        raise ValueError(f"the [re | im] kernels without the 4-lane FMA transforms in backend {reported!r}")
     if not request or request == "auto":
         return
     base, *options = request.split("+")
@@ -62,13 +65,18 @@ def check_backend(request, reported):
         wrong.append("8 lanes")
     if base == "native" and lanes == "8":
         wrong.append("the native lanes")
-    if "v3" in options and "v3" not in flags:
+    if ("v3" in options or "ri" in options) and "v3" not in flags:
         wrong.append("the 4-lane FMA transforms")
+    if "ri" in options and "ri" not in flags:
+        wrong.append("the [re | im] kernels")
+    if "no-ri" in options and "ri" in flags:
+        wrong.append("no [re | im] kernels")
     if "no-v3" in options and "v3" in flags:
         wrong.append("the native arithmetic")
     if "split0" in options and not any(f in ("split1", "split2") for f in flags):
         wrong.append("split levels")
-    if base not in ("native", "w8") or any(o not in ("v3", "no-v3", "split0") for o in options):
+    if (base not in ("native", "w8", "auto") or (base == "auto" and not options)
+            or any(o not in ("v3", "no-v3", "ri", "no-ri", "split0") for o in options)):
         wrong.append("a request this tool knows")
     if wrong:
         raise ValueError(f"backend {reported!r} is not what {request!r} asks for: {', '.join(wrong)}")
@@ -226,7 +234,7 @@ def arguments(argv=None):
                         help="default: forward pipeline")
     parser.add_argument("--backend", nargs=2, action=Once, metavar=("BASE", "CAND"),
                         help="bench_fft's BACKEND request for each build (auto, native or w8 with +v3, +no-v3, "
-                             "+split0), e.g. native native+no-v3; default: none (pffft_new_setup())")
+                             "+ri, +no-ri, +split0), e.g. native native+no-v3; default: none (pffft_new_setup())")
     parser.add_argument("--samples", type=int, default=5, help="paired measurements per case (default 5)")
     parser.add_argument("--seconds", type=float, default=0.05, help="target time per measurement (default 0.05)")
     parser.add_argument("--labels", nargs=2, action=Once, default=["baseline", "candidate"], metavar=("BASE", "CAND"))

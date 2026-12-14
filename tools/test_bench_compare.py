@@ -1053,7 +1053,10 @@ class Backends(unittest.TestCase):
         for request, reported in [("native+v3+split0", "SSE1+v3+split2-x4"), ("w8", "SSE1-x8"),
                                   ("w8+split0", "SSE1+split1-x8"), ("native", "SSE1+pf-x4"),
                                   ("native", "SSE1+v3-x4"), ("native+no-v3", "SSE1+pf+df-x4"),
-                                  ("auto", "SSE1-x8"), (None, "4xScalar-x4"), ("native", "NEON-x4")]:
+                                  ("auto", "SSE1-x8"), (None, "4xScalar-x4"), ("native", "NEON-x4"),
+                                  ("native+ri", "SSE1+v3+ri-x4"), ("native+v3+no-ri", "SSE1+v3-x4"),
+                                  ("auto+no-ri", "SSE1+v3-x4"), ("auto+no-ri", "SSE1-x8"),
+                                  ("native+ri+split0", "SSE1+v3+ri+split1-x4"), ("auto", "SSE1+v3+ri-x4")]:
             bench_compare.check_backend(request, reported)
 
     def test_reports_that_do_not_match(self):
@@ -1065,7 +1068,10 @@ class Backends(unittest.TestCase):
                                   ("native+split0", "SSE1+split3-x4"), (None, "SSE1+split3-x4"),
                                   ("auto", "SSE1+split0-x4"), ("native+split0", "SSE1+splitx-x4"),
                                   ("native+v3", "SSE1+v3-x1"), ("w8", "SSE1+v3-x8"), ("auto", "SSE1+v3-x8"),
-                                  (None, "SSE1+v3-x8"), ("native", "SSE1+v3-x1")]:
+                                  (None, "SSE1+v3-x8"), ("native", "SSE1+v3-x1"),
+                                  ("native+ri", "SSE1+v3-x4"), ("native+ri", "SSE1-x4"),
+                                  ("native+no-ri", "SSE1+v3+ri-x4"), (None, "SSE1+ri-x4"),
+                                  ("auto+no-ri", "SSE1+v3+ri-x4"), ("auto+fast", "SSE1-x4")]:
             with self.assertRaises(ValueError, msg=f"{request} {reported}"):
                 bench_compare.check_backend(request, reported)
 

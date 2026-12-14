@@ -49,10 +49,13 @@ MERGED = KEY + ("coverage", "lanes_a", "lanes_b", "factors_a", "factors_b", "rms
                 "max_a", "max_b", "identical")
 BACKENDS = ("native", "w8", "native-df", "w8-df", "native-bf", "w8-bf", "native-split", "w8-split",
             "native-base", "native-v3", "native-base-df", "native-v3-df", "native-base-bf", "native-v3-bf",
-            "native-base-split", "native-v3-split", "auto")
+            "native-base-split", "native-v3-split", "native-v3-ri", "native-v3-nori", "native-v3-ri-df",
+            "native-v3-nori-df", "native-v3-ri-bf", "native-v3-nori-bf", "native-v3-ri-split", "native-v3-nori-split",
+            "auto")
 SCHEDULED = ("native-df", "w8-df", "native-bf", "w8-bf", "native-split", "w8-split",
              "native-base-df", "native-v3-df", "native-base-bf", "native-v3-bf", "native-base-split",
-             "native-v3-split")
+             "native-v3-split", "native-v3-ri-df", "native-v3-nori-df", "native-v3-ri-bf", "native-v3-nori-bf",
+             "native-v3-ri-split", "native-v3-nori-split")
 # Starting from upstream pffft's calibration (accuracy.py, b58f839) and
 # checked on this library: see README.md, "Compare FFT accuracy".
 CASE_TOL = 0.05

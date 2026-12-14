@@ -279,7 +279,11 @@ from 8 lanes' or the native code's where `pffft_new_setup()` would pick
 those. `pffft_internal_v3_ri_kernels()` tells how many kernel calls a
 transform of a setup makes in either direction (none for a real
 transform, a forward one of a single radix-4 pass, or where every last
-pass is at or below the limit).
+pass is at or below the limit). `bench_fft` takes `+ri` and `+no-ri`, also
+after `auto`; it refuses `+ri` where the transforms the operation times
+run no kernel (`reorder`, `zconv` and `setup` time none) and reports `+ri`
+only where they run one. With `PFFFT_BENCH_OFFSET=16` in its environment
+it starts every buffer 16 bytes past a 64-byte line (also 32 or 48).
 
 Large real transforms, and complex ones whose plan the depth-first schedule
 does not take (lengths with a factor 5, or with 3s that do not form the
@@ -440,7 +444,9 @@ split, at one level or two, must also give the bits of a breadth-first
 setup, and the forward rows of a depth-first setup too. Builds with the
 4-lane FMA transforms add rows for the native transforms and those forced
 (`native-base`, `native-v3`, each also `-df`, `-bf` and `-split`), and a
-column `v3`; `--map native-base=native` compares the native rows of such a
+column `v3`; those with the `[re | im]` kernels also `native-v3-ri` and
+`native-v3-nori`, with the kernels forced or never taken (each also `-df`,
+`-bf` and `-split`); `--map native-base=native` compares the native rows of such a
 build with an older build's `native` rows, and fails unless both made the
 same cases. A case is a backend, kind, size,
 direction and ordering. The report lists which cases give the same bits (a

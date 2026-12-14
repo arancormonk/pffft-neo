@@ -62,6 +62,12 @@
                or those compiled for AVX2 and FMA (PFFFT_BACKEND_V3) forced
                at every size (no native-v3 rows where the build or the CPU
                lacks them); with -df, -bf and -split as above
+    native-v3-ri, native-v3-nori   native-v3 with the [re | im] kernels of
+               the last complex pass forced (PFFFT_BACKEND_RI) or never
+               taken (PFFFT_BACKEND_NO_RI), whatever the CPU; with -df, -bf
+               and -split as above (a library with PFFFT_INTERNAL_HAS_V3_RI;
+               the reference setups of the split and depth-first checks
+               take the same kernels)
     auto       pffft_new_setup()'s choice
   The -df and -bf backends need a library of 29493da or later, the -split
   ones one with PFFFT_BACKEND_SPLIT, native-base and native-v3 one with
@@ -104,10 +110,18 @@ enum { SCHED_DEFAULT, SCHED_DEPTH_FIRST, SCHED_BREADTH_FIRST, SCHED_SPLIT };
 #define ARITH_V3    0
 #define ARITH_NO_V3 0
 #endif
+#ifdef PFFFT_INTERNAL_HAS_V3_RI
+#define ARITH_RI    PFFFT_BACKEND_RI
+#define ARITH_NO_RI PFFFT_BACKEND_NO_RI
+#else
+#define ARITH_RI    0
+#define ARITH_NO_RI 0
+#endif
+#define ARITH_FLAGS (ARITH_V3 | ARITH_NO_V3 | ARITH_RI | ARITH_NO_RI)
 
 typedef struct {
     const char* name;
-    int backend;  /* PFFFT_BACKEND_* without schedule flags, with PFFFT_BACKEND_V3 or _NO_V3 */
+    int backend;  /* PFFFT_BACKEND_* without schedule flags, with PFFFT_BACKEND_V3 or _NO_V3 (and _RI or _NO_RI) */
     int schedule; /* SCHED_* */
     int wide;     /* 1: 8 lanes, 0: pffft_simd_size(), -1: either */
 } backend_def;
@@ -134,6 +148,16 @@ static const backend_def backends[] = {
     {"native-v3-bf", PFFFT_BACKEND_NATIVE | ARITH_V3, SCHED_BREADTH_FIRST, 0},
     {"native-base-split", PFFFT_BACKEND_NATIVE | ARITH_NO_V3, SCHED_SPLIT, 0},
     {"native-v3-split", PFFFT_BACKEND_NATIVE | ARITH_V3, SCHED_SPLIT, 0},
+#endif
+#ifdef PFFFT_INTERNAL_HAS_V3_RI
+    {"native-v3-ri", PFFFT_BACKEND_NATIVE | ARITH_V3 | ARITH_RI, SCHED_DEFAULT, 0},
+    {"native-v3-nori", PFFFT_BACKEND_NATIVE | ARITH_V3 | ARITH_NO_RI, SCHED_DEFAULT, 0},
+    {"native-v3-ri-df", PFFFT_BACKEND_NATIVE | ARITH_V3 | ARITH_RI, SCHED_DEPTH_FIRST, 0},
+    {"native-v3-nori-df", PFFFT_BACKEND_NATIVE | ARITH_V3 | ARITH_NO_RI, SCHED_DEPTH_FIRST, 0},
+    {"native-v3-ri-bf", PFFFT_BACKEND_NATIVE | ARITH_V3 | ARITH_RI, SCHED_BREADTH_FIRST, 0},
+    {"native-v3-nori-bf", PFFFT_BACKEND_NATIVE | ARITH_V3 | ARITH_NO_RI, SCHED_BREADTH_FIRST, 0},
+    {"native-v3-ri-split", PFFFT_BACKEND_NATIVE | ARITH_V3 | ARITH_RI, SCHED_SPLIT, 0},
+    {"native-v3-nori-split", PFFFT_BACKEND_NATIVE | ARITH_V3 | ARITH_NO_RI, SCHED_SPLIT, 0},
 #endif
     {"auto", PFFFT_BACKEND_AUTO, SCHED_DEFAULT, -1},
 };
@@ -297,7 +321,7 @@ w8_size(int N, int cplx) {
 static PFFFT_Setup*
 case_setup(const options* opt, const backend_def* b, int N, int cplx, int* error) {
     const pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
-    const int base = b->backend & ~(ARITH_V3 | ARITH_NO_V3);
+    const int base = b->backend & ~ARITH_FLAGS;
     const int required = (base != PFFFT_BACKEND_W8 || (opt->w8_available && w8_size(N, cplx)))
                          && (!(b->backend & ARITH_V3) || opt->v3_available);
     PFFFT_Setup* s;
@@ -364,6 +388,17 @@ v3_passes(const PFFFT_Setup* s) {
 #endif
 }
 
+/* whether a setup runs the [re | im] kernels of the last complex pass */
+static int
+ri_passes(const PFFFT_Setup* s) {
+#ifdef PFFFT_INTERNAL_HAS_V3_RI
+    return pffft_internal_v3_ri(s);
+#else
+    (void)s;
+    return 0;
+#endif
+}
+
 /* the split levels of a setup, 0 with a library without the split
    schedule */
 static int
@@ -395,9 +430,11 @@ reference_setup(const PFFFT_Setup* s, int N, int cplx, int* error) {
     }
     r = pffft_internal_new_setup(N, cplx ? PFFFT_COMPLEX : PFFFT_REAL,
                                  (pffft_setup_simd_size(s) == 8 ? PFFFT_BACKEND_W8 : PFFFT_BACKEND_NATIVE)
-                                     | (v3_passes(s) ? ARITH_V3 : ARITH_NO_V3) | flags);
+                                     | (v3_passes(s) ? ARITH_V3 : ARITH_NO_V3)
+                                     | (v3_passes(s) ? (ri_passes(s) ? ARITH_RI : ARITH_NO_RI) : 0) | flags);
     if (!r || split_levels(r) || pffft_internal_depth_first_levels(r)
-        || pffft_setup_simd_size(r) != pffft_setup_simd_size(s) || v3_passes(r) != v3_passes(s)) {
+        || pffft_setup_simd_size(r) != pffft_setup_simd_size(s) || v3_passes(r) != v3_passes(s)
+        || ri_passes(r) != ri_passes(s)) {
         pffft_destroy_setup(r);
         *error = 1;
         return NULL;
@@ -505,7 +542,9 @@ run_case(const options* opt, int cplx, int N) {
             const int lanes = pffft_setup_simd_size(setups[b]);
             if ((backends[b].wide == 0 && lanes != pffft_simd_size()) || (backends[b].wide == 1 && lanes != 8)
                 || ((backends[b].backend & ARITH_V3) && !v3_passes(setups[b]))
-                || ((backends[b].backend & ARITH_NO_V3) && v3_passes(setups[b]))) {
+                || ((backends[b].backend & ARITH_NO_V3) && v3_passes(setups[b]))
+                || ((backends[b].backend & ARITH_RI) && !ri_passes(setups[b]))
+                || ((backends[b].backend & ARITH_NO_RI) && ri_passes(setups[b]))) {
                 rows[b][0][0].checks |= CHECK_LANES;
             }
         }

@@ -162,6 +162,18 @@ class Verdicts(unittest.TestCase):
         _, args = accuracy_compare.arguments(["a", "b", "--backends", "native", "--backends", "w8"])
         self.assertEqual(args.backends, ["native", "w8"])
 
+    def test_kernel_backends_parse(self):
+        # the [re | im] kernels forced and never taken, by schedule, and
+        # either compared with the 4-lane FMA rows of another build
+        _, args = accuracy_compare.arguments(["a", "b", "--backends", "native-v3-ri", "native-v3-nori-split",
+                                              "native-v3-ri-df", "native-v3-nori-bf"])
+        self.assertEqual(args.backends, ["native-v3-ri", "native-v3-nori-split", "native-v3-ri-df",
+                                         "native-v3-nori-bf"])
+        _, args = accuracy_compare.arguments(["a", "b", "--map", "native-v3-ri=native-v3"])
+        self.assertEqual(args.map, ["native-v3-ri=native-v3"])
+        self.assertIn("native-v3-ri-split", accuracy_compare.SCHEDULED)
+        self.assertNotIn("native-v3-ri", accuracy_compare.SCHEDULED)
+
     def test_rename_takes_only_the_mapped_backends(self):
         with self.assertRaises(accuracy_compare.Error):
             accuracy_compare.rename(rows("native"), {"native-v3": "native"})

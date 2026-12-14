@@ -237,6 +237,52 @@ add_test(
     NAME benchmark_smoke
     COMMAND bench_fft real pipeline 96 1 0.002
 )
+# +ri and +no-ri (ri_smoke.cmake: PASS always, CONTROL only where
+# PFFFT_TEST_REQUIRE_V3=1 does not require the 4-lane FMA transforms: no
+# setup where the CPU has none, no +ri where the library predates it).
+# +ri where the operation times no transform that runs a [re | im] kernel
+# (complex 80 runs one in each direction): refused
+set(ri_smoke "${CMAKE_CURRENT_LIST_DIR}/ri_smoke.cmake")
+set(ri_control "no FFT setup|needs a library with")
+foreach(
+    case
+    "complex;zconv;80"
+    "complex;reorder;80"
+    "complex;setup;80"
+    "real;forward;128"
+)
+    list(GET case 0 kind)
+    list(GET case 1 op)
+    list(GET case 2 n)
+    add_test(
+        NAME benchmark_ri_refused_${kind}_${op}
+        COMMAND
+            ${CMAKE_COMMAND} -DBENCH=$<TARGET_FILE:bench_fft>
+            "-DARGS=${kind} ${op} ${n} 1 0.002 native+ri"
+            "-DPASS=no \\[re \\| im\\] kernel runs" "-DCONTROL=${ri_control}" -P
+            ${ri_smoke}
+    )
+endforeach()
+# and run where the timed transform runs one: complex 80 has a last pass of
+# 640 bytes, which takes a kernel at the default threshold; a build with a
+# threshold of 640 bytes or more (a control build) refuses, citing it
+add_test(
+    NAME benchmark_ri_forward
+    COMMAND
+        ${CMAKE_COMMAND} -DBENCH=$<TARGET_FILE:bench_fft>
+        "-DARGS=complex forward 80 1 0.002 native+ri" "-DPASS=\\+ri-x4,"
+        "-DCONTROL=more than (6[4-9][0-9]|[7-9][0-9][0-9]|[1-9][0-9][0-9][0-9]+) bytes take them|${ri_control}"
+        -P ${ri_smoke}
+)
+# the setup's choice as requested: +no-ri must leave the kernels out, also
+# where no kernel would run (a real transform)
+add_test(
+    NAME benchmark_no_ri
+    COMMAND
+        ${CMAKE_COMMAND} -DBENCH=$<TARGET_FILE:bench_fft>
+        "-DARGS=real forward 1024 1 0.002 native+no-ri" "-DPASS=-x[0-9]+,"
+        "-DCONTROL=${ri_control}" -P ${ri_smoke}
+)
 
 # The accuracy A/B driver; tools/accuracy_compare.py runs two builds of it.
 # Its reference and helpers come from this tree's tests, the internal header
