@@ -1305,8 +1305,15 @@ test_v3_setup(void) {
         PFFFT_Setup* forced[2];
         float* twin_out[2] = {(float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf),
                               (float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf)};
-        for (j = 0; j < nf; ++j) {
-            x[j] = (float)((j * 7919) % 1000) / 997.0f - 0.5f;
+        /* (j * 7919) % 1000 as a recurrence (7919 = 919 mod 1000): MSVC
+           vectorizes the product and remainder with SSE4.1, which the
+           image audit rejects outside the 8-lane code */
+        for (j = 0, k = 0; j < nf; ++j) {
+            x[j] = (float)k / 997.0f - 0.5f;
+            k += 919;
+            if (k >= 1000) {
+                k -= 1000;
+            }
         }
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
         if (have_v3) {
