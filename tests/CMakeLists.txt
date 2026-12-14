@@ -171,6 +171,91 @@ endif()
 add_test(NAME test_pffft_accuracy_lines COMMAND test_pffft_accuracy_lines)
 set_tests_properties(test_pffft_accuracy_lines PROPERTIES SKIP_RETURN_CODE 77)
 
+# The [re | im] kernels of the 4-lane FMA transforms with their counters
+# (PFFFT_V3_RI_HOOKS): the library's sources again, as an instrumented
+# library of the tests only, so that the library itself has no counter,
+# and test_pffft_accuracy_v3ri (T_V3_RI_ONLY) runs on it, where it can see
+# each kernel run. pffft_v3_tu.c is an object of its own, with the variant
+# options of the library's (and /arch:AVX2 with MSVC, which the library's
+# gives it as a property of the source file in the top directory);
+# pffft.c and pffft_common.c take the library's options, without IPO, as
+# pffft_lines_instrumented. It links the library's other variant objects.
+# Wherever the library compiles pffft_v3_tu.c; elsewhere the test is built
+# against the library itself and exits 77 (skipped), or fails with
+# PFFFT_TEST_REQUIRE_V3=1, as it does where the 4-lane FMA transforms do
+# not run (a fused baseline, a CPU without them).
+if(TARGET pffft_v3_object)
+    add_library(pffft_v3_ri_object OBJECT ../src/pffft_v3_tu.c)
+    pffft_target_options(pffft_v3_ri_object)
+    target_compile_definitions(
+        pffft_v3_ri_object
+        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS> PFFFT_V3_RI_HOOKS=1
+    )
+    target_include_directories(
+        pffft_v3_ri_object
+        PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+    )
+    pffft_variant_options(pffft_v3_ri_object)
+    if(PFFFT_MSVC_X64)
+        target_compile_options(pffft_v3_ri_object PRIVATE /arch:AVX2)
+    endif()
+    add_library(
+        pffft_v3_instrumented
+        STATIC
+        ../src/pffft.c
+        ../src/pffft_common.c
+        $<TARGET_OBJECTS:pffft_v3_ri_object>
+    )
+    pffft_target_options(pffft_v3_instrumented)
+    set_target_properties(pffft_v3_instrumented PROPERTIES UNITY_BUILD OFF)
+    foreach(
+        object
+        IN
+        ITEMS pffft_prefetch_object pffft_lines_object pffft_wide_object
+    )
+        if(TARGET ${object})
+            target_sources(
+                pffft_v3_instrumented
+                PRIVATE $<TARGET_OBJECTS:${object}>
+            )
+        endif()
+    endforeach()
+    target_include_directories(
+        pffft_v3_instrumented
+        PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+    )
+    target_compile_definitions(
+        pffft_v3_instrumented
+        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS> PFFFT_V3_RI_HOOKS=1
+    )
+    pffft_variant_options(pffft_v3_instrumented)
+endif()
+add_executable(test_pffft_accuracy_v3ri test_pffft_accuracy.c)
+pffft_target_options(test_pffft_accuracy_v3ri)
+target_include_directories(
+    test_pffft_accuracy_v3ri
+    PRIVATE ../src $<TARGET_PROPERTY:PFFFT,INTERFACE_INCLUDE_DIRECTORIES>
+)
+target_compile_definitions(
+    test_pffft_accuracy_v3ri
+    PRIVATE T_V3_RI_ONLY=1 $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
+)
+if(TARGET pffft_v3_instrumented)
+    target_link_libraries(
+        test_pffft_accuracy_v3ri
+        PRIVATE pffft_v3_instrumented
+    )
+    # its test entries (pffft_internal_v3_ri_pass()) are there
+    target_compile_definitions(test_pffft_accuracy_v3ri PRIVATE T_V3_RI_HOOKS=1)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(test_pffft_accuracy_v3ri PRIVATE m)
+    endif()
+else()
+    target_link_libraries(test_pffft_accuracy_v3ri PRIVATE PFFFT)
+endif()
+add_test(NAME test_pffft_accuracy_v3ri COMMAND test_pffft_accuracy_v3ri)
+set_tests_properties(test_pffft_accuracy_v3ri PROPERTIES SKIP_RETURN_CODE 77)
+
 # Buffers in the caller's structs, with the library compiled together with
 # the caller (test_struct_buffers.c): included into the test (unity) with
 # every compiler, and linked with link-time optimization with GCC, the

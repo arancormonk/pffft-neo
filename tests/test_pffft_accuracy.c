@@ -45,7 +45,7 @@
    threshold, as it was compiled (pffft_internal_pass_config(),
    pffft_internal_pass_limit(), set in main()): a parent's options can give
    it others than this file would see in pffft_pass_config.h */
-static int t_depth_first, t_terminal_radix8, t_split;
+static int t_depth_first, t_terminal_radix8, t_inplace_first_pass, t_split;
 static unsigned long long t_df_min_bytes_wide;
 #include "test_size_arg.h"
 
@@ -54,6 +54,7 @@ static unsigned long long t_df_min_bytes_wide;
 #include <string.h>
 #include <math.h>
 #include <float.h>
+#include <fenv.h>
 #include <limits.h>
 #include <stdint.h>
 
@@ -183,19 +184,23 @@ new_test_setup(int N, int cplx) {
     PFFFT_Setup* s = g_split_limit ? pffft_internal_new_setup_split(N, tt, g_backend, 0)
                                    : pffft_internal_new_setup(N, tt, g_backend);
     if (s) {
-        const int backend =
-            g_backend
-            & ~(PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH
-                | PFFFT_BACKEND_NO_PREFETCH | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_LINES
-                | PFFFT_BACKEND_NO_LINES | PFFFT_BACKEND_V3 | PFFFT_BACKEND_NO_V3);
+        const int backend = g_backend
+                            & ~(PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH
+                                | PFFFT_BACKEND_NO_PREFETCH | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT
+                                | PFFFT_BACKEND_LINES | PFFFT_BACKEND_NO_LINES | PFFFT_BACKEND_V3 | PFFFT_BACKEND_NO_V3
+                                | PFFFT_BACKEND_RI | PFFFT_BACKEND_NO_RI);
         const int lanes = pffft_setup_simd_size(s);
         if ((backend == PFFFT_BACKEND_NATIVE && lanes != pffft_simd_size())
             || (backend == PFFFT_BACKEND_W8 && lanes != 8)) {
             report_failure("setup uses an unexpected backend", N, cplx, (double)lanes);
         }
-        if (((g_backend & PFFFT_BACKEND_V3) && !pffft_internal_v3_passes(s))
+        if (((g_backend & (PFFFT_BACKEND_V3 | PFFFT_BACKEND_RI)) && !pffft_internal_v3_passes(s))
             || ((g_backend & PFFFT_BACKEND_NO_V3) && pffft_internal_v3_passes(s))) {
             report_failure("setup runs the wrong 4-lane transforms", N, cplx, pffft_internal_v3_passes(s));
+        }
+        if (((g_backend & PFFFT_BACKEND_RI) && !pffft_internal_v3_ri(s))
+            || ((g_backend & PFFFT_BACKEND_NO_RI) && pffft_internal_v3_ri(s))) {
+            report_failure("setup takes the wrong last-pass kernels", N, cplx, pffft_internal_v3_ri(s));
         }
         if ((g_backend & PFFFT_BACKEND_BREADTH_FIRST) && pffft_internal_depth_first_levels(s)) {
             report_failure("breadth-first setup is depth first", N, cplx, 1);
@@ -704,7 +709,9 @@ test_depth_first(int backend, int nmin, int max_n) {
         }
     }
     if (t_depth_first
-        && ((backend & ~(PFFFT_BACKEND_V3 | PFFFT_BACKEND_NO_V3)) == PFFFT_BACKEND_W8 || pffft_simd_size() >= 4)
+        && ((backend & ~(PFFFT_BACKEND_V3 | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_RI | PFFFT_BACKEND_NO_RI))
+                == PFFFT_BACKEND_W8
+            || pffft_simd_size() >= 4)
         && missed) {
         printf("FAIL: %d COMPLEX plans that allow the depth-first schedule did not take it, the first N=%d\n", missed,
                first_missed);
@@ -1266,6 +1273,573 @@ lines_finalize_size(void) {
     return 0;
 }
 
+/* 1 in test_pffft_accuracy_v3ri (T_V3_RI_ONLY), which runs only the checks
+   of the [re | im] kernels, on the instrumented copy that counts them */
+#if defined(T_V3_RI_ONLY)
+static const int t_v3_ri_only = 1;
+#else
+static const int t_v3_ri_only = 0;
+#endif
+
+/* tests/private_definitions gives the library PFFFT_V3_RI_MIN_BYTES among
+   its private definitions: there (only), the library must report the
+   value this test reads, which shows that the definitions reached both.
+   Everywhere else the tests take the threshold from the library
+   (pffft_internal_v3_ri_min_bytes()), whatever definitions reached it. */
+#if defined(T_EXPECT_PARENT_PRIVATE_DEFINITION)
+#define SIMD_SZ 4
+static const unsigned long long t_parent_ri_min_bytes = (unsigned long long)(PFFFT_V3_RI_MIN_BYTES);
+#undef SIMD_SZ
+#endif
+
+/* the schedules of the [re | im] checks */
+enum { RI_BF, RI_DF, RI_SPLIT1, RI_SPLIT0, RI_DEFAULT, RI_SCHEDULES };
+
+static const char* const ri_schedule_names[RI_SCHEDULES] = {"breadth first", "depth first", "split one level",
+                                                            "split limit 0", "default"};
+
+static PFFFT_Setup*
+ri_setup(int N, int schedule, int arith) {
+    const int b = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3 | arith;
+    switch (schedule) {
+        case RI_BF: return pffft_internal_new_setup(N, PFFFT_COMPLEX, b | PFFFT_BACKEND_BREADTH_FIRST);
+        case RI_DF: return pffft_internal_new_setup(N, PFFFT_COMPLEX, b | PFFFT_BACKEND_DEPTH_FIRST);
+        case RI_SPLIT1:
+            return pffft_internal_new_setup(N, PFFFT_COMPLEX, b | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_BREADTH_FIRST);
+        case RI_SPLIT0: return pffft_internal_new_setup_split(N, PFFFT_COMPLEX, b, 0);
+        default: return pffft_internal_new_setup(N, PFFFT_COMPLEX, b);
+    }
+}
+
+/* the kernel calls of one transform of s, a complex setup of N, worked out
+   here from its plan and schedule, apart from the library's
+   pffft_internal_v3_ri_kernels(): its last pass runs once per local
+   sub-transform (the whole transform, each split block, each depth-first
+   leaf: 4^levels of them) and takes a kernel where s has PFFFT_SETUP_RI,
+   the radix has one (4; 8 and 6 with the terminal merge) and the local
+   array has more than the library's PFFFT_V3_RI_MIN_BYTES (32 bytes per
+   element). A forward plan of one radix-4 pass deinterleaves in that pass
+   and takes none. *ip: the radix of the last pass; *nf: the passes. */
+static int
+ri_expected(const PFFFT_Setup* s, int N, int forward, int* ip, int* nf) {
+    int count, k, blocks = 1;
+    const int* plan = pffft_internal_plan(s, &count);
+    const int levels = pffft_internal_split_levels(s), df = pffft_internal_depth_first_levels(s);
+    unsigned long long nlocal;
+    *ip = count > 0 ? plan[count - 1] : 0;
+    *nf = count;
+    if (df > 0) {
+        blocks = 1 << (2 * df);
+    } else {
+        for (k = 0; k < levels; ++k) {
+            blocks *= plan[k];
+        }
+    }
+    nlocal = (unsigned long long)(N / 4 / blocks);
+    if (!pffft_internal_v3_ri(s) || !(*ip == 4 || (t_terminal_radix8 && (*ip == 8 || *ip == 6)))
+        || !(nlocal * 32u > pffft_internal_v3_ri_min_bytes()) || (forward && count == 1 && *ip == 4)) {
+        return 0;
+    }
+    return blocks;
+}
+
+/* the counter of radix ip's kernel of a form: 0 forward, 1 backward, 2
+   backward interleaving (the order of pffft_internal.h); -1 for a radix
+   without one */
+static int
+ri_counter(int ip, int form) {
+    const int base = ip == 4   ? PFFFT_V3_RI_COUNT_F4
+                     : ip == 8 ? PFFFT_V3_RI_COUNT_F8
+                     : ip == 6 ? PFFFT_V3_RI_COUNT_F6
+                               : -1;
+    return base < 0 ? -1 : base + form;
+}
+
+static unsigned long
+ri_calls(int counter) {
+    return counter < 0 ? 0 : pffft_internal_v3_ri_calls(counter);
+}
+
+static void
+ri_snapshot(unsigned long* c) {
+    int k;
+    for (k = 0; k < PFFFT_V3_RI_COUNTERS; ++k) {
+        c[k] = pffft_internal_v3_ri_calls(k);
+    }
+}
+
+/* The form a backward transform's last pass takes: interleaving (2), the
+   _ol kernel storing into the output, or plain (1) followed by an
+   interleaving sweep. Split and depth-first setups end in their blocks'
+   and leaves' plain passes. Breadth-first ones interleave, as the drivers
+   choose their buffers so that the last pass does not read the output:
+   but an ordered transform in place with an even number of passes reads
+   it there unless its first pass runs in place
+   (PFFFT_INPLACE_FIRST_PASS). */
+static int
+ri_backward_form(const PFFFT_Setup* s, int nf, int ordered, int inplace) {
+    if (pffft_internal_split_levels(s) || pffft_internal_depth_first_levels(s) > 0) {
+        return 1;
+    }
+    return ordered && inplace && nf % 2 == 0 && !t_inplace_first_pass ? 1 : 2;
+}
+
+/* complex N on 'schedule' with the kernels forced (PFFFT_BACKEND_RI) and
+   without (PFFFT_BACKEND_NO_RI): both the same schedule and the 4-lane FMA
+   transforms; in every mode (forward and backward, ordered and not, out
+   of place and in place, work given and NULL within the stack bound of
+   test_split_size()) the same bits; the library's report of the kernel
+   calls (pffft_internal_v3_ri_kernels()) is ri_expected()'s, and, where
+   the library counts, those calls ran in the form ri_backward_form()
+   gives, each counter on its own, with RI and none without. Returns the
+   kernel calls per forward transform, or -1 where the schedule does not
+   apply to N's plan. */
+static int
+test_v3_ri_size(int N, int schedule) {
+    const int nf = 2 * N, hooks = pffft_internal_v3_ri_hooks();
+    PFFFT_Setup* a = ri_setup(N, schedule, PFFFT_BACKEND_RI);
+    PFFFT_Setup* b = ri_setup(N, schedule, PFFFT_BACKEND_NO_RI);
+    float *x, *x0, *y, *z, *work;
+    int k, mode, ip, passes, per_forward = -1;
+    if (!a || !b) {
+        report_failure("[re | im]: setup returned NULL", N, 1, schedule);
+        goto done;
+    }
+    if (!pffft_internal_v3_ri(a) || pffft_internal_v3_ri(b) || !pffft_internal_v3_passes(a)
+        || !pffft_internal_v3_passes(b) || pffft_internal_split_levels(a) != pffft_internal_split_levels(b)
+        || pffft_internal_depth_first_levels(a) != pffft_internal_depth_first_levels(b)) {
+        report_failure("[re | im]: the setups differ in more than the kernels", N, 1, schedule);
+        goto done;
+    }
+    if ((schedule == RI_DF && pffft_internal_depth_first_levels(a) <= 0)
+        || ((schedule == RI_SPLIT1 || schedule == RI_SPLIT0) && pffft_internal_split_levels(a) == 0)) {
+        goto done; /* the plan does not take the schedule */
+    }
+    per_forward = ri_expected(a, N, 1, &ip, &passes);
+    for (k = 0; k < 2; ++k) {
+        const pffft_direction_t d = k ? PFFFT_BACKWARD : PFFFT_FORWARD;
+        if (pffft_internal_v3_ri_kernels(a, d) != ri_expected(a, N, !k, &ip, &passes)
+            || pffft_internal_v3_ri_kernels(b, d) != 0) {
+            printf("FAIL: [re | im] %s N=%d %s: the library reports %d kernel calls (%d without), expected %d\n",
+                   ri_schedule_names[schedule], N, k ? "backward" : "forward", pffft_internal_v3_ri_kernels(a, d),
+                   pffft_internal_v3_ri_kernels(b, d), ri_expected(a, N, !k, &ip, &passes));
+            ++num_failures;
+        }
+    }
+    x = alloc_buf(nf);
+    x0 = alloc_buf(nf);
+    y = alloc_buf(nf);
+    z = alloc_buf(nf);
+    work = alloc_buf(nf);
+    for (k = 0; k < nf; ++k) {
+        x0[k] = (float)urand();
+    }
+    for (mode = 0; mode < 8; ++mode) {
+        const transform_fn fn = (mode & 2) ? pffft_transform_ordered : pffft_transform;
+        const pffft_direction_t d = (mode & 1) ? PFFFT_BACKWARD : PFFFT_FORWARD;
+        const int inplace = mode & 4, forward = d == PFFFT_FORWARD;
+        const int want = ri_expected(a, N, forward, &ip, &passes);
+        const int form = forward ? 0 : ri_backward_form(a, passes, (mode & 2) != 0, inplace);
+        int null_work;
+        for (null_work = 0; null_work < 1 + (nf <= 16384); ++null_work) {
+            float* w = null_work ? NULL : work;
+            unsigned long before[PFFFT_V3_RI_COUNTERS], after[PFFFT_V3_RI_COUNTERS];
+            memcpy(x, x0, sizeof(float) * (size_t)nf);
+            ri_snapshot(before);
+            if (inplace) {
+                fn(b, x, x, w, d);
+                memcpy(z, x, sizeof(float) * (size_t)nf);
+            } else {
+                fn(b, x, z, w, d);
+            }
+            ri_snapshot(after);
+            if (hooks && memcmp(before, after, sizeof before) != 0) {
+                report_failure("[re | im]: kernels ran without PFFFT_BACKEND_RI", N, 1, mode);
+            }
+            memcpy(x, x0, sizeof(float) * (size_t)nf);
+            ri_snapshot(before);
+            if (inplace) {
+                fn(a, x, x, w, d);
+                memcpy(y, x, sizeof(float) * (size_t)nf);
+            } else {
+                fn(a, x, y, w, d);
+            }
+            ri_snapshot(after);
+            for (k = 0; hooks && k < PFFFT_V3_RI_COUNTERS; ++k) {
+                const unsigned long expect = k == ri_counter(ip, form) ? (unsigned long)want : 0;
+                if (after[k] - before[k] != expect) {
+                    printf("FAIL: [re | im] %s N=%d mode %d: counter %d ran %lu times, expected %lu\n",
+                           ri_schedule_names[schedule], N, mode, k, after[k] - before[k], expect);
+                    ++num_failures;
+                }
+            }
+            if (!same_bits(y, z, nf)) {
+                report_failure("[re | im]: results differ from the 4-lane loops", N, 1, 2 * mode + null_work);
+            }
+        }
+    }
+    pffft_aligned_free(x);
+    pffft_aligned_free(x0);
+    pffft_aligned_free(y);
+    pffft_aligned_free(z);
+    pffft_aligned_free(work);
+done:
+    pffft_destroy_setup(a);
+    pffft_destroy_setup(b);
+    return per_forward;
+}
+
+/* the rounding modes of the [re | im] checks that the platform has */
+static const int ri_roundings[] = {
+    FE_TONEAREST,
+#ifdef FE_UPWARD
+    FE_UPWARD,
+#endif
+#ifdef FE_DOWNWARD
+    FE_DOWNWARD,
+#endif
+#ifdef FE_TOWARDZERO
+    FE_TOWARDZERO,
+#endif
+};
+
+/* the bits of a float, with every NaN one value: the kernels promise the
+   stored results of the 4-lane loops except the sign and payload of a
+   NaN */
+static unsigned
+canonical_bits(float v) {
+    unsigned u;
+    memcpy(&u, &v, sizeof u);
+    return v != v ? 0x7fc00000u : u;
+}
+
+/* inputs of the special cases: 0 values of every size, subnormals and
+   signed zeros among them; 1 signed zeros and subnormals alone; 2 some
+   NaNs of either sign among finite values; 3 -FLT_MAX and FLT_MAX among
+   small values, whose sums overflow (with exception flags the 4-lane
+   loops may not raise: only the stored results are compared) */
+static void
+ri_special_input(float* x, int nf, int kind) {
+    int k;
+    for (k = 0; k < nf; ++k) {
+        const double r = urand();
+        float v = (float)r;
+        switch (kind) {
+            case 0: v = (float)ldexp(r, (int)(urand() * 250.0) - 140); break;
+            case 1: v = k % 3 == 0 ? (float)ldexp(1.0 + k % 5, -149) : 0.0f; break;
+            case 2: v = k % 17 == 3 ? (float)NAN : v; break;
+            default: v = k % 7 == 0 ? FLT_MAX : k % 7 == 3 ? -FLT_MAX : v; break;
+        }
+        x[k] = (k % 2 == 0) == (r < 0.5) ? -v : v;
+    }
+}
+
+/* Every kernel and form against the 4-lane loops on special inputs, under
+   each rounding mode the platform supports: complex 80 (radix 4), 96
+   (radix 6) and 160 (radix 8) breadth first forward (the forward kernels)
+   and backward (the interleaving ones); 576 split at one level (radix 4),
+   384 and 512 depth first (radix 6 and 8) backward (the plain backward
+   kernels): nine paths. Where the library counts, each path must have run
+   (radix 8 and 6 with the merged terminal passes; split and depth first
+   where the build has those schedules). Returns the cases compared. */
+static int
+test_v3_ri_special(void) {
+    static const int cases[][3] = {
+        /* N, schedule, form: 0 forward, 2 backward interleaving, 1 backward */
+        {80, RI_BF, 0},  {80, RI_BF, 2},      {96, RI_BF, 0},  {96, RI_BF, 2},  {160, RI_BF, 0},
+        {160, RI_BF, 2}, {576, RI_SPLIT1, 1}, {384, RI_DF, 1}, {512, RI_DF, 1},
+    };
+    const int hooks = pffft_internal_v3_ri_hooks(), saved = fegetround();
+    int compared = 0, c, r, kind, k;
+    for (c = 0; c < (int)(sizeof cases / sizeof cases[0]); ++c) {
+        const int N = cases[c][0], nf = 2 * N, form = cases[c][2];
+        const pffft_direction_t d = form ? PFFFT_BACKWARD : PFFFT_FORWARD;
+        PFFFT_Setup* a = ri_setup(N, cases[c][1], PFFFT_BACKEND_RI);
+        PFFFT_Setup* b = ri_setup(N, cases[c][1], PFFFT_BACKEND_NO_RI);
+        float *x = alloc_buf(nf), *y = alloc_buf(nf), *z = alloc_buf(nf);
+        int ip = 0, passes = 0, transforms = 0;
+        const int want = a ? ri_expected(a, N, form == 0, &ip, &passes) : 0;
+        /* the form this build's plan and schedule take: the one named where
+           the build has the schedule */
+        const int taken = form == 0 ? 0 : a ? ri_backward_form(a, passes, 0, 0) : form;
+        const int counter = ri_counter(ip, taken);
+        const unsigned long before = ri_calls(counter);
+        /* with the default threshold and the merged terminal passes, each
+           named path runs where the build has its schedule */
+        const int named_path = pffft_internal_v3_ri_min_bytes() == 512 && t_terminal_radix8
+                               && (cases[c][1] == RI_SPLIT1 ? t_split
+                                   : cases[c][1] == RI_DF   ? t_depth_first
+                                                            : 1);
+        if (!a || !b) {
+            report_failure("[re | im] special: setup returned NULL", N, 1, form);
+        }
+        for (r = 0; a && b && r < (int)(sizeof ri_roundings / sizeof ri_roundings[0]); ++r) {
+            if (fesetround(ri_roundings[r]) != 0) {
+                continue; /* not supported here */
+            }
+            for (kind = 0; kind < 4; ++kind) {
+                ri_special_input(x, nf, kind);
+                pffft_transform(a, x, y, NULL, d);
+                pffft_transform(b, x, z, NULL, d);
+                ++transforms;
+                for (k = 0; k < nf && canonical_bits(y[k]) == canonical_bits(z[k]); ++k) {}
+                if (k < nf) {
+                    printf("FAIL: [re | im] special N=%d %s form %d, rounding %d, input %d: index %d %08x, 4-lane "
+                           "loop %08x\n",
+                           N, ri_schedule_names[cases[c][1]], form, r, kind, k, canonical_bits(y[k]),
+                           canonical_bits(z[k]));
+                    ++num_failures;
+                }
+                ++compared;
+            }
+        }
+        (void)fesetround(saved);
+        if ((named_path && (want <= 0 || taken != form))
+            || (hooks && ri_calls(counter) - before != (unsigned long)want * (unsigned long)transforms)) {
+            printf("FAIL: [re | im] special N=%d %s form %d: the kernel of form %d ran %lu times, %d per transform "
+                   "expected\n",
+                   N, ri_schedule_names[cases[c][1]], form, taken, ri_calls(counter) - before, want);
+            ++num_failures;
+        }
+        pffft_aligned_free(x);
+        pffft_aligned_free(y);
+        pffft_aligned_free(z);
+        pffft_destroy_setup(a);
+        pffft_destroy_setup(b);
+    }
+    return compared;
+}
+
+#if defined(T_V3_RI_HOOKS)
+/* one pass of the kernel and the 4-lane loop on x (pffft_internal_v3_ri_pass())
+   compared: 1 if the stored results are the same but for NaN sign and
+   payload, with *finite set where every result is finite */
+static int
+ri_pass_same(int ip, int form, const float* x, float* r, float* o, int n, int* finite) {
+    int k;
+    *finite = 1;
+    (void)pffft_internal_v3_ri_pass(ip, 1, form, x, r, o);
+    for (k = 0; k < n; ++k) {
+        if (canonical_bits(r[k]) != canonical_bits(o[k])) {
+            return 0;
+        }
+        *finite &= isfinite(r[k]) != 0;
+    }
+    return 1;
+}
+
+/* The nine kernel paths one pass at a time against the 4-lane loop
+   (pffft_internal_v3_ri_pass(), in the instrumented copy only), on
+   controlled inputs: zeros but for two values, at every pair of
+   positions, from -FLT_MAX, FLT_MAX, 1, -0, 1/3 (inexact products), the
+   smallest subnormal, infinity and NaN, in every rounding mode; the
+   stored results compared (not the exception flags). That covers an
+   overflow in the half of a register that the kernel computes and
+   discards: radix 4 with x1r = -FLT_MAX and x3r = 1 in one lane, rounding
+   upward, which overflows only in x3r - x1r, the part the loop never
+   computes; there the results must be finite and the same, checked by
+   name. Every path must also have cases whose results are all finite.
+   Returns the cases compared, or -1 where the library has no such
+   entry. */
+static int
+test_v3_ri_direct(void) {
+    static const int radix[3] = {4, 8, 6};
+    const int saved = fegetround();
+    float values[8];
+    float *x = alloc_buf(64), *r = alloc_buf(64), *o = alloc_buf(64);
+    int compared = 0, finite_total = 0, i, form, m, p, q, a, b, fin;
+    values[0] = -FLT_MAX;
+    values[1] = FLT_MAX;
+    values[2] = 1.0f;
+    values[3] = -0.0f;
+    values[4] = 1.0f / 3.0f;
+    values[5] = (float)ldexp(1.0, -149);
+    values[6] = (float)INFINITY;
+    values[7] = (float)NAN;
+    memset(x, 0, 64 * sizeof(float));
+    if (pffft_internal_v3_ri_pass(4, 1, 0, x, r, o) < 0) {
+        compared = -1;
+        goto done;
+    }
+    for (i = 0; i < 3; ++i) {
+        const int ip = radix[i], n = 8 * ip;
+        for (form = 0; form < 3; ++form) {
+            int path_finite = 0, reported = 0;
+            if (pffft_internal_v3_ri_pass(ip, 1, form, x, r, o) == 0) {
+                if (ip == 4 || t_terminal_radix8) {
+                    printf("FAIL: [re | im] pass radix %d form %d: no kernel\n", ip, form);
+                    ++num_failures;
+                }
+                continue;
+            }
+            for (m = 0; m < (int)(sizeof ri_roundings / sizeof ri_roundings[0]); ++m) {
+                if (fesetround(ri_roundings[m]) != 0) {
+                    continue;
+                }
+                for (p = 0; p < n; ++p) {
+                    for (q = p; q < n; ++q) {
+                        for (a = 0; a < 8; ++a) {
+                            for (b = 0; b < 8; ++b) {
+                                x[p] = values[a];
+                                x[q] = values[b];
+                                if (!ri_pass_same(ip, form, x, r, o, n, &fin) && reported++ < 3) {
+                                    printf("FAIL: [re | im] pass radix %d form %d rounding %d: x[%d] = %g, x[%d] = "
+                                           "%g\n",
+                                           ip, form, m, p, (double)values[a], q, (double)values[b]);
+                                    ++num_failures;
+                                }
+                                path_finite += fin;
+                                ++compared;
+                                x[p] = 0.0f;
+                                x[q] = 0.0f;
+                            }
+                        }
+                    }
+                }
+            }
+            (void)fesetround(saved);
+            if (reported > 3) {
+                printf("FAIL: [re | im] pass radix %d form %d: %d differing cases\n", ip, form, reported);
+                ++num_failures;
+            }
+            if (path_finite == 0) {
+                printf("FAIL: [re | im] pass radix %d form %d: no case with finite results\n", ip, form);
+                ++num_failures;
+            }
+            finite_total += path_finite;
+        }
+    }
+#ifdef FE_UPWARD
+    /* the case by name: leg j's real part in lane 0 is x[8 j] */
+    for (form = 0; form < 3 && fesetround(FE_UPWARD) == 0; ++form) {
+        int same;
+        x[8] = -FLT_MAX;
+        x[24] = 1.0f;
+        same = ri_pass_same(4, form, x, r, o, 32, &fin);
+        (void)fesetround(saved);
+        if (!same || !fin) {
+            printf("FAIL: [re | im] pass radix 4 form %d, x1r = -FLT_MAX, x3r = 1, rounding upward: %s\n", form,
+                   same ? "results not finite" : "results differ");
+            ++num_failures;
+        }
+        x[8] = 0.0f;
+        x[24] = 0.0f;
+    }
+#endif
+    printf("[re | im] passes: compared %d cases, %d with finite results\n", compared, finite_total);
+done:
+    (void)fesetround(saved);
+    pffft_aligned_free(x);
+    pffft_aligned_free(r);
+    pffft_aligned_free(o);
+    return compared;
+}
+
+#endif
+
+/* PFFFT_TEST_REQUIRE_V3=1: the build and the CPU must have the 4-lane FMA
+   transforms */
+static int
+v3_required(void) {
+    const char* require = getenv("PFFFT_TEST_REQUIRE_V3");
+    return require && strcmp(require, "1") == 0;
+}
+
+/* The [re | im] kernels of the last complex pass of the 4-lane FMA
+   transforms (PFFFT_BACKEND_RI), where the build and the CPU have those:
+   the same bits as the 4-lane loops in every schedule and mode, also on
+   special inputs under every rounding mode (test_v3_ri_special()), and in
+   test_pffft_accuracy_v3ri, whose instrumented copy counts them, exactly
+   the calls the plan and the library's threshold ask for, in the form
+   the schedule asks for. That test runs every complex size up to max_n in
+   every schedule; the other only the named cases, whose calls are also
+   checked against these numbers where the library's threshold is the
+   default 512 bytes (and the merged terminal passes are built): unsplit
+   80 (radix 4), 96 (radix 6) and 160 (radix 8), one each; depth first 256
+   (512-byte leaves) none, 384 four of radix 6, 512 four of radix 8;
+   complex 576 split one level three of radix 4, at two levels (512-byte
+   blocks) none. Returns the number of setups compared. */
+static int
+test_v3_ri(int max_n) {
+    static const int named[][3] = {
+        {80, RI_BF, 1},  {96, RI_BF, 1},  {160, RI_BF, 1},     {256, RI_DF, 0},
+        {384, RI_DF, 4}, {512, RI_DF, 4}, {576, RI_SPLIT1, 3}, {576, RI_SPLIT0, 0},
+    };
+    const int hooks = pffft_internal_v3_ri_hooks();
+    const unsigned long long min_bytes = pffft_internal_v3_ri_min_bytes();
+    int compared = 0, special, N, s, i;
+    if (!pffft_internal_v3_available()) {
+        PFFFT_Setup* none = pffft_internal_new_setup(1024, PFFFT_COMPLEX, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_RI);
+        if (none) {
+            report_failure("[re | im] kernels where the 4-lane FMA transforms are not available", 1024, 1, 0);
+            pffft_destroy_setup(none);
+        }
+        printf("[re | im] kernels: no 4-lane FMA transforms in this build or on this CPU\n");
+        return 0;
+    }
+#if defined(T_EXPECT_PARENT_PRIVATE_DEFINITION)
+    if (min_bytes != t_parent_ri_min_bytes) {
+        printf("FAIL: the library's PFFFT_V3_RI_MIN_BYTES is %llu, the parent's definition %llu\n", min_bytes,
+               t_parent_ri_min_bytes);
+        ++num_failures;
+    }
+#endif
+    if (t_v3_ri_only) {
+        for (N = 16; N <= max_n; N += 16) {
+            if (is_smooth(N / 16)) {
+                for (s = 0; s < RI_SCHEDULES; ++s) {
+                    compared += test_v3_ri_size(N, s) >= 0;
+                }
+            }
+        }
+    }
+    for (i = 0; i < (int)(sizeof named / sizeof named[0]); ++i) {
+        const int n = named[i][0], schedule = named[i][1];
+        const int got = test_v3_ri_size(n, schedule);
+        /* (the depth-first cases are plans of the merged terminal passes:
+           384 is 4, 4, 6 and 512 is 4, 4, 8 there) */
+        const int applies = schedule == RI_DF ? t_depth_first && t_terminal_radix8 : (schedule == RI_BF || t_split);
+        compared += got >= 0;
+        if (applies && got < 0) {
+            printf("FAIL: [re | im] %s N=%d: the plan did not take the schedule\n", ri_schedule_names[schedule], n);
+            ++num_failures;
+        }
+        if (applies && min_bytes == 512 && t_terminal_radix8 && got != named[i][2]) {
+            printf("FAIL: [re | im] %s N=%d: %d kernel calls per transform, expected %d\n", ri_schedule_names[schedule],
+                   n, got, named[i][2]);
+            ++num_failures;
+        }
+    }
+    /* the size checks with the kernels forced, through new_test_setup(),
+       which checks the requested arithmetic and kernels */
+    g_backend = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_RI;
+    for (i = 0; i < (int)(sizeof named / sizeof named[0]); ++i) {
+        if (named[i][1] == RI_BF) {
+            test_size(named[i][0], 1);
+        }
+    }
+    g_backend = PFFFT_BACKEND_AUTO;
+    special = test_v3_ri_special();
+#if defined(T_V3_RI_HOOKS)
+    (void)test_v3_ri_direct();
+#endif
+    printf("[re | im] kernels: compared %d setups and %d special cases (%s)\n", compared, special,
+           hooks ? "counted" : "not counted");
+    if (hooks) {
+        printf("  calls: forward %lu %lu %lu, backward %lu %lu %lu, interleaving %lu %lu %lu (radix 4, 8, 6)\n",
+               pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_F4), pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_F8),
+               pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_F6), pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_B4),
+               pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_B8), pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_B6),
+               pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_OL4), pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_OL8),
+               pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_OL6));
+    }
+    if (t_v3_ri_only && !hooks) {
+        printf("FAIL: the library of test_pffft_accuracy_v3ri does not count the [re | im] kernels\n");
+        ++num_failures;
+    }
+    return compared;
+}
+
 /* 1 in test_pffft_accuracy_lines (T_LINES_ONLY), which runs only the
    line-store checks, on the instrumented library */
 #if defined(T_LINES_ONLY)
@@ -1400,6 +1974,7 @@ main(int argc, char** argv) {
         return 2;
     }
     t_terminal_radix8 = pffft_internal_pass_config(PFFFT_PASS_CONFIG_TERMINAL_RADIX8);
+    t_inplace_first_pass = pffft_internal_pass_config(PFFFT_PASS_CONFIG_INPLACE_FIRST_PASS);
     t_depth_first = pffft_internal_pass_config(PFFFT_PASS_CONFIG_DEPTH_FIRST);
     t_split = pffft_internal_pass_config(PFFFT_PASS_CONFIG_SPLIT);
     t_df_min_bytes_wide = pffft_internal_pass_limit(PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_WIDE);
@@ -1414,11 +1989,29 @@ main(int argc, char** argv) {
         printf("FAIL: PFFFT_TEST_REQUIRE_LINES=1, but the build does not have the line-store passes\n");
         return 1;
     }
+    if (t_v3_ri_only && !pffft_internal_v3_available()) {
+        /* test_pffft_accuracy_v3ri without the 4-lane FMA transforms (the
+           build, a fused baseline, or the CPU): skipped (77) at once,
+           unless they are required */
+        if (!v3_required()) {
+            printf("[re | im] kernels: no 4-lane FMA transforms in this build or on this CPU (skipped)\n");
+            return 77;
+        }
+        printf("FAIL: PFFFT_TEST_REQUIRE_V3=1, but the build or the CPU does not have the 4-lane FMA transforms\n");
+        return 1;
+    }
     if (!test_reference()) {
         printf("FAIL: reference DFT disagrees with the naive DFT\n");
         return 1;
     }
     test_size_helpers();
+    if (t_v3_ri_only) {
+        /* test_pffft_accuracy_v3ri: only the [re | im] checks, on the
+           instrumented copy that counts the kernels */
+        (void)test_v3_ri(max_n);
+        release_twiddles();
+        return finish();
+    }
     if (t_lines_only) {
         /* test_pffft_accuracy_lines: only the line-store checks, on the
            instrumented library that counts them */
@@ -1572,6 +2165,10 @@ main(int argc, char** argv) {
             printf("4-lane FMA transforms: not available in this build or on this CPU\n");
         }
     }
+
+    /* the [re | im] kernels of their last complex pass: the named cases
+       here, every size and schedule in test_pffft_accuracy_v3ri */
+    (void)test_v3_ri(max_n);
 
     /* the 8-lane backend, where the build and the CPU have it: N must be a
      multiple of 64 (complex) or 128 (real) with N/8 = 2^a 3^b 5^c */

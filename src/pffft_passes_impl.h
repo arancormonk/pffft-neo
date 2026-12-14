@@ -92,6 +92,43 @@
 
 #if !PF_INPLACE_CODELETS
 #include "pffft_pass_config.h" /* PFFFT_TERMINAL_RADIX8, PFFFT_INPLACE_FIRST_PASS */
+
+/* whether a [re | im] kernel runs the last complex pass of the setup
+   (PFFFT_SETUP_RI_LAST; see cfftf1_passes_ps() below), an argument of the drivers
+   only where they are compiled (pffft_v3_tu.c: PF_V3_RI): PF_RI_PARAM in a
+   driver's parameters, PF_RI_ARG(x) in its calls, both empty elsewhere,
+   so that the other copies of the drivers are as they were. The including
+   file undefines them after its last driver. */
+#undef PF_RI_PARAM
+#undef PF_RI_ARG
+#undef PF_RI_OF
+#undef PF_RI_TAIL
+#undef PF_RI_TAIL_OL
+#undef PF_RI_RUNS
+#define PF_RI_OF(setup) (((setup)->kind & PFFFT_SETUP_RI_LAST) != 0)
+#if defined(PF_V3_RI) && PF_V3_RI
+#define PF_RI_PARAM  , int ri
+#define PF_RI_ARG(x) , x
+/* the breadth-first tails of the passes: with the kernel's pass where one
+   runs (ri), else the plain copies (cfftf1_tail_plain_ps() below), whose
+   code has no trace of the kernels. The plain call is laid out in line
+   (GCC put it after the function, behind two jumps, for the small
+   transforms that take it); a setup with a kernel, 640 bytes or more,
+   takes one jump more. */
+#if defined(__GNUC__)
+#define PF_RI_RUNS(ri) __builtin_expect((ri) != 0, 0)
+#else
+#define PF_RI_RUNS(ri) (ri)
+#endif
+#define PF_RI_TAIL(ri, ...) (PF_RI_RUNS(ri) ? cfftf1_tail_ps(__VA_ARGS__, 1) : cfftf1_tail_plain_ps(__VA_ARGS__))
+#define PF_RI_TAIL_OL(ri, ...)                                                                                         \
+    (PF_RI_RUNS(ri) ? cfftf1_tail_ol_ps(__VA_ARGS__, 1) : cfftf1_tail_ol_plain_ps(__VA_ARGS__))
+#else
+#define PF_RI_PARAM
+#define PF_RI_ARG(x)
+#define PF_RI_TAIL(ri, ...)    cfftf1_tail_ps(__VA_ARGS__)
+#define PF_RI_TAIL_OL(ri, ...) cfftf1_tail_ol_ps(__VA_ARGS__)
+#endif
 #endif
 
 /* the header of the eight codelet bodies compiled twice: for the regular
@@ -3169,6 +3206,323 @@ static NEVER_INLINE(void) passf5_il_ip_ps(int ido, v4sf* c, const float* wa1, co
 #endif /* PFFFT_INPLACE_FIRST_PASS */
 #endif /* PFFFT_INPLACE_FIRST_PASS || PFFFT_DEPTH_FIRST */
 
+#if defined(PF_V3_RI) && PF_V3_RI
+#if SIMD_SZ != 4
+#error "the [re | im] kernels need the 4-lane SSE vectors"
+#endif
+/*
+  The last complex pass with 256-bit [re | im] kernels (pffft_v3_tu.c only:
+  PF_V3_RI, defined there after the target pragmas; PFFFT_SETUP_RI). In that
+  pass (one complex element per leg, no twiddles) the real and the
+  imaginary vector of an element lie next to each other, so one 256-bit
+  register holds the element as [re | im]: a 32-byte load or store where
+  the loops above have two of 16 bytes. Each lane gets the operation of
+  those loops, on the same operands in the same order: the stored results
+  are the same bits, in every rounding mode, except the sign and payload of
+  a NaN (which already differ between compilers). Where the loop gives the real and the
+  imaginary part different operations, both are computed on the whole
+  register and blended (PF_RI: one half of each), and the leg multiplied
+  by i is taken from the two differences (PF_RIX), never by negating one.
+  Operations on the discarded halves can raise floating-point exception
+  flags that the loops do not raise.
+
+  The backward radix-8 and radix-6 passes treat the parts the other way
+  round (PF_PASS8(cc, 1, 0, ...)): there the register holds [arith-imag |
+  arith-real], so F (1 forward, 0 backward) swaps the roles of the halves
+  in PF_RI and PF_RIX. The backward interleaving forms store each result
+  through vpermps in the order PF_INTERLEAVE2 gives (indices 0, 4, 1, 5,
+  2, 6, 3, 7); nothing runs them forward.
+
+  Only for a local pass of more than PFFFT_V3_RI_MIN_BYTES
+  (pffft_pass_config.h: 32-byte loads of what the pass before stored in
+  16-byte halves just before cannot be forwarded), out of line (each
+  NEVER_INLINE function below, so that the loops above compile as without
+  them), and each clears the upper halves of the ymm registers before it
+  returns.
+*/
+#define PF_RI_LD(p)      _mm256_loadu_ps((const float*)(p))
+#define PF_RI_ST(p, v)   _mm256_storeu_ps((float*)(p), v)
+#define PF_RI_IL(p, v)   _mm256_storeu_ps((float*)(p), _mm256_permutevar8x32_ps(v, il))
+#define PF_RI_ADD(a, b)  _mm256_add_ps(a, b)
+#define PF_RI_SUB(a, b)  _mm256_sub_ps(a, b)
+#define PF_RI_SWAP(a)    _mm256_permute2f128_ps(a, a, 0x01)
+#define PF_RI_LOHI(a, b) _mm256_blend_ps(a, b, 0xF0)        /* [a.lo | b.hi] */
+#define PF_RI_HILO(a, b) _mm256_permute2f128_ps(a, b, 0x21) /* [a.hi | b.lo] */
+/* the real-role part from re, the imaginary-role part from im */
+#define PF_RI(F, re, im) ((F) ? PF_RI_LOHI(re, im) : PF_RI_LOHI(im, re))
+/* the real-role part from the imaginary-role half of a, the
+   imaginary-role part from the real-role half of b */
+#define PF_RIX(F, a, b)  ((F) ? PF_RI_HILO(a, b) : PF_RI_HILO(b, a))
+#define PF_RI_IL_IDX     _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7)
+
+/* passf4 with ido == 2 (passf4_op_body; passf4_il_butterfly for the
+   interleaving form), output j to ST(ch + j * l1ido, .); fsign as there */
+#define PF_RI4_LOOP(ST, fsign)                                                                                         \
+    for (k = 0; k < l1ido; k += 2, ch += 2, cc += 8) {                                                                 \
+        const __m256 x0 = PF_RI_LD(cc), x1 = PF_RI_LD(cc + 2), x2 = PF_RI_LD(cc + 4), x3 = PF_RI_LD(cc + 6);           \
+        /* [tr1 | ti1], [tr2 | ti2], [tr3 | ti3], [tr4 | ti4] = [x3i - x1i | x1r - x3r] */                             \
+        const __m256 t1 = PF_RI_SUB(x0, x2), t2 = PF_RI_ADD(x0, x2), t3 = PF_RI_ADD(x1, x3);                           \
+        const __m256 t4 = PF_RI_HILO(PF_RI_SUB(x3, x1), PF_RI_SUB(x1, x3));                                            \
+        ST(ch, PF_RI_ADD(t2, t3));                                                                                     \
+        ST(ch + l1ido, (fsign) > 0 ? PF_RI_ADD(t1, t4) : PF_RI_SUB(t1, t4));                                           \
+        ST(ch + 2 * l1ido, PF_RI_SUB(t2, t3));                                                                         \
+        ST(ch + 3 * l1ido, (fsign) > 0 ? PF_RI_SUB(t1, t4) : PF_RI_ADD(t1, t4));                                       \
+    }
+
+#if PFFFT_TERMINAL_RADIX8
+/* PF_PASS8, F as above. Even half: s = x_j + x_{j+4}, t4 = [s1i - s3i |
+   s3r - s1r]. Odd half: d = x_j - x_{j+4}; p1 = [d1r + d1i | d1i - d1r],
+   p3 = [d3i - d3r | d3r + d3i] (p3r, s3_), t1 = [d0r - d2i | d0i + d2r],
+   t2 = [d0r + d2i | d0i - d2r], q3 = [p1r + p3r | p1i - s3_], e = [p1r -
+   p3r | p1i + s3_] (er_, ei_); outputs 3 and 7 from fmadd(k8, swap(e), t1)
+   and fnmadd(k8, swap(e), t1), one half of each. The inputs are loaded
+   again for the odd half, as in PF_PASS8. */
+#define PF_RI8_LOOP(ST, F)                                                                                             \
+    for (k = 0; k < l1ido; k += 2, ch += 2, cc += 16) {                                                                \
+        {                                                                                                              \
+            const __m256 s0 = PF_RI_ADD(PF_RI_LD(cc), PF_RI_LD(cc + 8));                                               \
+            const __m256 s1 = PF_RI_ADD(PF_RI_LD(cc + 2), PF_RI_LD(cc + 10));                                          \
+            const __m256 s2 = PF_RI_ADD(PF_RI_LD(cc + 4), PF_RI_LD(cc + 12));                                          \
+            const __m256 s3 = PF_RI_ADD(PF_RI_LD(cc + 6), PF_RI_LD(cc + 14));                                          \
+            const __m256 t1 = PF_RI_SUB(s0, s2), t2 = PF_RI_ADD(s0, s2), t3 = PF_RI_ADD(s1, s3);                       \
+            const __m256 t4 = PF_RIX(F, PF_RI_SUB(s1, s3), PF_RI_SUB(s3, s1));                                         \
+            ST(ch, PF_RI_ADD(t2, t3));                                                                                 \
+            ST(ch + 2 * l1ido, PF_RI_ADD(t1, t4));                                                                     \
+            ST(ch + 4 * l1ido, PF_RI_SUB(t2, t3));                                                                     \
+            ST(ch + 6 * l1ido, PF_RI_SUB(t1, t4));                                                                     \
+        }                                                                                                              \
+        {                                                                                                              \
+            const __m256 d0 = PF_RI_SUB(PF_RI_LD(cc), PF_RI_LD(cc + 8));                                               \
+            const __m256 d1 = PF_RI_SUB(PF_RI_LD(cc + 2), PF_RI_LD(cc + 10));                                          \
+            const __m256 d2 = PF_RI_SUB(PF_RI_LD(cc + 4), PF_RI_LD(cc + 12));                                          \
+            const __m256 d3 = PF_RI_SUB(PF_RI_LD(cc + 6), PF_RI_LD(cc + 14));                                          \
+            const __m256 w1 = PF_RI_SWAP(d1), w2 = PF_RI_SWAP(d2), w3 = PF_RI_SWAP(d3);                                \
+            const __m256 p1 = PF_RI(F, PF_RI_ADD(d1, w1), PF_RI_SUB(d1, w1));                                          \
+            const __m256 p3 = PF_RI(F, PF_RI_SUB(w3, d3), PF_RI_ADD(w3, d3));                                          \
+            const __m256 t1 = PF_RI(F, PF_RI_SUB(d0, w2), PF_RI_ADD(d0, w2));                                          \
+            const __m256 t2 = PF_RI(F, PF_RI_ADD(d0, w2), PF_RI_SUB(d0, w2));                                          \
+            const __m256 a = PF_RI_ADD(p1, p3), b = PF_RI_SUB(p1, p3);                                                 \
+            const __m256 q3 = PF_RI(F, a, b), se = PF_RI_SWAP(PF_RI(F, b, a));                                         \
+            const __m256 f = _mm256_fmadd_ps(k8, se, t1), g = _mm256_fnmadd_ps(k8, se, t1);                            \
+            ST(ch + 1 * l1ido, _mm256_fmadd_ps(k8, q3, t2));                                                           \
+            ST(ch + 3 * l1ido, PF_RI(F, f, g));                                                                        \
+            ST(ch + 5 * l1ido, _mm256_fnmadd_ps(k8, q3, t2));                                                          \
+            ST(ch + 7 * l1ido, PF_RI(F, g, f));                                                                        \
+        }                                                                                                              \
+    }
+
+/* PF_PASS6, F as above: u = taui * swap(s1 - s2) (each half the loop's
+   taui times a part, the constant positive), outputs [cr + ui | ci - ur]
+   and [cr - ui | ci + ur] from c + u and c - u */
+#define PF_RI6_LOOP(ST, F)                                                                                             \
+    for (k = 0; k < l1ido; k += 2, ch += 2, cc += 12) {                                                                \
+        {                                                                                                              \
+            const __m256 s0 = PF_RI_ADD(PF_RI_LD(cc), PF_RI_LD(cc + 6));                                               \
+            const __m256 s1 = PF_RI_ADD(PF_RI_LD(cc + 4), PF_RI_LD(cc + 10));                                          \
+            const __m256 s2 = PF_RI_ADD(PF_RI_LD(cc + 8), PF_RI_LD(cc + 2));                                           \
+            const __m256 t = PF_RI_ADD(s1, s2), c = _mm256_fmadd_ps(taur, t, s0);                                      \
+            const __m256 u = _mm256_mul_ps(taui, PF_RI_SWAP(PF_RI_SUB(s1, s2)));                                       \
+            const __m256 a = PF_RI_ADD(c, u), b = PF_RI_SUB(c, u);                                                     \
+            ST(ch, PF_RI_ADD(s0, t));                                                                                  \
+            ST(ch + 4 * l1ido, PF_RI(F, a, b));                                                                        \
+            ST(ch + 2 * l1ido, PF_RI(F, b, a));                                                                        \
+        }                                                                                                              \
+        {                                                                                                              \
+            const __m256 d0 = PF_RI_SUB(PF_RI_LD(cc), PF_RI_LD(cc + 6));                                               \
+            const __m256 d1 = PF_RI_SUB(PF_RI_LD(cc + 4), PF_RI_LD(cc + 10));                                          \
+            const __m256 d2 = PF_RI_SUB(PF_RI_LD(cc + 8), PF_RI_LD(cc + 2));                                           \
+            const __m256 t = PF_RI_ADD(d1, d2), c = _mm256_fmadd_ps(taur, t, d0);                                      \
+            const __m256 u = _mm256_mul_ps(taui, PF_RI_SWAP(PF_RI_SUB(d1, d2)));                                       \
+            const __m256 a = PF_RI_ADD(c, u), b = PF_RI_SUB(c, u);                                                     \
+            ST(ch + 3 * l1ido, PF_RI_ADD(d0, t));                                                                      \
+            ST(ch + 1 * l1ido, PF_RI(F, a, b));                                                                        \
+            ST(ch + 5 * l1ido, PF_RI(F, b, a));                                                                        \
+        }                                                                                                              \
+    }
+#endif /* PFFFT_TERMINAL_RADIX8 */
+
+/* the kernels: plain (from cc to ch, both directions) and interleaving
+   (from cc to out, backward). cc and ch are not 'restrict' in radix 8 and
+   6, as in passf8_ps, so that the odd half loads its inputs again. */
+static NEVER_INLINE(void) passf4_ri_ps(int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, float fsign) {
+    const int l1ido = 2 * l1;
+    int k;
+    if (fsign > 0) {
+        PF_V3_RI_COUNT(PFFFT_V3_RI_COUNT_B4);
+        PF_RI4_LOOP(PF_RI_ST, +1.f)
+    } else {
+        PF_V3_RI_COUNT(PFFFT_V3_RI_COUNT_F4);
+        PF_RI4_LOOP(PF_RI_ST, -1.f)
+    }
+    _mm256_zeroupper();
+}
+
+static NEVER_INLINE(void) passf4_ri_ol_ps(int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch) {
+    const int l1ido = 2 * l1;
+    const __m256i il = PF_RI_IL_IDX;
+    int k;
+    PF_V3_RI_COUNT(PFFFT_V3_RI_COUNT_OL4);
+    PF_RI4_LOOP(PF_RI_IL, +1.f)
+    _mm256_zeroupper();
+}
+
+#if PFFFT_TERMINAL_RADIX8
+static NEVER_INLINE(void) passf8_ri_ps(int l1, const v4sf* cc, v4sf* ch, float fsign) {
+    const float c8 = (float)M_SQRT1_2;
+    const __m256 k8 = _mm256_set1_ps(c8);
+    const int l1ido = 2 * l1;
+    int k;
+    if (fsign > 0) {
+        PF_V3_RI_COUNT(PFFFT_V3_RI_COUNT_B8);
+        PF_RI8_LOOP(PF_RI_ST, 0)
+    } else {
+        PF_V3_RI_COUNT(PFFFT_V3_RI_COUNT_F8);
+        PF_RI8_LOOP(PF_RI_ST, 1)
+    }
+    _mm256_zeroupper();
+}
+
+static NEVER_INLINE(void) passf8_ri_ol_ps(int l1, const v4sf* cc, v4sf* ch) {
+    const float c8 = (float)M_SQRT1_2;
+    const __m256 k8 = _mm256_set1_ps(c8);
+    const __m256i il = PF_RI_IL_IDX;
+    const int l1ido = 2 * l1;
+    int k;
+    PF_V3_RI_COUNT(PFFFT_V3_RI_COUNT_OL8);
+    PF_RI8_LOOP(PF_RI_IL, 0)
+    _mm256_zeroupper();
+}
+
+static NEVER_INLINE(void) passf6_ri_ps(int l1, const v4sf* cc, v4sf* ch, float fsign) {
+    const float ctaur = -0.5f, ctaui = (float)0.86602540378443864676; /* cos, sin(2*pi/3) */
+    const __m256 taur = _mm256_set1_ps(ctaur), taui = _mm256_set1_ps(ctaui);
+    const int l1ido = 2 * l1;
+    int k;
+    if (fsign > 0) {
+        PF_V3_RI_COUNT(PFFFT_V3_RI_COUNT_B6);
+        PF_RI6_LOOP(PF_RI_ST, 0)
+    } else {
+        PF_V3_RI_COUNT(PFFFT_V3_RI_COUNT_F6);
+        PF_RI6_LOOP(PF_RI_ST, 1)
+    }
+    _mm256_zeroupper();
+}
+
+static NEVER_INLINE(void) passf6_ri_ol_ps(int l1, const v4sf* cc, v4sf* ch) {
+    const float ctaur = -0.5f, ctaui = (float)0.86602540378443864676; /* cos, sin(2*pi/3) */
+    const __m256 taur = _mm256_set1_ps(ctaur), taui = _mm256_set1_ps(ctaui);
+    const __m256i il = PF_RI_IL_IDX;
+    const int l1ido = 2 * l1;
+    int k;
+    PF_V3_RI_COUNT(PFFFT_V3_RI_COUNT_OL6);
+    PF_RI6_LOOP(PF_RI_IL, 0)
+    _mm256_zeroupper();
+}
+
+#undef PF_RI6_LOOP
+#undef PF_RI8_LOOP
+#endif /* PFFFT_TERMINAL_RADIX8 */
+#undef PF_RI4_LOOP
+#undef PF_RI_IL_IDX
+#undef PF_RIX
+#undef PF_RI
+#undef PF_RI_HILO
+#undef PF_RI_LOHI
+#undef PF_RI_SWAP
+#undef PF_RI_SUB
+#undef PF_RI_ADD
+#undef PF_RI_IL
+#undef PF_RI_ST
+#undef PF_RI_LD
+
+/* the last pass (one complex element per leg) of radix ip with l1 groups
+   by its kernel, where cfftf1_passes_ps() decided it takes one
+   (PFFFT_V3_RI_RADIX, PFFFT_V3_RI_SIZE). To il_out interleaved if
+   'interleave' (backward), else from in to out. Out of line, so that the
+   drivers that call it keep their code but for one call (inlined, its six
+   calls made cfftf1_tail_ol_ps a third to three quarters longer). */
+static NEVER_INLINE(void)
+    passf_ri_last(int ip, int l1, const v4sf* in, v4sf* out, int isign, int interleave, v4sf* il_out) {
+    assert(PFFFT_V3_RI_RADIX(ip) && PFFFT_V3_RI_SIZE(ip, l1));
+    assert(!interleave || isign > 0);
+#if PFFFT_TERMINAL_RADIX8
+    if (ip == 8) {
+        if (interleave) {
+            passf8_ri_ol_ps(l1, in, il_out);
+        } else {
+            passf8_ri_ps(l1, in, out, (float)isign);
+        }
+        return;
+    }
+    if (ip == 6) {
+        if (interleave) {
+            passf6_ri_ol_ps(l1, in, il_out);
+        } else {
+            passf6_ri_ps(l1, in, out, (float)isign);
+        }
+        return;
+    }
+#else
+    (void)ip; /* radix 4 alone has a kernel */
+#endif
+    if (interleave) {
+        passf4_ri_ol_ps(l1, in, il_out);
+    } else {
+        passf4_ri_ps(l1, in, out, (float)isign);
+    }
+}
+
+#if defined(PFFFT_V3_RI_HOOKS)
+/* for the tests (the instrumented copy only; pffft_internal_v3_ri_pass()):
+   one last pass of radix ip with l1 groups on 'in' (8 * ip * l1 floats),
+   form 0 forward, 1 backward, 2 backward interleaving, by the kernel into
+   ri and by the 4-lane loop the dispatch would run instead into loop.
+   Returns 0 for a radix this build has no kernel of. */
+int pffft_v3_ri_pass_check(int ip, int l1, int form, const float* in, float* ri, float* loop);
+
+int
+pffft_v3_ri_pass_check(int ip, int l1, int form, const float* in, float* ri, float* loop) {
+    static const float no_twiddles[2] = {1.0f, 0.0f}; /* not read at ido == 2 */
+    const v4sf* x = (const v4sf*)in;
+    v4sf *r = (v4sf*)ri, *o = (v4sf*)loop;
+    const float fsign = form == 0 ? -1.0f : 1.0f;
+    if (ip == 4) {
+        if (form == 2) {
+            passf4_ri_ol_ps(l1, x, r);
+            passf4_ol_ps(l1, x, o, fsign);
+        } else {
+            passf4_ri_ps(l1, x, r, fsign);
+            passf4_ps(2, l1, x, o, no_twiddles, no_twiddles, no_twiddles, fsign);
+        }
+        return 1;
+    }
+#if PFFFT_TERMINAL_RADIX8
+    if (ip == 8) {
+        if (form == 2) {
+            passf8_ri_ol_ps(l1, x, r);
+            passf8_ol_ps(l1, x, o, fsign);
+        } else {
+            passf8_ri_ps(l1, x, r, fsign);
+            passf8_ps(2, l1, x, o, fsign);
+        }
+        return 1;
+    }
+    if (ip == 6) {
+        if (form == 2) {
+            passf6_ri_ol_ps(l1, x, r);
+            passf6_ol_ps(l1, x, o, fsign);
+        } else {
+            passf6_ri_ps(l1, x, r, fsign);
+            passf6_ps(2, l1, x, o, fsign);
+        }
+        return 1;
+    }
+#endif
+    return 0;
+}
+#endif
+#endif /* PF_V3_RI */
+
 /* the passes of cfftf1_ps from factor index k1 on, l1 and iw as cfftf1_ps
    has them there; 'in' holds the data and 'out' is the other buffer. With
    'interleave' set, the last pass stores interleaved into il_out when it
@@ -3182,9 +3536,11 @@ static NEVER_INLINE(void) passf5_il_ip_ps(int ido, v4sf* c, const float* wa1, co
    this: callers pass one of their two buffers as il_out, and testing it
    for NULL would tell a static analyzer that that buffer, too, may be
    NULL. Callers use the wrappers below, which pass the flag as a
-   constant. */
+   constant. With PF_V3_RI and 'ri', the last pass runs with a [re | im]
+   kernel (passf_ri_last()) where it has one complex element per leg and
+   its radix and size take one. */
 static ALWAYS_INLINE(v4sf*) cfftf1_passes_ps(int n, v4sf* in, v4sf* out, int k1, int l1, int iw, const float* wa,
-                                             const int* ifac, int isign, int interleave, v4sf* il_out) {
+                                             const int* ifac, int isign, int interleave, v4sf* il_out PF_RI_PARAM) {
     const int nf = ifac[1];
     assert(in != out);
 #if PFFFT_INPLACE_FIRST_PASS
@@ -3210,7 +3566,18 @@ static ALWAYS_INLINE(v4sf*) cfftf1_passes_ps(int n, v4sf* in, v4sf* out, int k1,
         ++k1;
     }
 #endif
+#if defined(PF_V3_RI) && PF_V3_RI
+    /* 'ri' (PFFFT_SETUP_RI_LAST): a kernel runs the last pass, decided once
+       for the setup, so the loop stops before that pass, and is otherwise
+       the one without the kernels (a test in it made the compilers keep a
+       second copy of it, and cost a call where no kernel runs). Callers
+       pass 0 for the one-factor plans with twiddles of the split drivers,
+       whose pass has more than one element per leg. */
+    const int last = nf + 1 - (ri != 0);
+    for (; k1 <= last; k1++) {
+#else
     for (; k1 <= nf + 1; k1++) {
+#endif
         int ip = ifac[k1];
         int l2 = ip * l1;
         int ido = n / l2;
@@ -3264,6 +3631,18 @@ static ALWAYS_INLINE(v4sf*) cfftf1_passes_ps(int n, v4sf* in, v4sf* out, int k1,
         in = out;
         out = tmp;
     }
+#if defined(PF_V3_RI) && PF_V3_RI
+    if (ri && k1 == nf + 1) {
+        /* the loop stopped before the last pass: its kernel */
+        const int to_il = interleave && in != il_out;
+        assert(l1 * ifac[nf + 1] == n); /* one complex element per leg */
+        passf_ri_last(ifac[nf + 1], l1, in, out, isign, to_il, il_out);
+        if (to_il) {
+            return il_out;
+        }
+        in = out; /* the buffer holding the result */
+    }
+#endif
     if (interleave) {
         int k;
         for (k = 0; k < n; ++k) {
@@ -3277,17 +3656,36 @@ static ALWAYS_INLINE(v4sf*) cfftf1_passes_ps(int n, v4sf* in, v4sf* out, int k1,
 /* cfftf1_passes_ps without interleaving: returns the buffer holding the
    result, in or out */
 static v4sf*
-cfftf1_tail_ps(int n, v4sf* in, v4sf* out, int k1, int l1, int iw, const float* wa, const int* ifac, int isign) {
-    return cfftf1_passes_ps(n, in, out, k1, l1, iw, wa, ifac, isign, 0, NULL);
+cfftf1_tail_ps(int n, v4sf* in, v4sf* out, int k1, int l1, int iw, const float* wa, const int* ifac,
+               int isign PF_RI_PARAM) {
+    return cfftf1_passes_ps(n, in, out, k1, l1, iw, wa, ifac, isign, 0, NULL PF_RI_ARG(ri));
 }
 
 /* cfftf1_passes_ps with the result interleaved into il_out, which may be
    in or out */
 static void
 cfftf1_tail_ol_ps(int n, v4sf* in, v4sf* out, int k1, int l1, int iw, const float* wa, const int* ifac, int isign,
-                  v4sf* il_out) {
-    cfftf1_passes_ps(n, in, out, k1, l1, iw, wa, ifac, isign, 1, il_out);
+                  v4sf* il_out PF_RI_PARAM) {
+    cfftf1_passes_ps(n, in, out, k1, l1, iw, wa, ifac, isign, 1, il_out PF_RI_ARG(ri));
 }
+
+#if defined(PF_V3_RI) && PF_V3_RI
+/* the two above without the kernels (ri 0), for the setups whose last pass
+   takes none (PFFFT_SETUP_RI_LAST clear; PF_RI_TAIL, PF_RI_TAIL_OL): the
+   loop of the other copies, without a parameter or a test for them (with
+   'ri' a parameter, GCC spilled more in them, and complex 64 took 2%
+   longer on a Xeon E5-2697 v3) */
+static v4sf*
+cfftf1_tail_plain_ps(int n, v4sf* in, v4sf* out, int k1, int l1, int iw, const float* wa, const int* ifac, int isign) {
+    return cfftf1_passes_ps(n, in, out, k1, l1, iw, wa, ifac, isign, 0, NULL, 0);
+}
+
+static void
+cfftf1_tail_ol_plain_ps(int n, v4sf* in, v4sf* out, int k1, int l1, int iw, const float* wa, const int* ifac, int isign,
+                        v4sf* il_out) {
+    cfftf1_passes_ps(n, in, out, k1, l1, iw, wa, ifac, isign, 1, il_out, 0);
+}
+#endif
 
 /* cfftf1_ps(n, work2, work1, work2, ...) for data that is still interleaved
    in 'input': the first pass deinterleaves it while loading and writes work1.
@@ -3298,7 +3696,8 @@ cfftf1_tail_ol_ps(int n, v4sf* in, v4sf* out, int k1, int l1, int iw, const floa
    as without fusion.
    Returns the buffer holding the result. */
 static v4sf*
-cfftf1_il_ps(int n, const v4sf* input, v4sf* work1, v4sf* work2, const float* wa, const int* ifac, int isign) {
+cfftf1_il_ps(int n, const v4sf* input, v4sf* work1, v4sf* work2, const float* wa, const int* ifac,
+             int isign PF_RI_PARAM) {
     const int ip = ifac[2];
     const int ido = n / ip, idot = ido + ido;
     const float fsign = (float)isign;
@@ -3317,7 +3716,7 @@ cfftf1_il_ps(int n, const v4sf* input, v4sf* work1, v4sf* work2, const float* wa
             assert(ip == 5);
             passf5_il_ip_ps(idot, work1, &wa[0], &wa[idot], &wa[2 * idot], &wa[3 * idot], fsign);
         }
-        return cfftf1_tail_ps(n, work1, work2, 3, ip, (ip - 1) * idot, wa, ifac, isign);
+        return PF_RI_TAIL(ri, n, work1, work2, 3, ip, (ip - 1) * idot, wa, ifac, isign);
     }
 #endif
     if (input != work1 && ip != 8 && ip != 6) {
@@ -3330,12 +3729,12 @@ cfftf1_il_ps(int n, const v4sf* input, v4sf* work1, v4sf* work2, const float* wa
                 passf2_il_ps(idot, input, work1, &wa[0], fsign);
                 break;
         }
-        return cfftf1_tail_ps(n, work1, work2, 3, ip, (ip - 1) * idot, wa, ifac, isign);
+        return PF_RI_TAIL(ri, n, work1, work2, 3, ip, (ip - 1) * idot, wa, ifac, isign);
     }
     for (k = 0; k < n; ++k) {
         PF_UNINTERLEAVE2_ST(VLD(input, 2 * k), VLD(input, 2 * k + 1), work2, 2 * k, 2 * k + 1);
     }
-    return cfftf1_tail_ps(n, work2, work1, 2, 1, 0, wa, ifac, isign);
+    return PF_RI_TAIL(ri, n, work2, work1, 2, 1, 0, wa, ifac, isign);
 }
 
 #if PFFFT_DEPTH_FIRST
@@ -3519,15 +3918,15 @@ static NEVER_INLINE(void)
    plan that starts with radix-4 passes has no other factor before its
    last one (cffti1_factors). */
 static void
-cfft_df_leaf_ps(int n, v4sf* x, v4sf* tmp, int k1, int iw, const float* wa, const int* ifac, int isign) {
+cfft_df_leaf_ps(int n, v4sf* x, v4sf* tmp, int k1, int iw, const float* wa, const int* ifac, int isign PF_RI_PARAM) {
     const v4sf* result;
     if ((ifac[1] + 2 - k1) & 1) {
         const int idot = 2 * (n / 4);
         assert(ifac[k1] == 4);
         passf4_ip_ps(idot, x, &wa[iw], &wa[iw + idot], &wa[iw + 2 * idot], (float)isign);
-        result = cfftf1_tail_ps(n, x, tmp, k1 + 1, 4, iw + 3 * idot, wa, ifac, isign);
+        result = cfftf1_tail_ps(n, x, tmp, k1 + 1, 4, iw + 3 * idot, wa, ifac, isign PF_RI_ARG(ri));
     } else {
-        result = cfftf1_tail_ps(n, x, tmp, k1, 1, iw, wa, ifac, isign);
+        result = cfftf1_tail_ps(n, x, tmp, k1, 1, iw, wa, ifac, isign PF_RI_ARG(ri));
     }
     assert(result == x);
     (void)result; /* otherwise unused when assertions are disabled */
@@ -3539,8 +3938,8 @@ cfft_df_leaf_ps(int n, v4sf* x, v4sf* tmp, int k1, int iw, const float* wa, cons
    4^levels regions as described above. Depth first without recursion: the
    leaves in sequence, each after the passes of the groups that begin with
    it, the largest group first. */
-static NEVER_INLINE(void)
-    cfft_df_forward_ps(int n, v4sf* x, v4sf* tmp, int k1, int iw, const float* wa, const int* ifac, int levels) {
+static NEVER_INLINE(void) cfft_df_forward_ps(int n, v4sf* x, v4sf* tmp, int k1, int iw, const float* wa,
+                                             const int* ifac, int levels PF_RI_PARAM) {
     const int leaves = 1 << (2 * levels), nleaf = n / leaves;
     int leaf, level;
     for (leaf = 0; leaf < leaves; ++leaf, x += 2 * nleaf) {
@@ -3550,15 +3949,15 @@ static NEVER_INLINE(void)
                 passf4_ip_ps(idot, x, &wa[w], &wa[w + idot], &wa[w + 2 * idot], -1.f);
             }
         }
-        cfft_df_leaf_ps(nleaf, x, tmp, k1 + levels, w, wa, ifac, -1);
+        cfft_df_leaf_ps(nleaf, x, tmp, k1 + levels, w, wa, ifac, -1 PF_RI_ARG(ri));
     }
 }
 
 /* Backward: as cfft_df_forward_ps, x holding the bins of the regions: each
    leaf, then the passes of the groups that end with it, the smallest group
    first. */
-static NEVER_INLINE(void)
-    cfft_df_backward_ps(int n, v4sf* x, v4sf* tmp, int k1, int iw, const float* wa, const int* ifac, int levels) {
+static NEVER_INLINE(void) cfft_df_backward_ps(int n, v4sf* x, v4sf* tmp, int k1, int iw, const float* wa,
+                                              const int* ifac, int levels PF_RI_PARAM) {
     const int leaves = 1 << (2 * levels), nleaf = n / leaves;
     /* the twiddles of the leaves follow those of the levels, three legs of
        2 * n / 4^(level + 1) floats at each level: 2 * (n - nleaf) in all.
@@ -3569,7 +3968,7 @@ static NEVER_INLINE(void)
     int leaf, level;
     for (leaf = 0; leaf < leaves; ++leaf) {
         int idot = 2 * nleaf, w = w_leaf; /* a leg of the group of a level, and its twiddles */
-        cfft_df_leaf_ps(nleaf, x + 2 * leaf * nleaf, tmp, k1 + levels, w_leaf, wa, ifac, +1);
+        cfft_df_leaf_ps(nleaf, x + 2 * leaf * nleaf, tmp, k1 + levels, w_leaf, wa, ifac, +1 PF_RI_ARG(ri));
         for (level = levels - 1; level >= 0; --level, idot *= 4) {
             const int group = leaves >> (2 * level); /* its leaves */
             w -= 3 * idot;
@@ -3587,7 +3986,7 @@ static NEVER_INLINE(void)
    bins c + 4^deep q, which go back to x. rev: cfft_df_rev for 4^deep
    regions. tmp is scratch for 2 * n vectors and for a leaf's. */
 static NEVER_INLINE(void) cfftf1_df_natural_ps(int n, v4sf* x, v4sf* tmp, int k1, int iw, const float* wa,
-                                               const int* ifac, int deep, const int* rev) {
+                                               const int* ifac, int deep, const int* rev PF_RI_PARAM) {
     if (deep > 0) {
         const int idot = 2 * (n / 4), regions = 1 << (2 * deep), nleaf = n / regions;
         const int tile = regions < (PFFFT_DEPTH_FIRST_TILE) ? regions : (PFFFT_DEPTH_FIRST_TILE);
@@ -3595,7 +3994,8 @@ static NEVER_INLINE(void) cfftf1_df_natural_ps(int n, v4sf* x, v4sf* tmp, int k1
         int j, q, c, c0;
         passf4_ps(idot, 1, x, tmp, &wa[iw], &wa[iw + idot], &wa[iw + 2 * idot], -1.f);
         for (j = 0; j < 4; ++j) {
-            cfft_df_forward_ps(n / 4, tmp + j * idot, leaf_tmp, k1 + 1, iw + 3 * idot, wa, ifac, deep - 1);
+            cfft_df_forward_ps(n / 4, tmp + j * idot, leaf_tmp, k1 + 1, iw + 3 * idot, wa, ifac,
+                               deep - 1 PF_RI_ARG(ri));
         }
         /* a tile of regions at a time: see PFFFT_DEPTH_FIRST_TILE */
         for (c0 = 0; c0 < regions; c0 += tile) {
@@ -3609,7 +4009,7 @@ static NEVER_INLINE(void) cfftf1_df_natural_ps(int n, v4sf* x, v4sf* tmp, int k1
             }
         }
     } else {
-        cfft_df_leaf_ps(n, x, tmp, k1, iw, wa, ifac, -1);
+        cfft_df_leaf_ps(n, x, tmp, k1, iw, wa, ifac, -1 PF_RI_ARG(ri));
     }
 }
 
@@ -3618,7 +4018,7 @@ static NEVER_INLINE(void) cfftf1_df_natural_ps(int n, v4sf* x, v4sf* tmp, int k1
    order. deep > 0: the bins go to their regions in tmp, and the last pass
    moves the result back to x. */
 static NEVER_INLINE(void) cfftb1_df_natural_ps(int n, v4sf* x, v4sf* tmp, int k1, int iw, const float* wa,
-                                               const int* ifac, int deep, const int* rev) {
+                                               const int* ifac, int deep, const int* rev PF_RI_PARAM) {
     if (deep > 0) {
         const int idot = 2 * (n / 4), regions = 1 << (2 * deep), nleaf = n / regions;
         const int tile = regions < (PFFFT_DEPTH_FIRST_TILE) ? regions : (PFFFT_DEPTH_FIRST_TILE);
@@ -3635,11 +4035,12 @@ static NEVER_INLINE(void) cfftb1_df_natural_ps(int n, v4sf* x, v4sf* tmp, int k1
             }
         }
         for (j = 0; j < 4; ++j) {
-            cfft_df_backward_ps(n / 4, tmp + j * idot, leaf_tmp, k1 + 1, iw + 3 * idot, wa, ifac, deep - 1);
+            cfft_df_backward_ps(n / 4, tmp + j * idot, leaf_tmp, k1 + 1, iw + 3 * idot, wa, ifac,
+                                deep - 1 PF_RI_ARG(ri));
         }
         passb4_dit_op_ps(idot, tmp, x, &wa[iw], &wa[iw + idot], &wa[iw + 2 * idot]);
     } else {
-        cfft_df_leaf_ps(n, x, tmp, k1, iw, wa, ifac, +1);
+        cfft_df_leaf_ps(n, x, tmp, k1, iw, wa, ifac, +1 PF_RI_ARG(ri));
     }
 }
 
@@ -3648,7 +4049,7 @@ static NEVER_INLINE(void) cfftb1_df_natural_ps(int n, v4sf* x, v4sf* tmp, int k1
    leave 4^top slices, each then brought to natural order. The order of
    cfft_df_forward_ps. */
 static NEVER_INLINE(void) cfftf1_df_slices_ps(int n, v4sf* x, v4sf* tmp, int k1, int iw, const float* wa,
-                                              const int* ifac, int top, int deep, const int* rev) {
+                                              const int* ifac, int top, int deep, const int* rev PF_RI_PARAM) {
     const int slices = 1 << (2 * top), nslice = n / slices;
     int slice, level;
     for (slice = 0; slice < slices; ++slice, x += 2 * nslice) {
@@ -3658,14 +4059,14 @@ static NEVER_INLINE(void) cfftf1_df_slices_ps(int n, v4sf* x, v4sf* tmp, int k1,
                 passf4_ip_ps(idot, x, &wa[w], &wa[w + idot], &wa[w + 2 * idot], -1.f);
             }
         }
-        cfftf1_df_natural_ps(nslice, x, tmp, k1 + top, w, wa, ifac, deep, rev);
+        cfftf1_df_natural_ps(nslice, x, tmp, k1 + top, w, wa, ifac, deep, rev PF_RI_ARG(ri));
     }
 }
 
 /* Backward: as cfftf1_df_slices_ps, the slices before the passes; the
    order of cfft_df_backward_ps. */
 static NEVER_INLINE(void) cfftb1_df_slices_ps(int n, v4sf* x, v4sf* tmp, int k1, int iw, const float* wa,
-                                              const int* ifac, int top, int deep, const int* rev) {
+                                              const int* ifac, int top, int deep, const int* rev PF_RI_PARAM) {
     const int slices = 1 << (2 * top), nslice = n / slices;
     /* the twiddles after those of the 'top' levels, as in
        cfft_df_backward_ps */
@@ -3673,7 +4074,7 @@ static NEVER_INLINE(void) cfftb1_df_slices_ps(int n, v4sf* x, v4sf* tmp, int k1,
     int slice, level;
     for (slice = 0; slice < slices; ++slice) {
         int idot = 2 * nslice, w = w_slice;
-        cfftb1_df_natural_ps(nslice, x + 2 * slice * nslice, tmp, k1 + top, w_slice, wa, ifac, deep, rev);
+        cfftb1_df_natural_ps(nslice, x + 2 * slice * nslice, tmp, k1 + top, w_slice, wa, ifac, deep, rev PF_RI_ARG(ri));
         for (level = top - 1; level >= 0; --level, idot *= 4) {
             const int group = slices >> (2 * level); /* its slices */
             w -= 3 * idot;
@@ -3691,13 +4092,13 @@ static NEVER_INLINE(void) cfftb1_df_slices_ps(int n, v4sf* x, v4sf* tmp, int k1,
    as the first pass has read the input before a slice uses it. */
 static void
 cfftf1_df_ps(int n, const v4sf* input, v4sf* x, v4sf* tmp, const float* wa, const int* ifac, int top, int deep,
-             const int* rev) {
+             const int* rev PF_RI_PARAM) {
     const int idot = 2 * (n / 4);
     int j;
     assert(top >= 1 && ifac[2] == 4 && x != tmp && x != input);
     passf4_il_ps(idot, input, x, &wa[0], &wa[idot], &wa[2 * idot], -1.f);
     for (j = 0; j < 4; ++j) {
-        cfftf1_df_slices_ps(n / 4, x + j * idot, tmp, 3, 3 * idot, wa, ifac, top - 1, deep, rev);
+        cfftf1_df_slices_ps(n / 4, x + j * idot, tmp, 3, 3 * idot, wa, ifac, top - 1, deep, rev PF_RI_ARG(ri));
     }
 }
 
@@ -3707,12 +4108,12 @@ cfftf1_df_ps(int n, const v4sf* input, v4sf* x, v4sf* tmp, const float* wa, cons
    last pass alone stores to. */
 static void
 cfftb1_df_ps(int n, v4sf* x, v4sf* out, v4sf* tmp, const float* wa, const int* ifac, int top, int deep,
-             const int* rev) {
+             const int* rev PF_RI_PARAM) {
     const int idot = 2 * (n / 4);
     int j;
     assert(top >= 1 && ifac[2] == 4 && x != tmp && x != out);
     for (j = 0; j < 4; ++j) {
-        cfftb1_df_slices_ps(n / 4, x + j * idot, tmp, 3, 3 * idot, wa, ifac, top - 1, deep, rev);
+        cfftb1_df_slices_ps(n / 4, x + j * idot, tmp, 3, 3 * idot, wa, ifac, top - 1, deep, rev PF_RI_ARG(ri));
     }
     passb4_dit_ol_ps(idot, x, out, &wa[0], &wa[idot], &wa[2 * idot]);
 }

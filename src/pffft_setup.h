@@ -38,6 +38,13 @@
    are the 4-lane ones compiled for AVX2 and FMA (pffft_v3_tu.c); never
    with PFFFT_SETUP_PF */
 #define PFFFT_SETUP_V3          0x400
+/* added with PFFFT_SETUP_V3 in 'kind': the last complex pass runs with the
+   256-bit [re | im] kernels (pffft_passes_impl.h) where it is large enough */
+#define PFFFT_SETUP_RI          0x1000
+/* added with PFFFT_SETUP_RI where the last pass of the setup's plan takes a
+   kernel in its schedule, in some direction (pffft_internal_v3_ri_kernels()):
+   the drivers take that pass out of their loop for it, decided once here */
+#define PFFFT_SETUP_RI_LAST     0x2000
 
 /* PFFFT_DEPTH_FIRST (pffft_pass_config.h) for a new complex setup. The
    backends' setup functions get PFFFT_DF_AUTO only for a buffer that

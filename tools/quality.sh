@@ -20,8 +20,9 @@ ctest --test-dir build/consumer --output-on-failure --no-tests=error
 # definitions that a parent project gives the library alone
 cmake -S tests/private_definitions -B build/private-definitions -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/private-definitions --parallel 4 --target test_pffft_accuracy_float test_pffft_wide \
-  test_pffft_accuracy_lines
-ctest --test-dir build/private-definitions -R '^(test_pffft_accuracy_float|test_pffft_wide|test_pffft_accuracy_lines)$' \
+  test_pffft_accuracy_lines test_pffft_accuracy_v3ri
+ctest --test-dir build/private-definitions \
+  -R '^(test_pffft_accuracy_float|test_pffft_wide|test_pffft_accuracy_lines|test_pffft_accuracy_v3ri)$' \
   --output-on-failure --no-tests=error
 # The library's options in its order in every target that compiles its
 # code or code linked with it, under a parent's directory option and an

@@ -81,6 +81,25 @@ PFFFT_EXPORT int validate_pffft_simd_ex(FILE* out);
    not their layout; every schedule of such a setup runs them. */
 #define PFFFT_BACKEND_V3            0x4000
 #define PFFFT_BACKEND_NO_V3         0x8000
+/* added to a backend: whether a setup of the 4-lane FMA transforms runs
+   their last complex pass with the 256-bit [re | im] kernels (above
+   PFFFT_V3_RI_MIN_BYTES, pffft_pass_config.h), which pffft_new_setup()
+   picks from the CPU (pffft_x86_ri_cpu(), pffft_cpu_x86.h).
+   PFFFT_BACKEND_RI gives a setup the kernels on any CPU that runs the
+   4-lane FMA transforms, and asks for those as PFFFT_BACKEND_V3 does (so
+   NULL where they are not available, and with PFFFT_BACKEND_NO_V3 or
+   PFFFT_BACKEND_W8); PFFFT_BACKEND_NO_RI leaves the choice of the backend
+   as it is and never takes the kernels. Both together: NULL. Toggling
+   them on a setup of the 4-lane FMA transforms with the same schedule
+   gives the same results (but for the sign and payload of a NaN); a
+   request whose arithmetic or lanes they change (PFFFT_BACKEND_RI forces
+   the 4-lane FMA transforms where pffft_new_setup() would take 8 lanes or
+   the native code) gives that arithmetic's results.
+   PFFFT_INTERNAL_HAS_V3_RI tells a tool built against several revisions
+   that these and the functions below are there. */
+#define PFFFT_BACKEND_RI            0x40000
+#define PFFFT_BACKEND_NO_RI         0x80000
+#define PFFFT_INTERNAL_HAS_V3_RI    1
 
 /*
   pffft_new_setup() with a forced backend. PFFFT_BACKEND_W8 ignores the
@@ -179,6 +198,43 @@ PFFFT_EXPORT int pffft_internal_v3_limits(unsigned long long* min_bytes, unsigne
    it never uses the 4-lane FMA copy, which the build still has), as its
    compiler predefines it (PFFFT_X86_HAVE_FMA) */
 PFFFT_EXPORT int pffft_internal_baseline_fma(void);
+/* 1 if the setup runs the [re | im] kernels (PFFFT_BACKEND_RI), else 0 */
+PFFFT_EXPORT int pffft_internal_v3_ri(const PFFFT_Setup* setup);
+/* PFFFT_V3_RI_MIN_BYTES as the library was compiled with it (tests take
+   it from here, as the other limits, pffft_internal_pass_limit()) */
+PFFFT_EXPORT unsigned long long pffft_internal_v3_ri_min_bytes(void);
+/* the [re | im] kernel calls one transform of the setup in that direction
+   makes (one per sub-transform of its schedule whose last pass takes a
+   kernel), by the conditions of the dispatch: 0 where none runs, also
+   for a setup with PFFFT_BACKEND_RI (a real transform, a last radix
+   without a kernel, local passes at or below PFFFT_V3_RI_MIN_BYTES) */
+PFFFT_EXPORT int pffft_internal_v3_ri_kernels(const PFFFT_Setup* setup, pffft_direction_t direction);
+/* Counters of the [re | im] kernels, in builds with PFFFT_V3_RI_HOOKS (the
+   instrumented copies of the tests; never in the library itself), counted
+   in all threads; 0 elsewhere: calls of each kernel and direction, F
+   forward, B backward, OL backward interleaving, by radix.
+   pffft_internal_v3_ri_hooks(): 1 in builds that count. */
+#define PFFFT_V3_RI_COUNT_F4  0
+#define PFFFT_V3_RI_COUNT_B4  1
+#define PFFFT_V3_RI_COUNT_OL4 2
+#define PFFFT_V3_RI_COUNT_F8  3
+#define PFFFT_V3_RI_COUNT_B8  4
+#define PFFFT_V3_RI_COUNT_OL8 5
+#define PFFFT_V3_RI_COUNT_F6  6
+#define PFFFT_V3_RI_COUNT_B6  7
+#define PFFFT_V3_RI_COUNT_OL6 8
+#define PFFFT_V3_RI_COUNTERS  9
+PFFFT_EXPORT unsigned long pffft_internal_v3_ri_calls(int counter);
+PFFFT_EXPORT int pffft_internal_v3_ri_hooks(void);
+/* Only in the instrumented copies (PFFFT_V3_RI_HOOKS; tests/CMakeLists.txt
+   gives their test T_V3_RI_HOOKS), where the CPU runs the 4-lane FMA
+   transforms: one last complex pass (one element per leg, no twiddles) of radix ip with l1
+   groups on in (8 * ip * l1 floats, 16-byte aligned), form 0 forward, 1
+   backward, 2 backward interleaving, by the [re | im] kernel into ri and
+   by the 4-lane loop the transforms run without it into loop (both 8 * ip
+   * l1 floats, 16-byte aligned). Returns 1, 0 for a radix without a
+   kernel in this build, -1 where there is no such pass to run. */
+PFFFT_EXPORT int pffft_internal_v3_ri_pass(int ip, int l1, int form, const float* in, float* ri, float* loop);
 
 /* the radices of the setup's passes in the order the plan stores them
    (ifac), which is not always the order they run in (real forward

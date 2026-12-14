@@ -28,6 +28,19 @@
    is skipped) */
 extern const char pffft_v3_tu_marker[];
 const char pffft_v3_tu_marker[] = "pffft-v3-copy:built";
+
+/* which [re | im] kernels of the last complex pass (pffft_passes_impl.h)
+   this object has, for tests/check_v3_names.py: "pffft-v3-ri:" and '6'
+   (radix 4, 8 and 6), '4' (radix 4 alone: PFFFT_TERMINAL_RADIX8 0) or
+   '0' (none: a PFFFT_V3_RI_MIN_BYTES that no pass reaches, by the
+   comparison the passes make, lets the compiler leave them out) */
+#define PFFFT_V3_RI_TAG                                                                                                \
+    ((unsigned long long)(PFFFT_V3_RI_MIN_BYTES) >= 8ull * (unsigned long long)(PFFFT_MAX_N) ? '0'                     \
+     : PFFFT_TERMINAL_RADIX8                                                                 ? '6'                     \
+                                                                                             : '4')
+extern const char pffft_v3_ri_marker[];
+const char pffft_v3_ri_marker[] = {'p', 'f', 'f', 'f', 't', '-', 'v', '3', '-', 'r', 'i', ':', PFFFT_V3_RI_TAG, '\0'};
+#undef PFFFT_V3_RI_TAG
 #endif
 
 /* whether this file compiled the copy, which pffft.c reports where it

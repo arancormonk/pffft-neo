@@ -534,18 +534,23 @@ static const unsigned long long pffft_x86_v3_min_bytes = (unsigned long long)(PF
 static const unsigned long long pffft_x86_v3_max_bytes = (unsigned long long)(PFFFT_X86_V3_MAX_BYTES);
 
 /* the rule with the thresholds given (the tests pass the library's:
-   pffft_internal_v3_limits()) */
+   pffft_internal_v3_limits()); *id (where not NULL) receives the CPU the
+   probe decoded wherever the result is 1, forced or not, for the
+   decisions that follow it (pffft_x86_ri_cpu()) */
 static int
 pffft_x86_v3_select_within(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int real, int request, int prefetch,
-                           unsigned long long min_bytes, unsigned long long max_bytes) {
-    pffft_x86_cpu_id id;
+                           unsigned long long min_bytes, unsigned long long max_bytes, pffft_x86_cpu_id* id) {
+    pffft_x86_cpu_id own;
+    if (!id) {
+        id = &own;
+    }
     if (request < 0 || (request == 0 && bytes < min_bytes)) {
         return 0;
     }
-    if (!pffft_x86_probe_wide(ops, 1, &id)) {
+    if (!pffft_x86_probe_wide(ops, 1, id)) {
         return request > 0 ? -1 : 0;
     }
-    if (request > 0 || pffft_x86_wide_class(&id) == PFFFT_X86_WIDE_ZEN3_DESKTOP) {
+    if (request > 0 || pffft_x86_wide_class(id) == PFFFT_X86_WIDE_ZEN3_DESKTOP) {
         return 1;
     }
     if (bytes >= max_bytes) {
@@ -560,10 +565,71 @@ pffft_x86_v3_select_within(const pffft_x86_cpu_ops* ops, unsigned long long byte
 #endif
 }
 
+/* the rule with the library's thresholds; *id as there */
 static int
-pffft_x86_v3_select(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int real, int request, int prefetch) {
+pffft_x86_v3_select(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int real, int request, int prefetch,
+                    pffft_x86_cpu_id* id) {
     return pffft_x86_v3_select_within(ops, bytes, real, request, prefetch, pffft_x86_v3_min_bytes,
-                                      pffft_x86_v3_max_bytes);
+                                      pffft_x86_v3_max_bytes, id);
+}
+
+/*
+  Whether a setup of the 4-lane FMA transforms runs their last complex pass
+  with 256-bit [re | im] kernels (PFFFT_SETUP_RI; pffft_passes_impl.h): 1 on
+  the CPUs listed here, whose cores execute a 256-bit operation at full
+  width, else 0. The kernels do half the instructions of the SSE loop plus
+  some lane-crossing permutes (vperm2f128, vpermps), which cores that split
+  256-bit operations into two halves (Zen and Zen+, Hygon, Excavator, the
+  Atom-class E-cores) run as several micro-ops each, so the kernels would
+  likely cost time there; nothing measured them on such a core. Measured
+  faster (complex transforms, median over sizes): 3.5 to 5% on a Ryzen 9
+  5950X (Zen 3, Vermeer; 640 B to 125 KiB per array), 6.7 to 7.5% on a Xeon
+  E5-2697 v3 (Haswell-EP; 640 B to 16 KiB). The other CPUs below are not
+  measured; they are listed for their full-width 256-bit units: AMD Zen 2
+  to Zen 5 (the families and models of the 8-lane classes, which are those
+  of identified Zen 2 to Zen 5 parts), and every Intel big core with AVX2,
+  client and server (Haswell to Granite Rapids, Diamond Rapids) and the
+  hybrid parts (Alder Lake to Panther Lake, Nova Lake), whose threads may
+  also run on their E-cores. Anything else is off: other vendors, unknown
+  models, the E-core-only parts (Gracemont, Crestmont, Darkmont: 0xBE,
+  0xAF, 0xB6, 0xDD) and Xeon Phi. Models from Linux
+  arch/x86/include/asm/intel-family.h (7.3).
+*/
+static const unsigned char pffft_x86_intel_big_cores[] = {
+    0x3C, 0x3F, 0x45, 0x46,       /* Haswell */
+    0x3D, 0x47, 0x4F, 0x56,       /* Broadwell */
+    0x4E, 0x5E, 0x55,             /* Skylake, Skylake-SP */
+    0x8E, 0x9E, 0xA5, 0xA6,       /* Kaby, Coffee, Comet Lake */
+    0x66,                         /* Cannon Lake */
+    0x6A, 0x6C, 0x7D, 0x7E, 0x9D, /* Ice Lake */
+    0x8C, 0x8D,                   /* Tiger Lake */
+    0xA7,                         /* Rocket Lake */
+    0x8F, 0xCF, 0xAD, 0xAE,       /* Sapphire, Emerald, Granite Rapids */
+    0xD7,                         /* Bartlett Lake */
+    0x97, 0x9A, 0xB7, 0xBA, 0xBF, /* Alder Lake, Raptor Lake (hybrid) */
+    0xAA, 0xAC, 0xB5, 0xC5, 0xC6, /* Meteor Lake, Arrow Lake (hybrid) */
+    0xBD, 0xCC, 0xE5, 0xD5,       /* Lunar, Panther, Wildcat Lake (hybrid) */
+};
+
+static int
+pffft_x86_ri_cpu(const pffft_x86_cpu_id* id) {
+    int k;
+    if (id->vendor == PFFFT_X86_VENDOR_AMD) {
+        return pffft_x86_wide_class(id) != PFFFT_X86_WIDE_OFF;
+    }
+    if (id->vendor != PFFFT_X86_VENDOR_INTEL) {
+        return 0;
+    }
+    if (id->family == 6) {
+        for (k = 0; k < (int)sizeof pffft_x86_intel_big_cores; ++k) {
+            if (id->model == pffft_x86_intel_big_cores[k]) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+    /* Nova Lake (family 18: 0x01, 0x03), Diamond Rapids (family 19: 0x01) */
+    return (id->family == 18 && (id->model == 0x01 || id->model == 0x03)) || (id->family == 19 && id->model == 0x01);
 }
 #endif
 

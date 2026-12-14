@@ -746,7 +746,7 @@ t_v3_limits(void) {
 /* the rule with those thresholds */
 static int
 t_v3_select(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int real, int request, int prefetch) {
-    return pffft_x86_v3_select_within(ops, bytes, real, request, prefetch, t_v3_lo, t_v3_hi);
+    return pffft_x86_v3_select_within(ops, bytes, real, request, prefetch, t_v3_lo, t_v3_hi, NULL);
 }
 
 /* the rule on the fake CPU in a build with the prefetching passes: 1, 0,
@@ -844,10 +844,10 @@ test_v3_defaults(void) {
         pffft_x86_cpu_ops ops = fake_ops(&f);
         unsigned long long bytes;
         for (bytes = 256; bytes <= 65536; bytes *= 2) {
-            check(
-                pffft_x86_v3_select(&ops, bytes, 1, 0, 1)
-                    == pffft_x86_v3_select_within(&ops, bytes, 1, 0, 1, pffft_x86_v3_min_bytes, pffft_x86_v3_max_bytes),
-                "v3: the header's rule", (int)bytes, 0);
+            check(pffft_x86_v3_select(&ops, bytes, 1, 0, 1, NULL)
+                      == pffft_x86_v3_select_within(&ops, bytes, 1, 0, 1, pffft_x86_v3_min_bytes,
+                                                    pffft_x86_v3_max_bytes, NULL),
+                  "v3: the header's rule", (int)bytes, 0);
         }
     }
     if (t_v3_lo != 512 || t_v3_hi != 16384) {
@@ -1318,6 +1318,169 @@ check_modes_differ(const float* native, const float* fma, int nf, int N, const c
     }
 }
 
+/* the CPUID leaf-1 EAX of a family and model (stepping 0) */
+static unsigned
+t_eax1(unsigned family, unsigned model) {
+    const unsigned base = family >= 0xF ? 0xF : family, ext = family >= 0xF ? family - 0xF : 0;
+    return (ext << 20) | ((model >> 4) << 16) | (base << 8) | ((model & 0xF) << 4);
+}
+
+/* The CPUs of the [re | im] kernels of the 4-lane FMA transforms
+   (pffft_x86_ri_cpu()): AMD's Zen 2 to Zen 5 (the 8-lane classes' families
+   and models), every Intel big core with AVX2, hybrids and server parts
+   included; not Zen and Zen+, Excavator, Hygon, the Atom-class E-core
+   parts, Xeon Phi, unknown models and other vendors. The counts pin the
+   lists, so that a change of them (here or in the 8-lane classes) is seen;
+   and the classifier reads the CPU as the probe decodes it, the extended
+   family and model fields included. */
+static void
+test_ri_classes(void) {
+    static const unsigned hygon_vendor[3] = {0x6f677948u, 0x656e6975u, 0x6e65476eu}; /* HygonGenuine */
+
+    static const struct {
+        int intel;
+        unsigned family, model;
+        int hybrid, expect;
+    } cases[] = {
+        /* AMD: Zen and Zen+ off, Zen 2 ranges on, holes off */
+        {0, 0x17, 0x01, 0, 0},
+        {0, 0x17, 0x08, 0, 0},
+        {0, 0x17, 0x18, 0, 0},
+        {0, 0x17, 0x2F, 0, 0},
+        {0, 0x17, 0x30, 0, 1},
+        {0, 0x17, 0x31, 0, 1},
+        {0, 0x17, 0x40, 0, 0},
+        {0, 0x17, 0x71, 0, 1},
+        {0, 0x17, 0xA0, 0, 1},
+        /* Zen 3 and 4 */
+        {0, 0x19, 0x01, 0, 1},
+        {0, 0x19, 0x21, 0, 1},
+        {0, 0x19, 0x50, 0, 1},
+        {0, 0x19, 0x61, 0, 1},
+        {0, 0x19, 0x80, 0, 0},
+        {0, 0x19, 0xFF, 0, 0},
+        /* Zen 5, a hole, Excavator, an unknown family */
+        {0, 0x1A, 0x44, 0, 1},
+        {0, 0x1A, 0x50, 0, 0},
+        {0, 0x15, 0x60, 0, 0},
+        {0, 0x1B, 0x00, 0, 0},
+        /* Intel big cores: client, server, hybrid (both bits) */
+        {1, 6, 0x3C, 0, 1},
+        {1, 6, 0x3F, 0, 1},
+        {1, 6, 0x3F, 1, 1},
+        {1, 6, 0x4F, 0, 1},
+        {1, 6, 0x55, 0, 1},
+        {1, 6, 0x6A, 0, 1},
+        {1, 6, 0x8F, 0, 1},
+        {1, 6, 0xAD, 0, 1},
+        {1, 6, 0xA7, 0, 1},
+        {1, 6, 0x97, 1, 1},
+        {1, 6, 0x97, 0, 1},
+        {1, 6, 0xBA, 1, 1},
+        {1, 6, 0xC6, 1, 1},
+        {1, 6, 0xCC, 1, 1},
+        {1, 18, 0x01, 1, 1},
+        {1, 18, 0x03, 1, 1},
+        {1, 19, 0x01, 0, 1},
+        /* Intel E-core-only, Xeon Phi, older and unknown models */
+        {1, 6, 0xBE, 0, 0},
+        {1, 6, 0xAF, 0, 0},
+        {1, 6, 0xB6, 0, 0},
+        {1, 6, 0xDD, 0, 0},
+        {1, 6, 0x57, 0, 0},
+        {1, 6, 0x85, 0, 0},
+        {1, 6, 0x2A, 0, 0},
+        {1, 6, 0x8A, 1, 0},
+        {1, 6, 0xFF, 0, 0},
+        {1, 18, 0x02, 0, 0},
+        {1, 19, 0x02, 0, 0},
+        {1, 0xF, 0x06, 0, 0},
+    };
+
+    pffft_x86_cpu_id id;
+    unsigned family, model;
+    int i, intel6 = 0, intel_other = 0, amd = 0;
+    for (i = 0; i < (int)(sizeof cases / sizeof cases[0]); ++i) {
+        const int intel = cases[i].intel;
+        memset(&id, 0, sizeof id);
+        id.vendor = intel ? PFFFT_X86_VENDOR_INTEL : PFFFT_X86_VENDOR_AMD;
+        id.family = cases[i].family;
+        id.model = cases[i].model;
+        id.hybrid = cases[i].hybrid;
+        check(pffft_x86_ri_cpu(&id) == cases[i].expect, "ri: CPU class", (int)id.family, (int)id.model);
+        /* the same through the probe of a fake CPU with that leaf 1 */
+        {
+            fake_cpu f = fake(intel ? intel_vendor : amd_vendor, t_eax1(id.family, id.model), ECX_ALL,
+                              PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2, 0x7, 0xD);
+            pffft_x86_cpu_id got;
+            f.edx7 = id.hybrid ? PFFFT_X86_EDX7_HYBRID : 0;
+            check(probe(&f, 1, &got) && got.family == id.family && got.model == id.model
+                      && pffft_x86_ri_cpu(&got) == cases[i].expect,
+                  "ri: CPU class through the probe", (int)id.family, (int)id.model);
+        }
+    }
+    /* other vendors: off whatever their family and model */
+    memset(&id, 0, sizeof id);
+    id.vendor = PFFFT_X86_VENDOR_OTHER;
+    id.family = 0x18;
+    id.model = 0x01;
+    check(!pffft_x86_ri_cpu(&id), "ri: Hygon", 0x18, 1);
+    {
+        fake_cpu f = fake(hygon_vendor, t_eax1(0x18, 0x01), ECX_ALL,
+                          PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2, 0x7, 0xD);
+        pffft_x86_cpu_id got;
+        check(probe(&f, 1, &got) && got.vendor == PFFFT_X86_VENDOR_OTHER && !pffft_x86_ri_cpu(&got),
+              "ri: Hygon through the probe", 0x18, 1);
+    }
+    /* the lists, pinned here so that a change of them (here or in the
+       8-lane classes, whose AMD models these are) is seen: 43 Intel
+       family-6 models; outside family 6 only Nova Lake (family 18, models
+       1 and 3) and Diamond Rapids (family 19, model 1), both unmeasured;
+       and these AMD ranges, 341 models in all (Zen 2, Zen 3, Zen 4, Zen
+       5) */
+    memset(&id, 0, sizeof id);
+    id.vendor = PFFFT_X86_VENDOR_INTEL;
+    id.family = 6;
+    for (model = 0; model < 256; ++model) {
+        id.model = model;
+        intel6 += pffft_x86_ri_cpu(&id);
+    }
+    check(intel6 == 43, "ri: Intel family-6 models", intel6, 43);
+    for (family = 0; family <= 0x2F; ++family) {
+        for (model = 0; model < 256 && family != 6; ++model) {
+            const int want = (family == 18 && (model == 0x01 || model == 0x03)) || (family == 19 && model == 0x01);
+            id.family = family;
+            id.model = model;
+            intel_other += pffft_x86_ri_cpu(&id);
+            if (pffft_x86_ri_cpu(&id) != want) {
+                check(0, "ri: Intel model outside family 6", (int)family, (int)model);
+            }
+        }
+    }
+    check(intel_other == 3, "ri: Intel models outside family 6", intel_other, 3);
+    id.vendor = PFFFT_X86_VENDOR_AMD;
+    for (family = 0x10; family <= 0x2F; ++family) {
+        for (model = 0; model < 256; ++model) {
+            static const unsigned ranges[][3] = {
+                {0x17, 0x30, 0x3F}, {0x17, 0x47, 0x47}, {0x17, 0x60, 0x7F}, {0x17, 0x84, 0x87}, {0x17, 0x90, 0xAF},
+                {0x19, 0x00, 0x7F}, {0x19, 0xA0, 0xAF}, {0x1A, 0x00, 0x4F}, {0x1A, 0x60, 0x77}, {0x1A, 0xD0, 0xD7},
+            };
+            int want = 0, r;
+            for (r = 0; r < (int)(sizeof ranges / sizeof ranges[0]); ++r) {
+                want |= family == ranges[r][0] && model >= ranges[r][1] && model <= ranges[r][2];
+            }
+            id.family = family;
+            id.model = model;
+            amd += pffft_x86_ri_cpu(&id);
+            if (pffft_x86_ri_cpu(&id) != want) {
+                check(0, "ri: AMD model", (int)family, (int)model);
+            }
+        }
+    }
+    check(amd == 341, "ri: AMD models", amd, 341);
+    printf("[re | im] CPU classes: %d Intel family-6 models, %d AMD models\n", intel6, amd);
+}
+
 /* Which 4-lane transforms the setups use (PFFFT_BACKEND_V3): forced on
    where the build and CPU have them (else NULL), forced off, and by
    default by the rule of pffft_x86_v3_select() for this CPU, whatever the
@@ -1629,6 +1792,139 @@ typedef struct {
 /* the request of PFFFT_BACKEND_* flags without their modifiers (the flags
    from 0x100 on): PFFFT_BACKEND_AUTO, _NATIVE or _W8 */
 #define T_BASE_BACKEND(backend) ((backend) & 0xFF)
+
+/* The setup bit of the [re | im] kernels (PFFFT_SETUP_RI,
+   pffft_internal_v3_ri()) on fake CPUs, native requests only (no 8-lane
+   setup code runs): a 4-lane FMA setup of complex 480 (3840 bytes; the
+   rule with the library's limits decides whether an unforced request
+   gets one) has the bit where the CPU is one of
+   pffft_x86_ri_cpu()'s; PFFFT_BACKEND_RI gives it on any CPU that runs the
+   4-lane FMA transforms (and asks for those), PFFFT_BACKEND_NO_RI never;
+   both, RI with NO_V3 or with W8: NULL; RI on a CPU without FMA: NULL.
+   Where pffft.c does not use the copy (a fused baseline, no copy), every
+   RI request gives NULL and no setup has the bit. Then the modifiers on
+   automatic and 8-lane requests at complex 128, a size the 8-lane backend
+   takes (where this CPU runs the 8-lane setup code: have_wide): NO_RI
+   gives the lanes and arithmetic of the request without it and no
+   kernels; AUTO | RI the 4-lane FMA transforms with the kernels (NULL
+   without the copy); W8 | RI NULL. */
+static int fake_request_runs_here(int have_wide, int backend);
+
+static void
+test_ri_setup(int have_wide) {
+    const unsigned avx2 = PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2;
+
+    static const struct {
+        int intel;
+        unsigned family, model;
+        int hybrid, ri;
+    } cpus[] = {
+        {0, 0x19, 0x21, 0, 1}, /* Zen 3 desktop */
+        {0, 0x17, 0x01, 0, 0}, /* Zen */
+        {0, 0x17, 0x71, 0, 1}, /* Zen 2 */
+        {1, 6, 0x3F, 0, 1},    /* Haswell-EP */
+        {1, 6, 0x97, 1, 1},    /* Alder Lake, hybrid */
+        {1, 6, 0xBE, 0, 0},    /* Gracemont (Alder Lake-N) */
+    };
+
+    int fused = 0, built = 0, used, i;
+    pffft_x86_cpu_ops ops;
+    PFFFT_Setup* s;
+    if (!pffft_internal_x86_probe()) {
+        printf("[re | im] setups: this build reads no x86 CPU: skipped\n");
+        return;
+    }
+    used = t_v3_unit_state(&fused, &built) && built && !fused;
+    for (i = 0; i < (int)(sizeof cpus / sizeof cpus[0]); ++i) {
+        fake_cpu f = fake(cpus[i].intel ? intel_vendor : amd_vendor, t_eax1(cpus[i].family, cpus[i].model), ECX_ALL,
+                          avx2, 0x7, 0xD);
+        int k;
+        static const int requests[][3] = {
+            /* flags, made, v3: 1 forced, 2 by the rule (pffft_x86_v3_select()
+               with the library's limits), 0 never */
+            {PFFFT_BACKEND_NATIVE, 1, 2},
+            {PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_RI, 1, 1},
+            {PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_RI, 1, 2},
+            {PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3 | PFFFT_BACKEND_RI, 1, 1},
+            {PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3, 1, 0},
+            {PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_RI | PFFFT_BACKEND_NO_RI, 0, 0},
+            {PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_RI | PFFFT_BACKEND_NO_V3, 0, 0},
+            {PFFFT_BACKEND_W8 | PFFFT_BACKEND_RI, 0, 0},
+        };
+        static const int bases[2] = {PFFFT_BACKEND_AUTO, PFFFT_BACKEND_W8};
+        int b;
+        f.edx7 = cpus[i].hybrid ? PFFFT_X86_EDX7_HYBRID : 0;
+        for (b = 0; b < 2; ++b) {
+            const int base = bases[b];
+            PFFFT_Setup *plain, *no_ri, *ri;
+            fake_cpu g = f;
+            if (!fake_request_runs_here(have_wide, base)) {
+                continue;
+            }
+            ops = fake_ops(&g);
+            plain = pffft_internal_new_setup_cpu(128, PFFFT_COMPLEX, base, &ops);
+            g = f;
+            ops = fake_ops(&g);
+            no_ri = pffft_internal_new_setup_cpu(128, PFFFT_COMPLEX, base | PFFFT_BACKEND_NO_RI, &ops);
+            g = f;
+            ops = fake_ops(&g);
+            ri = pffft_internal_new_setup_cpu(128, PFFFT_COMPLEX, base | PFFFT_BACKEND_RI, &ops);
+            check((no_ri != NULL) == (plain != NULL), "ri setup 128: NO_RI made as without it", i, base);
+            if (plain && no_ri) {
+                check(pffft_setup_simd_size(no_ri) == pffft_setup_simd_size(plain), "ri setup 128: NO_RI lanes", i,
+                      base);
+                check(pffft_internal_v3_passes(no_ri) == pffft_internal_v3_passes(plain),
+                      "ri setup 128: NO_RI arithmetic", i, base);
+                check(!pffft_internal_v3_ri(no_ri), "ri setup 128: NO_RI kernels", i, base);
+            }
+            if (base == PFFFT_BACKEND_W8) {
+                check(ri == NULL, "ri setup 128: W8 | RI is NULL", i, base);
+            } else {
+                check((ri != NULL) == used, "ri setup 128: AUTO | RI made", i, base);
+                check(
+                    !ri || (pffft_setup_simd_size(ri) == 4 && pffft_internal_v3_passes(ri) && pffft_internal_v3_ri(ri)),
+                    "ri setup 128: AUTO | RI is the 4-lane FMA transforms with the kernels", i, base);
+            }
+            pffft_destroy_setup(plain);
+            pffft_destroy_setup(no_ri);
+            pffft_destroy_setup(ri);
+        }
+        for (k = 0; k < (int)(sizeof requests / sizeof requests[0]); ++k) {
+            const int flags = requests[k][0], ri_req = (flags & PFFFT_BACKEND_RI) != 0;
+            const int made = requests[k][1] && (used || !ri_req);
+            fake_cpu r = f;
+            int v3;
+            ops = fake_ops(&r);
+            /* complex 480: 3840 bytes per array */
+            v3 =
+                used && (requests[k][2] == 1 || (requests[k][2] == 2 && t_v3_select(&ops, 3840, 0, 0, t_prefetch) > 0));
+            const int ri = v3 && !(flags & PFFFT_BACKEND_NO_RI) && (ri_req || cpus[i].ri);
+            fake_cpu g = f;
+            ops = fake_ops(&g);
+            s = pffft_internal_new_setup_cpu(480, PFFFT_COMPLEX, flags, &ops);
+            check((s != NULL) == made, "ri setup: made", i, k);
+            if (s) {
+                check(pffft_internal_v3_passes(s) == v3, "ri setup: 4-lane FMA transforms", i, k);
+                check(pffft_internal_v3_ri(s) == ri, "ri setup: [re | im] kernels", i, k);
+            }
+            pffft_destroy_setup(s);
+        }
+    }
+    /* no FMA: neither the copy nor the kernels; RI asks for both */
+    {
+        fake_cpu f = fake(amd_vendor, t_eax1(0x19, 0x21), ECX_ALL & ~PFFFT_X86_ECX1_FMA, avx2, 0x7, 0xD);
+        ops = fake_ops(&f);
+        s = pffft_internal_new_setup_cpu(480, PFFFT_COMPLEX, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_RI, &ops);
+        check(s == NULL, "ri setup: RI without FMA", 0, 0);
+        pffft_destroy_setup(s);
+        f = fake(amd_vendor, t_eax1(0x19, 0x21), ECX_ALL & ~PFFFT_X86_ECX1_FMA, avx2, 0x7, 0xD);
+        ops = fake_ops(&f);
+        s = pffft_internal_new_setup_cpu(480, PFFFT_COMPLEX, PFFFT_BACKEND_NATIVE, &ops);
+        check(s && !pffft_internal_v3_passes(s) && !pffft_internal_v3_ri(s), "ri setup: no FMA", 0, 0);
+        pffft_destroy_setup(s);
+    }
+    printf("[re | im] setups: %s\n", used ? "checked" : "checked (no 4-lane FMA transforms in pffft.c)");
+}
 
 /* whether a setup of these flags on a fake CPU may be made on this CPU: a
    fake CPU that passes the 8-lane check gives AUTO and W8 requests (with
@@ -2503,6 +2799,14 @@ test_alignment_size_levels(int N, pffft_transform_t t, int backend, int levels) 
         check(pffft_internal_v3_passes(s) == ((backend & PFFFT_BACKEND_V3) != 0), "alignment: the requested arithmetic",
               N, levels);
     }
+    /* and the last-pass kernels it asks for (PFFFT_BACKEND_RI asks for the
+       4-lane FMA transforms too) */
+    if (backend & (PFFFT_BACKEND_RI | PFFFT_BACKEND_NO_RI)) {
+        check(pffft_internal_v3_ri(s) == ((backend & PFFFT_BACKEND_RI) != 0), "alignment: the requested kernels", N,
+              levels);
+        check(!(backend & PFFFT_BACKEND_RI) || pffft_internal_v3_passes(s), "alignment: kernels without the copy", N,
+              levels);
+    }
     fill(x, nf, 1u + (unsigned)N);
     fill(y, nf, 7u + (unsigned)N);
     fill(z, nf, 13u + (unsigned)N);
@@ -2613,6 +2917,29 @@ test_alignment(void) {
     printf("alignment: %d cases\n", alignment_cases);
 }
 
+/* whether the transforms of s, a complex setup of N with the [re | im]
+   kernels, run one in both directions, worked out here from its plan and
+   schedule: the last pass of each sub-transform (whole, split block,
+   depth-first leaf) takes one where its radix has one (4; 8 and 6 with
+   the merged terminal passes) and its array has more than the library's
+   threshold (32 bytes per element); a forward plan of one radix-4 pass
+   takes none */
+static int
+t_ri_runs(const PFFFT_Setup* s, int N) {
+    int count, k, blocks = 1;
+    const int* plan = pffft_internal_plan(s, &count);
+    const int ip = count > 0 ? plan[count - 1] : 0, df = pffft_internal_depth_first_levels(s);
+    if (df > 0) {
+        blocks = 1 << (2 * df);
+    } else {
+        for (k = 0; k < pffft_internal_split_levels(s); ++k) {
+            blocks *= plan[k];
+        }
+    }
+    return (ip == 4 || (t_terminal_radix8 && (ip == 8 || ip == 6))) && !(count == 1 && ip == 4)
+           && (unsigned long long)(N / 4 / blocks) * 32u > pffft_internal_v3_ri_min_bytes();
+}
+
 /* split 4-lane setups (native lanes: SSE, NEON, four scalar lanes), one
    level (forced) and two (split limit 0): real 2048 (4, 4, 4, 8) and 3840
    (4, 4, 4, 3, 5), complex 576 (3, 3, 4, 4) and 1920 (5, 4, 4, 6): each
@@ -2636,6 +2963,33 @@ test_alignment_native_split(void) {
         }
         test_alignment_size(384, PFFFT_REAL, backend | PFFFT_BACKEND_NO_SPLIT);
         test_alignment_size(96, PFFFT_COMPLEX, backend | PFFFT_BACKEND_NO_SPLIT);
+    }
+    /* the [re | im] kernels of the 4-lane FMA transforms forced
+       (PFFFT_BACKEND_RI), where the build and the CPU have those: the last
+       pass of radix 4 (80), 6 (96) and 8 (160) unsplit, of radix 4 in split
+       blocks of 1536 bytes (576, one level), and in depth-first leaves of
+       radix 6 (384) and 8 (512), each above the threshold */
+    if (count == 2) {
+        /* N and schedule flags; the kernel runs where t_ri_runs() says */
+        const int ri = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3 | PFFFT_BACKEND_RI;
+        const int ri_cases[][2] = {
+            {80, PFFFT_BACKEND_NO_SPLIT},     {96, PFFFT_BACKEND_NO_SPLIT},
+            {160, PFFFT_BACKEND_NO_SPLIT},    {576, PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_BREADTH_FIRST},
+            {384, PFFFT_BACKEND_DEPTH_FIRST}, {512, PFFFT_BACKEND_DEPTH_FIRST},
+        };
+        for (i = 0; i < sizeof ri_cases / sizeof ri_cases[0]; ++i) {
+            const int n = ri_cases[i][0], flags = ri | ri_cases[i][1];
+            PFFFT_Setup* s = pffft_internal_new_setup(n, PFFFT_COMPLEX, flags);
+            const int runs = s && pffft_internal_v3_ri_kernels(s, PFFFT_FORWARD) > 0
+                             && pffft_internal_v3_ri_kernels(s, PFFFT_BACKWARD) > 0;
+            check(!s || runs == t_ri_runs(s, n), "alignment: [re | im] kernels where expected", n, runs);
+            pffft_destroy_setup(s);
+            if (flags & PFFFT_BACKEND_SPLIT) {
+                test_alignment_size_levels(n, PFFFT_COMPLEX, ri, 1);
+            } else {
+                test_alignment_size(n, PFFFT_COMPLEX, flags);
+            }
+        }
     }
     printf("alignment of native split setups: %d cases (%d arithmetics)\n", alignment_cases - before, count);
 }
@@ -2794,6 +3148,7 @@ main(int argc, char** argv) {
     test_v3_rule();
     test_v3_defaults();
     test_v3_cache();
+    test_ri_classes();
     test_select_rule();
     test_selection(have_wide);
     if (!t_emulated) {
@@ -2801,6 +3156,7 @@ main(int argc, char** argv) {
     }
     test_prefetch_setup();
     test_v3_setup();
+    test_ri_setup(have_wide);
     test_v3_unit(have_wide);
     test_setup_probes(have_wide);
     test_haswell_x_setups(have_wide);

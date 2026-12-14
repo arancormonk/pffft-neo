@@ -2,7 +2,7 @@
 # A parent project that tunes the library with definitions of its own,
 # private to PFFFT: the tests that check the library's choices against its
 # tuning (test_pffft_accuracy_float, test_pffft_wide,
-# test_pffft_accuracy_lines) must see them too. Each tuning definition
+# test_pffft_accuracy_lines, test_pffft_accuracy_v3ri) must see them too. Each tuning definition
 # here, read from a test's own build instead, made those tests fail; the
 # marker T_PARENT_PRIVATE_DEFINITION, which the tests expect here
 # (T_EXPECT_PARENT_PRIVATE_DEFINITION), fails their compilation if the
@@ -24,12 +24,17 @@ target_compile_definitions(
         "PFFFT_LINES_FINALIZE_MIN_BYTES=UINT64_C(1048576)"
         "PFFFT_X86_V3_MIN_BYTES=UINT64_C(512)"
         PFFFT_X86_V3_MAX_BYTES=ULLONG_MAX
+        PFFFT_V3_RI_MIN_BYTES=768
         T_PARENT_PRIVATE_DEFINITION=1
 )
 foreach(
     test
     IN
-    ITEMS test_pffft_accuracy_float test_pffft_wide test_pffft_accuracy_lines
+    ITEMS
+        test_pffft_accuracy_float
+        test_pffft_wide
+        test_pffft_accuracy_lines
+        test_pffft_accuracy_v3ri
 )
     target_compile_definitions(
         ${test}

@@ -159,6 +159,17 @@ static const unsigned long long pffft_lines_finalize_min = (unsigned long long)(
 #define PF_LINES_COUNT(c) ((void)0)
 #endif
 
+/* PFFFT_V3_RI_HOOKS: the counters of the [re | im] kernels of the 4-lane
+   FMA transforms for the tests (defined only for the instrumented copies
+   that tests/CMakeLists.txt builds); PF_V3_RI_COUNT(c) counts c there
+   (pffft_ri_count(), in pffft.c's part) and is nothing elsewhere */
+#if defined(PFFFT_V3_RI_HOOKS)
+#define PF_V3_RI_COUNT(c) pffft_ri_count(c)
+void pffft_ri_count(int counter);
+#else
+#define PF_V3_RI_COUNT(c) ((void)0)
+#endif
+
 /* the translation units that compile the transforms again, with other
    passes or another instruction set, under their own names:
    pffft_prefetch_tu.c, pffft_lines_tu.c and pffft_v3_tu.c */
@@ -385,7 +396,11 @@ void pffft_v3_cplx_preprocess(int n, const v4sf* in, v4sf* out, const v4sf* e);
 #define VMADD(a, b, c)  _mm_fmadd_ps(a, b, c)
 #define VMSUB(a, b, c)  _mm_fnmadd_ps(a, b, c)
 #define VMSUBR(a, b, c) _mm_fmsub_ps(a, b, c)
+/* the 256-bit [re | im] kernels of the last complex pass
+   (pffft_passes_impl.h): compiled here alone, for AVX2 and FMA */
+#define PF_V3_RI        1
 #include "pffft_priv_impl.h"
+#undef PF_V3_RI
 #if defined(_MSC_VER) && !defined(__clang__)
 void pffft_v3_transform(const PFFFT_Setup* setup, const float* input, float* output, float* work,
                         pffft_direction_t direction);
@@ -599,7 +614,23 @@ pffft_backend_schedule(int backend) {
 #define PFFFT_BACKEND_MODIFIERS                                                                                        \
     (PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH | PFFFT_BACKEND_NO_PREFETCH      \
      | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_LINES | PFFFT_BACKEND_NO_LINES | PFFFT_BACKEND_V3  \
-     | PFFFT_BACKEND_NO_V3)
+     | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_RI | PFFFT_BACKEND_NO_RI)
+
+/* the request of the PFFFT_BACKEND_RI flags: 1 forced on, -1 off, 0 as
+   pffft_new_setup() picks it; -2 for both (NULL). PFFFT_BACKEND_RI asks for
+   the 4-lane FMA transforms as well (pffft_backend_with_ri()). */
+static int
+pffft_backend_ri(int backend) {
+    const int ri = (backend & PFFFT_BACKEND_RI) != 0, no_ri = (backend & PFFFT_BACKEND_NO_RI) != 0;
+    return ri && no_ri ? -2 : ri ? 1 : no_ri ? -1 : 0;
+}
+
+/* the backend with PFFFT_BACKEND_V3 added where it asks for the [re | im]
+   kernels, which only the 4-lane FMA transforms have */
+static int
+pffft_backend_with_ri(int backend) {
+    return (backend & PFFFT_BACKEND_RI) ? backend | PFFFT_BACKEND_V3 : backend;
+}
 
 /* the request of the PFFFT_BACKEND_V3 flags: 1 forced on, -1 off, 0 as
    pffft_new_setup() picks it; -2 for a contradictory request (NULL) */
@@ -726,6 +757,118 @@ int
 pffft_internal_v3_passes(const PFFFT_Setup* setup) {
     return (setup->kind & PFFFT_SETUP_V3) != 0;
 }
+
+int
+pffft_internal_v3_ri(const PFFFT_Setup* setup) {
+    return (setup->kind & PFFFT_SETUP_RI) != 0;
+}
+
+unsigned long long
+pffft_internal_v3_ri_min_bytes(void) {
+    return (unsigned long long)(PFFFT_V3_RI_MIN_BYTES);
+}
+
+int
+pffft_internal_v3_ri_kernels(const PFFFT_Setup* setup, pffft_direction_t direction) {
+    /* the dispatch's conditions (cfftf1_passes_ps()) for
+       the last pass of the plan, run once per sub-transform of the
+       schedule: a depth-first leaf (4^df_levels of them), a split block
+       (the product of the first one or two factors) or the whole one */
+    const int nf = setup->ifac[1], ip = nf > 0 ? setup->ifac[nf + 1] : 0;
+    int blocks = 1, k;
+    if (!(setup->kind & PFFFT_SETUP_RI) || setup->transform != PFFFT_COMPLEX || !PFFFT_V3_RI_RADIX(ip)) {
+        return 0;
+    }
+    if (setup->df_levels > 0) {
+        blocks = 1 << (2 * setup->df_levels);
+    } else {
+        for (k = 0; k < -setup->df_levels; ++k) {
+            blocks *= setup->ifac[2 + k];
+        }
+    }
+    /* a forward plan of one radix-4 pass deinterleaves in it
+       (cfftf1_il_ps()) */
+    if (direction == PFFFT_FORWARD && nf == 1 && ip == 4) {
+        return 0;
+    }
+    return PFFFT_V3_RI_SIZE(ip, setup->Ncvec / blocks / ip) ? blocks : 0;
+}
+
+#if defined(PFFFT_V3_RI_HOOKS)
+/* the counters of the [re | im] kernels (pffft_internal.h), in the
+   instrumented copies of the tests only */
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+static volatile long pffft_ri_counters[PFFFT_V3_RI_COUNTERS];
+
+void
+pffft_ri_count(int counter) {
+    (void)_InterlockedIncrement(&pffft_ri_counters[counter]);
+}
+
+static unsigned long
+pffft_ri_counter(int counter) {
+    return (unsigned long)_InterlockedCompareExchange(&pffft_ri_counters[counter], 0, 0);
+}
+#else
+static unsigned long pffft_ri_counters[PFFFT_V3_RI_COUNTERS];
+
+void
+pffft_ri_count(int counter) {
+    (void)__atomic_fetch_add(&pffft_ri_counters[counter], 1ul, __ATOMIC_RELAXED);
+}
+
+static unsigned long
+pffft_ri_counter(int counter) {
+    return __atomic_load_n(&pffft_ri_counters[counter], __ATOMIC_RELAXED);
+}
+#endif
+#endif
+
+unsigned long
+pffft_internal_v3_ri_calls(int counter) {
+#if defined(PFFFT_V3_RI_HOOKS)
+    return counter >= 0 && counter < PFFFT_V3_RI_COUNTERS ? pffft_ri_counter(counter) : 0;
+#else
+    (void)counter;
+    return 0;
+#endif
+}
+
+int
+pffft_internal_v3_ri_hooks(void) {
+#if defined(PFFFT_V3_RI_HOOKS)
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+#if defined(PFFFT_V3_RI_HOOKS)
+#if PFFFT_V3_BUILT
+int pffft_v3_ri_pass_check(int ip, int l1, int form, const float* in, float* ri, float* loop);
+#endif
+
+int
+pffft_internal_v3_ri_pass(int ip, int l1, int form, const float* in, float* ri, float* loop) {
+#if PFFFT_V3_BUILT
+    /* the copy runs only where pffft.c uses it and the CPU has AVX2 and FMA */
+    if (l1 < 1 || form < 0 || form > 2 || !pffft_internal_v3_available()) {
+        return -1;
+    }
+    return pffft_v3_ri_pass_check(ip, l1, form, in, ri, loop);
+#else
+    /* no copy compiled: no pass to run, the outputs untouched */
+    (void)ip;
+    (void)l1;
+    (void)form;
+    (void)in;
+    (void)ri;
+    (void)loop;
+    return -1;
+#endif
+}
+#endif
 
 #if defined(__GNUC__)
 #define PFFFT_UNLIKELY(c) __builtin_expect((c) != 0, 0)
@@ -1068,20 +1211,25 @@ pffft_x86_cpuid(void* ctx, unsigned leaf, unsigned subleaf, unsigned* r) {
 }
 
 /* a setup of the native implementation, with PFFFT_SETUP_V3 if 'v3'
-   (pffft_x86_v3_select()), else with PFFFT_SETUP_PF as 'prefetch'
-   (pffft_backend_prefetch()) asks; ops reads the CPU */
+   (pffft_x86_v3_select()) and then PFFFT_SETUP_RI if 'ri', else with
+   PFFFT_SETUP_PF as 'prefetch' (pffft_backend_prefetch()) asks; ops reads
+   the CPU */
 static PFFFT_Setup*
 pffft_native_setup(int N, pffft_transform_t transform, int depth_first, int split, unsigned long long split_max_bytes,
-                   int prefetch, int v3, const pffft_x86_cpu_ops* ops) {
+                   int prefetch, int v3, int ri, const pffft_x86_cpu_ops* ops) {
     PFFFT_Setup* s = pffft_native_new_setup(N, transform, depth_first, split, split_max_bytes);
 #if PFFFT_V3
     if (s && v3) {
-        s->kind |= PFFFT_SETUP_V3; /* without prefetches */
+        s->kind |= PFFFT_SETUP_V3 | (ri ? PFFFT_SETUP_RI : 0); /* without prefetches */
+        if (pffft_internal_v3_ri_kernels(s, PFFFT_FORWARD) || pffft_internal_v3_ri_kernels(s, PFFFT_BACKWARD)) {
+            s->kind |= PFFFT_SETUP_RI_LAST;
+        }
         return s;
     }
 #else
     (void)v3;
 #endif
+    (void)ri;
 #if PFFFT_PREFETCH
     /* depth-first setups run other passes (pffft_passes_impl.h); split
        ones prefetch as the others do */
@@ -1256,15 +1404,16 @@ pffft_x86_split(int N, pffft_transform_t transform, int lanes, int split, const 
 static PFFFT_Setup*
 pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pffft_split_limit* limit, const void* cpu) {
     const int depth_first = pffft_backend_schedule(backend), prefetch = pffft_backend_prefetch(backend);
-    const int v3_request = pffft_backend_v3(backend);
+    const int ri_request = pffft_backend_ri(backend);
+    const int v3_request = pffft_backend_v3(pffft_backend_with_ri(backend));
     int split = pffft_backend_split(backend);
     int vendor = -1; /* PFFFT_X86_VENDOR_* once the CPU is probed */
     unsigned long long max_bytes;
-    int df, v3 = 0;
+    int df, v3 = 0, ri = 0;
     /* the CPU, each value read once for all the decisions of this setup */
     pffft_x86_cpu_ops this_cpu, ops;
     pffft_x86_cpuid_cache cache;
-    if (!pffft_setup_valid(N, transform) || v3_request == -2 || (!PFFFT_V3 && v3_request > 0)) {
+    if (!pffft_setup_valid(N, transform) || v3_request == -2 || ri_request == -2 || (!PFFFT_V3 && v3_request > 0)) {
         return NULL; /* before the CPU probes */
     }
     if (!cpu) {
@@ -1296,15 +1445,22 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
     }
 #if PFFFT_V3
     /* the arithmetic first, whatever the schedule */
-    v3 =
-        pffft_x86_v3_select(&ops, pffft_array_bytes(N, transform), transform == PFFFT_REAL, v3_request, PFFFT_PREFETCH);
-    if (v3 < 0) {
-        return NULL;
+    {
+        pffft_x86_cpu_id id;
+        v3 = pffft_x86_v3_select(&ops, pffft_array_bytes(N, transform), transform == PFFFT_REAL, v3_request,
+                                 PFFFT_PREFETCH, &id);
+        if (v3 < 0) {
+            return NULL;
+        }
+        /* the [re | im] kernels of the last complex pass, where the CPU the
+           rule decoded (also for a forced request) is one of
+           pffft_x86_ri_cpu()'s */
+        ri = v3 > 0 && ri_request >= 0 && (ri_request > 0 || pffft_x86_ri_cpu(&id));
     }
 #endif
     df = pffft_native_df(N, transform, depth_first, &vendor, &ops);
     split = pffft_x86_split(N, transform, 4, split, limit, &vendor, &ops, &max_bytes);
-    return pffft_native_setup(N, transform, df, split, max_bytes, prefetch, v3, &ops);
+    return pffft_native_setup(N, transform, df, split, max_bytes, prefetch, v3, ri, &ops);
 }
 
 void
@@ -1482,7 +1638,8 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
     (void)cpu;
     /* no 4-lane FMA transforms without the 8-lane backend (PFFFT_V3) */
     if ((backend & ~PFFFT_BACKEND_MODIFIERS) == PFFFT_BACKEND_W8 || pffft_backend_v3(backend) == -2
-        || (backend & PFFFT_BACKEND_V3) || !pffft_setup_valid(N, transform)) {
+        || pffft_backend_ri(backend) == -2 || (pffft_backend_with_ri(backend) & PFFFT_BACKEND_V3)
+        || !pffft_setup_valid(N, transform)) {
         return NULL; /* (a size without a plan, as 2^27, before the CPU probe) */
     }
 #if PFFFT_ARM_CPU_PROBE

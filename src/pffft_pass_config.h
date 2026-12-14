@@ -121,6 +121,29 @@
 #define PFFFT_REAL_RADIX6_MAX_BYTES_WIDE 0
 #endif
 
+/* PFFFT_V3_RI_MIN_BYTES: the 256-bit [re | im] kernels of the last complex
+   pass (setups with PFFFT_SETUP_RI, pffft_passes_impl.h) take a pass whose
+   ip * l1 elements have more than this many bytes, 32 each: the pass of a
+   whole transform, of a split block or of a depth-first leaf, each by its
+   own size. In smaller ones their 32-byte loads read what the pass before
+   stored in 16-byte halves just before, which the store buffer cannot
+   forward: forced on every pass, they made complex transforms of 32 and 48
+   points (256 and 384 bytes) 2 to 11% slower on Zen 3 (Ryzen 9 5950X); at
+   512 bytes the difference was within the noise (whole transforms), or a
+   gain of 3 to 11% (split blocks, which only research split limits make
+   that small). An integer constant expression; at least 8 * PFFFT_MAX_N
+   (the largest local pass) turns them off. */
+#ifndef PFFFT_V3_RI_MIN_BYTES
+#define PFFFT_V3_RI_MIN_BYTES 512
+#endif
+/* the two conditions of a last pass (one element per leg) of radix ip with
+   l1 groups for those kernels: a radix that has one, and the size; one
+   expression for the passes (pffft_passes_impl.h) and the report of a
+   setup (pffft_internal_v3_ri_kernels()) */
+#define PFFFT_V3_RI_RADIX(ip) ((ip) == 4 || (PFFFT_TERMINAL_RADIX8 && ((ip) == 8 || (ip) == 6)))
+#define PFFFT_V3_RI_SIZE(ip, l1)                                                                                       \
+    ((unsigned long long)(ip) * (unsigned long long)(l1) * 32u > (unsigned long long)(PFFFT_V3_RI_MIN_BYTES))
+
 /* Tuning of PFFFT_DEPTH_FIRST, integer constant expressions too. Measured
    on a Zen 3 core (Ryzen 9 5950X: 32 KiB, 512 KiB and 32 MiB of cache per
    eight cores) and a Haswell one (Xeon E5-2697 v3: 32 KiB, 256 KiB and 35
@@ -487,6 +510,9 @@
 #if (PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL) < 0 || (PFFFT_DEPTH_FIRST_MIN_BYTES_AMD) < 0                                   \
     || (PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53) < 0
 #error "PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL, ..._MIN_BYTES_AMD and ..._MIN_BYTES_ARM_A53 must not be negative"
+#endif
+#if (PFFFT_V3_RI_MIN_BYTES) < 0
+#error "PFFFT_V3_RI_MIN_BYTES must not be negative"
 #endif
 #if (PFFFT_REAL_RADIX6_MAX_BYTES) < 0 || (PFFFT_REAL_RADIX6_MAX_BYTES_WIDE) < 0
 #error "PFFFT_REAL_RADIX6_MAX_BYTES and ..._MAX_BYTES_WIDE must not be negative"

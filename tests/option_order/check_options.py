@@ -23,6 +23,8 @@ TARGETS = (
     "pffft_v3_object",
     "pffft_wide_object",
     "pffft_lines_instrumented",
+    "pffft_v3_ri_object",
+    "pffft_v3_instrumented",
     "test_struct_buffers",
     "test_struct_buffers_scalar4",
     "test_pffft_passes_float",

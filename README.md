@@ -245,6 +245,42 @@ CAND` passes one per build; `+split0` asks for the split limit 0), and
 times setups with the operations `setup` and `setup-transform`;
 `bench_compare.py` checks each build's reported backend against its request.
 
+In these transforms the last pass of a complex transform (radix 4, 8 or 6,
+one complex element per leg, no twiddles) runs with 256-bit kernels that
+hold each element as `[re | im]` in one register: half the loads, stores
+and arithmetic instructions of the SSE loop, plus a few lane-crossing
+permutes. Each lane gets the operation of the SSE loop on the same operands
+in the same order, so the stored results are the same bits, in every
+rounding mode, except the sign and payload of a NaN (a NaN stays a NaN;
+operations on the halves that are discarded can also raise floating-point
+exception flags the SSE loop does not). A pass takes them where its array,
+that of the whole transform or of a split block or depth-first leaf, has
+more than 512 bytes (`PFFFT_V3_RI_MIN_BYTES` in `src/pffft_pass_config.h`;
+below, their 32-byte loads of what the pass before stored in halves cannot
+be forwarded). With the 4-lane FMA transforms forced, they took a median
+3.3 to 4.0% off complex transforms of 640 bytes to 125 KiB per array on a
+Ryzen 9 5950X (GCC 16 and Clang 23, against main and against the same
+build without them, none slower over the code layouts), and an earlier
+form of them 6.7 to 7.5% off those of 640 bytes to 16 KiB on a Xeon
+E5-2697 v3. `pffft_new_setup()` gives them to the setups of these
+transforms on CPUs whose cores execute 256-bit operations at full width:
+AMD Zen 2 to Zen 5 (the models of the 8-lane classes) and a list of Intel
+big cores with AVX2, client, server and hybrid parts (Haswell to Panther
+and Wildcat Lake, Granite Rapids, Nova Lake, Diamond Rapids; `pffft_x86_ri_cpu()` in
+`src/pffft_cpu_x86.h`). Only those two CPUs were measured: the other Intel
+parts, the server and hybrid ones and Nova Lake and Diamond Rapids among
+them, are enabled without a measurement. Cores that split 256-bit
+operations in halves (Zen and Zen+, Hygon, Excavator, Intel's E-core-only
+parts) and other or unknown CPUs keep the SSE loop.
+`PFFFT_BACKEND_RI` and `PFFFT_BACKEND_NO_RI` force either: the same
+results within the 4-lane FMA transforms and one schedule, but
+`PFFFT_BACKEND_RI` also forces those transforms, whose last bits differ
+from 8 lanes' or the native code's where `pffft_new_setup()` would pick
+those. `pffft_internal_v3_ri_kernels()` tells how many kernel calls a
+transform of a setup makes in either direction (none for a real
+transform, a forward one of a single radix-4 pass, or where every last
+pass is at or below the limit).
+
 Large real transforms, and complex ones whose plan the depth-first schedule
 does not take (lengths with a factor 5, or with 3s that do not form the
 last radix-6 pass), are split (`PFFFT_SPLIT` in `src/pffft_pass_config.h`):
@@ -272,7 +308,11 @@ in excess precision (x87, `FLT_EVAL_METHOD` not 0, as with
 `-m32 -mno-sse`): they are outside the bit-for-bit guarantee between
 schedules. So are builds with `-ffast-math` or `-fassociative-math`, which
 let the compiler reorder sums, between the schedules and between the
-line-store and plain passes of Arm CPUs (below). To measure a
+line-store and plain passes of Arm CPUs (below). Such builds are also
+outside the guarantee between the `[re | im]` kernels of the 4-lane FMA
+transforms (above) and their SSE loop, which two schedules of one setup
+can each run for the same transform: with `-ffp-contract=fast`, GCC 16 and
+Clang 23 gave the same bits from both, but nothing promises it. To measure a
 limit, `pffft_internal_new_setup_split()` (`src/pffft_internal.h`) takes it
 as an argument, and the internal flags `PFFFT_BACKEND_SPLIT` and
 `PFFFT_BACKEND_NO_SPLIT` force the schedule either way.

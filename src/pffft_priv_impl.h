@@ -704,8 +704,11 @@ FUNC_TRANSFORM_INTERNAL(const SETUP_STRUCT* setup, const float* finput, float* f
                 (rfftf1_ps(Ncvec * 2, vinput, buff[ib], buff[!ib], setup->twiddle, &setup->ifac[0]) == buff[0] ? 0 : 1);
             FUNC_REAL_FINALIZE(Ncvec, buff[ib], buff[!ib], (v4sf*)setup->e);
         } else {
-            ib = (cfftf1_il_ps(Ncvec, vinput, buff[!ib], buff[ib], setup->twiddle, &setup->ifac[0], -1) == buff[0] ? 0
-                                                                                                                   : 1);
+            ib = (cfftf1_il_ps(Ncvec, vinput, buff[!ib], buff[ib], setup->twiddle, &setup->ifac[0],
+                               -1 PF_RI_ARG(PF_RI_OF(setup)))
+                          == buff[0]
+                      ? 0
+                      : 1);
             FUNC_CPLX_FINALIZE(Ncvec, buff[ib], buff[!ib], (v4sf*)setup->e);
         }
         if (ordered) {
@@ -730,7 +733,8 @@ FUNC_TRANSFORM_INTERNAL(const SETUP_STRUCT* setup, const float* finput, float* f
             /* The last pass interleaves directly into the caller's buffer,
          including when the passes run in scratch during an in-place
          transform. */
-            cfftf1_tail_ol_ps(Ncvec, buff[ib], buff[!ib], 2, 1, 0, setup->twiddle, &setup->ifac[0], +1, voutput);
+            PF_RI_TAIL_OL(PF_RI_OF(setup), Ncvec, buff[ib], buff[!ib], 2, 1, 0, setup->twiddle, &setup->ifac[0], +1,
+                          voutput);
             ib = 0;
         }
     }
@@ -794,7 +798,11 @@ static NEVER_INLINE(void) pffft_transform_complex_ordered(const SETUP_STRUCT* se
     assert(VALIGNED(input) && VALIGNED(output));
     if (direction == PFFFT_FORWARD) {
         ib = !ib;
-        ib = (cfftf1_il_ps(Ncvec, vinput, buff[!ib], buff[ib], setup->twiddle, setup->ifac, -1) == buff[0] ? 0 : 1);
+        ib = (cfftf1_il_ps(Ncvec, vinput, buff[!ib], buff[ib], setup->twiddle, setup->ifac,
+                           -1 PF_RI_ARG(PF_RI_OF(setup)))
+                      == buff[0]
+                  ? 0
+                  : 1);
         pffft_cplx_finalize_ordered(Ncvec, buff[ib], buff[!ib], (v4sf*)setup->e);
         ib = !ib;
     } else {
@@ -802,7 +810,7 @@ static NEVER_INLINE(void) pffft_transform_complex_ordered(const SETUP_STRUCT* se
             ib = !ib;
         }
         pffft_cplx_preprocess_ordered(Ncvec, vinput, buff[ib], (v4sf*)setup->e);
-        cfftf1_tail_ol_ps(Ncvec, buff[ib], buff[!ib], 2, 1, 0, setup->twiddle, setup->ifac, +1, voutput);
+        PF_RI_TAIL_OL(PF_RI_OF(setup), Ncvec, buff[ib], buff[!ib], 2, 1, 0, setup->twiddle, setup->ifac, +1, voutput);
         ib = 0;
     }
     if (buff[ib] != voutput) {
@@ -830,11 +838,11 @@ static NEVER_INLINE(void) pffft_transform_complex_inplace(const SETUP_STRUCT* se
 
     assert(VALIGNED(data) && !(setup->ifac[1] & 1));
     if (direction == PFFFT_FORWARD) {
-        v4sf* res = cfftf1_il_ps(Ncvec, vdata, work, vdata, setup->twiddle, setup->ifac, -1);
+        v4sf* res = cfftf1_il_ps(Ncvec, vdata, work, vdata, setup->twiddle, setup->ifac, -1 PF_RI_ARG(PF_RI_OF(setup)));
         FUNC_CPLX_FINALIZE(Ncvec, res, vdata, (v4sf*)setup->e);
     } else {
         FUNC_CPLX_PREPROCESS(Ncvec, vdata, vdata, (v4sf*)setup->e);
-        cfftf1_tail_ol_ps(Ncvec, vdata, work, 2, 1, 0, setup->twiddle, setup->ifac, +1, vdata);
+        PF_RI_TAIL_OL(PF_RI_OF(setup), Ncvec, vdata, work, 2, 1, 0, setup->twiddle, setup->ifac, +1, vdata);
     }
 }
 
@@ -857,7 +865,8 @@ static NEVER_INLINE(void) pffft_transform_complex_df(const SETUP_STRUCT* setup, 
 
     assert(VALIGNED(input) && VALIGNED(output));
     if (direction == PFFFT_FORWARD) {
-        cfftf1_df_ps(Ncvec, vinput, work, voutput, setup->twiddle, setup->ifac, PFFFT_DF_TOP, deep, rev);
+        cfftf1_df_ps(Ncvec, vinput, work, voutput, setup->twiddle, setup->ifac, PFFFT_DF_TOP, deep,
+                     rev PF_RI_ARG(PF_RI_OF(setup)));
         if (ordered) {
             pffft_cplx_finalize_df_ordered(Ncvec, work, voutput, e);
         } else {
@@ -869,7 +878,8 @@ static NEVER_INLINE(void) pffft_transform_complex_df(const SETUP_STRUCT* setup, 
         } else {
             pffft_cplx_preprocess_df(Ncvec, vinput, work, e);
         }
-        cfftb1_df_ps(Ncvec, work, voutput, voutput, setup->twiddle, setup->ifac, PFFFT_DF_TOP, deep, rev);
+        cfftb1_df_ps(Ncvec, work, voutput, voutput, setup->twiddle, setup->ifac, PFFFT_DF_TOP, deep,
+                     rev PF_RI_ARG(PF_RI_OF(setup)));
     }
 }
 #endif
@@ -1005,11 +1015,13 @@ static ALWAYS_INLINE(v4sf*)
             const size_t o = 2 * (size_t)j * m;
             int k;
             v4sf* r;
-            (void)cfftf1_tail_ps(m, x + o, y + o, 2, 1, 0, wa, first, isign);
+            /* (the one-factor plan of a block's first pass: no kernel) */
+            (void)cfftf1_tail_ps(m, x + o, y + o, 2, 1, 0, wa, first, isign PF_RI_ARG(0));
             r = y + o;
             for (k = 0; k < p2; ++k) {
                 const size_t o2 = 2 * (size_t)k * m2;
-                (void)cfftf1_tail_ps(m2, y + o + o2, x + o + o2, 2, 1, 0, wa + (size_t)(p2 - 1) * 2 * m2, sub2, isign);
+                (void)cfftf1_tail_ps(m2, y + o + o2, x + o + o2, 2, 1, 0, wa + (size_t)(p2 - 1) * 2 * m2, sub2,
+                                     isign PF_RI_ARG(PF_RI_OF(setup)));
             }
             if (sub2[1] & 1) {
                 r = x + o;
@@ -1021,7 +1033,7 @@ static ALWAYS_INLINE(v4sf*)
     }
     for (j = 0; j < p; ++j) {
         const size_t o = 2 * (size_t)j * m;
-        (void)cfftf1_tail_ps(m, x + o, y + o, 2, 1, 0, wa, sub, isign);
+        (void)cfftf1_tail_ps(m, x + o, y + o, 2, 1, 0, wa, sub, isign PF_RI_ARG(PF_RI_OF(setup)));
     }
     return (sub[1] & 1) ? y : x;
 }
@@ -1099,7 +1111,7 @@ static NEVER_INLINE(void) pffft_transform_complex_split(const SETUP_STRUCT* setu
             /* the backward pass of the first factor: the passes of a plan
                of that factor alone, as cfftf1_tail_ol_ps runs them */
             const int first[3] = {Ncvec, 1, p};
-            (void)cfftf1_tail_ps(Ncvec, a, b, 2, 1, 0, setup->twiddle, first, +1);
+            (void)cfftf1_tail_ps(Ncvec, a, b, 2, 1, 0, setup->twiddle, first, +1 PF_RI_ARG(0));
         }
         res = pffft_cplx_split_blocks(setup, levels, b, a, +1);
         dst = res == a ? b : a;
@@ -2413,5 +2425,12 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
 
 #endif /* end if ( SIMD_SZ == 4 ) */
 #endif /* !PFFFT_VARIANT_TU_PART */
+
+#undef PF_RI_OF
+#undef PF_RI_ARG
+#undef PF_RI_PARAM
+#undef PF_RI_TAIL
+#undef PF_RI_TAIL_OL
+#undef PF_RI_RUNS
 
 #endif /* PFFFT_PRIV_IMPL_H */
