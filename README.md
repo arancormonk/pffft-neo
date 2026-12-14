@@ -149,11 +149,27 @@ such a host compare `bench_fft` and each `bench_fft-padN` of the two trees
 without `--pads`, pad by pad; the workaround is needed on the affected Cortex-A53
 cores and should not be turned off there.
 
-For dispatch-table research, build the same revision twice, with
-`-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` for the baseline and
-`-DCMAKE_C_FLAGS=-DPFFFT_WIDE_ALL_SIZES` for the candidate. Run the comparison
-with `--labels native4 wide --operations all` and at least three samples per
-case. Inspect the CSV with `python3 tools/wide_size_table.py --report build/comparison.csv`.
+For dispatch-table research, compare the two backends within one default
+build: `bench_fft` with the BACKEND `native` runs what `pffft_new_setup()`
+runs where a table says 4 lanes (with the 4-lane FMA transforms, the
+prefetching passes and the CPU vendor's depth-first and split thresholds),
+and with `w8` the 8-lane backend with its own schedule:
+
+```sh
+python3 tools/bench_compare.py build/bench/bench_fft build/bench/bench_fft --backend native w8 \
+    --labels native4 wide --operations all --samples 4 --kinds real --sizes 128 256 384 --output build/real.csv
+```
+
+Give only sizes the 8-lane backend supports (a forced `w8` setup of another
+size ends the run), one kind per run, and join the CSVs of one sweep into one
+file with one header: `wide_size_table.py` enables a size only if it passes in
+every file of a group. Inspect it with
+`python3 tools/wide_size_table.py --report build/sweep.csv`. A build with
+`-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` is no baseline for this: it lacks the 4-lane
+FMA transforms and the prefetching passes and uses the generic thresholds, and
+on a Xeon E5-2697 v3 a comparison against it qualified real transforms of 6144
+to 20480 points (GCC 16) that took up to 27% longer with 8 lanes than with the
+default 4-lane code.
 
 Builds with the 8-lane backend (x86-64) also have transforms whose passes
 prefetch the lines they write, compiled in a translation unit of their own
@@ -166,8 +182,7 @@ to 27% off forward real transforms and 9 to 18% off complex ones, but at
 lengths with factors 5 less: 20000 real points ran 4.5% faster backward and
 0.8% slower forward. AMD CPUs, smaller transforms and the depth-first
 schedule run the passes without prefetches, as do builds with
-`-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` (so a `native4` baseline built that way
-lacks them on Intel) and builds that compile `pffft.c` without
+`-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` and builds that compile `pffft.c` without
 `src/pffft_prefetch_tu.c` and `PFFFT_PREFETCH_TU` (CMake defines it).
 `-DPFFFT_DISABLE_PREFETCH=ON` leaves them out of the build. They give the
 same bits for finite input (the payload of a NaN may differ, as between any

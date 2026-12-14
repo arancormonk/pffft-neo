@@ -988,6 +988,41 @@ class Runs(unittest.TestCase):
 
 
 
+class TableResearchFlow(unittest.TestCase):
+    """The documented dispatch-table comparison, run through bench_compare.py and
+    read by wide_size_table.py."""
+
+    def test_same_build_backend_requests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # A driver that honours its BACKEND argument: 4 lanes for native,
+            # 8 for w8, which runs at half the time.
+            driver = Path(tmp) / "bench_fft"
+            driver.write_text('#!/bin/sh\n'
+                              'case "$6" in\n'
+                              '  w8) b=SSE1-x8; t=100 ;;\n'
+                              '  native) b=SSE1+v3-x4; t=200 ;;\n'
+                              '  *) exit 1 ;;\n'
+                              'esac\n'
+                              'echo "float,$b,$1,$2,$3,0,10,0.1,$t,0"\n')
+            driver.chmod(0o755)
+            output = Path(tmp) / "sweep.csv"
+            with contextlib.redirect_stdout(io.StringIO()):
+                bench_compare.main([str(driver), str(driver), "--backend", "native", "w8", "--labels", "native4",
+                                    "wide", "--operations", "all", "--samples", "3", "--kinds", "real",
+                                    "--sizes", "128", "256", "--output", str(output)])
+            sweep = wide_size_table.read_sweep(str(output))
+            enabled, _, lines = wide_size_table.tables([], [sweep])
+            self.assertEqual(enabled, {"complex": [], "real": [128, 256]}, lines)
+            # the same driver asked for the native lanes on both sides qualifies nothing
+            output = Path(tmp) / "same.csv"
+            with contextlib.redirect_stdout(io.StringIO()):
+                bench_compare.main([str(driver), str(driver), "--backend", "native", "native", "--labels",
+                                    "native4", "wide", "--operations", "all", "--samples", "3", "--kinds", "real",
+                                    "--sizes", "128", "--output", str(output)])
+            enabled, _, _ = wide_size_table.tables([], [wide_size_table.read_sweep(str(output))])
+            self.assertEqual(enabled["real"], [])
+
+
 class Arguments(unittest.TestCase):
     """list options given more than once add up; the pairs may be given once"""
 

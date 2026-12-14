@@ -4,10 +4,14 @@
 """Derive the sizes at which pffft_new_setup() picks the 8-lane AVX2 backend.
 
 Reads bench_compare.py or fork run_matrix.py CSVs, one per independent sweep,
-each comparing a build
-with PFFFT_ENABLE_WIDE_DISPATCH=OFF (label 'native4') with one that uses
-the 8-lane backend for every size it supports (label 'wide'). A transform
-type and size is enabled only if, in every sweep:
+each comparing, within one default build, bench_fft's BACKEND 'native' (label
+'native4': what pffft_new_setup() runs where a table says 4 lanes, with the
+4-lane FMA transforms, prefetching and the CPU vendor's schedules) with
+BACKEND 'w8' (label 'wide'): bench_compare.py BUILD BUILD --backend native w8
+--labels native4 wide --operations all. A build with
+PFFFT_ENABLE_WIDE_DISPATCH=OFF is no baseline: it lacks those 4-lane choices.
+A sweep's real and complex runs go into one file. A transform type and size
+is enabled only if, in every sweep:
 
   * each of the eight transform modes and the FFT-multiply-IFFT pipeline is
     at least 1.10x as fast in the median, with the interquartile ranges of
