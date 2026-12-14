@@ -2,6 +2,11 @@
 /*
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
+/* the configuration this test checks, set here rather than by the command
+   line, which a header the build forces on every unit would override */
+#undef NDEBUG
+#undef PFFFT_DISABLE_FMA
+#define PFFFT_DISABLE_FMA 1
 #include <assert.h>
 #include <float.h>
 #include <math.h>

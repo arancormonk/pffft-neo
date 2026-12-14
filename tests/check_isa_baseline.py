@@ -80,13 +80,23 @@ otherwise it is audited as the others.
 
 The library records how its baseline code was compiled (src/pffft_common.c):
 the string "pffft-isa-x86-64:baseline" or "pffft-isa-x86-64:above-baseline"
-in its data. The audit exits 77 (skipped) where the files carry the second,
+in its data, followed in the same string by ",fma=on" or ",fma=off" (whether
+the library may use FMA: PFFFT_DISABLE_FMA). A record without that part fails
+the audit (incomplete), as do conflicting ones, malformed records of any kind
+(pffft-isa-x86-64:, pffft-w8-object:, pffft-v3-copy: with a value not of
+their kind) and an object of --wide-object with more than one record of its
+own, all checked before the audit decides anything from them; with ",fma=off", or where an
+object of --wide-object holds "pffft-w8-object:fma=off" (MSVC's 8-lane
+object, whose record the audit reads where pffft_common.c's is out of reach
+under LTCG; such an object with code must hold its fma=on or fma=off), FMA
+is rejected in the 8-lane backend as with --no-fma. The audit exits 77 (skipped) where the files carry the second,
 a build for a later instruction set, and fails where they carry neither,
 unless one of them is an object without machine code (/GL, LLVM bitcode):
 then the audit of the linked image checks the marker. With the environment
 variable PFFFT_REQUIRE_ISA_AUDIT=1 (the CI jobs that build for baseline
 x86-64) the second fails too. --expect-marker VALUE only checks that the
-files carry that marker (baseline or above-baseline).
+files carry that marker: baseline or above-baseline, fma=on or fma=off, or a
+whole record (baseline,fma=off); it needs no disassembler.
 --no-transitions skips the third rule, a performance rule, for unoptimized
 builds (MSVC /Od compiles scalar code with legacy SSE encodings).
 
@@ -1060,24 +1070,98 @@ IL_MAGIC = bytes.fromhex("38feb30ca5d9ab4dac9bd6b6222653c2")       # MSVC /GL (L
 BIGOBJ_MAGIC = bytes.fromhex("c7a1bad1eebaa94baf20faf66aa4dcb8")
 
 
-MARKER = re.compile(rb"pffft-isa-x86-64:(baseline|above-baseline)\0")
+# The records the library and its objects carry: a prefix, then a value up
+# to a NUL. A candidate whose printable text after the prefix is not ended
+# by a NUL (as in compressed data) is no record; any other value that is
+# not one of its kind's is malformed, and fails the audit.
+ISA_PREFIX = b"pffft-isa-x86-64:"
+W8_PREFIX = b"pffft-w8-object:"
+V3_PREFIX = b"pffft-v3-copy:"
+ISA_RECORD = re.compile(r"(baseline|above-baseline),fma=(on|off)")
+W8_RECORDS = ("disabled", "fma=on", "fma=off")
+V3_RECORDS = ("built", "used")
+
+
+def record_values(path, prefix):
+    """the values of the records with the prefix in a file's bytes"""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    return [m.group(1).decode() for m in re.finditer(re.escape(prefix) + rb"([\x20-\x7e]*)\0", data)]
+
+
+def isa_records(files):
+    """the ISA records in the files' bytes, (class, fma), of the valid ones
+    (records_problem() rejects the others)"""
+    found = set()
+    for path in files:
+        for value in record_values(path, ISA_PREFIX):
+            m = ISA_RECORD.fullmatch(value)
+            if m:
+                found.add((m.group(1), m.group(2)))
+    return found
 
 
 def isa_markers(files):
-    """the values of the ISA markers in the files' bytes"""
-    found = set()
-    for path in files:
-        with open(path, "rb") as fh:
-            found.update(m.group(1).decode() for m in MARKER.finditer(fh.read()))
-    return found
+    """the ISA classes of the records in the files' bytes"""
+    return {cls for cls, _ in isa_records(files)}
+
+
+def records_problem(objdump, files, wide_objects, v3_objects, ltcg_objects=()):
+    """a message for records that cannot be trusted, else None: a malformed
+    record of any kind, in any file given (an object named by --wide-object,
+    --v3-object or --ltcg-objects too, which never stands in for the files'
+    ISA record);
+    ISA records without their fma part (incomplete) or in disagreement; an
+    8-lane object (--wide-object) with more than one record of its own, or
+    with code but no FMA record, or one that disagrees with the library's,
+    or without code but with an FMA record (it may hold "disabled" only)"""
+    isa = set()
+    supplied = list(dict.fromkeys(files + wide_objects + v3_objects + list(ltcg_objects)))
+    for path in supplied:
+        for value in record_values(path, ISA_PREFIX):
+            if ISA_RECORD.fullmatch(value):
+                isa.add(value)
+            elif value in ("baseline", "above-baseline"):
+                return (f"{path}: an ISA record without its fma part (pffft-isa-x86-64:{value}): incomplete, "
+                        "a library older than this audit")
+            else:
+                return f"{path}: a malformed ISA record: pffft-isa-x86-64:{value}"
+    if len(isa) > 1:
+        return "conflicting ISA records: " + ", ".join(sorted(isa))
+    for path in supplied:
+        for prefix, valid in ((W8_PREFIX, W8_RECORDS), (V3_PREFIX, V3_RECORDS)):
+            for value in record_values(path, prefix):
+                if value not in valid:
+                    return f"{path}: a malformed record: {prefix.decode()}{value}"
+    for path in wide_objects:
+        values = set(record_values(path, W8_PREFIX))
+        if len(values) > 1:
+            return f"{path}: conflicting records of the 8-lane object: " + ", ".join(sorted(values))
+        code = has_code(objdump, path)
+        if code and not values & {"fma=on", "fma=off"}:
+            return f"{path}: the 8-lane object holds no FMA record (pffft-w8-object:fma=on|off)"
+        if not code and values & {"fma=on", "fma=off"}:
+            return f"{path}: an 8-lane object without code holds an FMA record (it may hold pffft-w8-object:disabled only)"
+    return fma_permission(files, wide_objects, objdump)[1]
+
+
+def fma_permission(files, wide_objects, objdump):
+    """(whether FMA is allowed in the 8-lane backend, or None, and a message
+    where the library's ISA record and the 8-lane object's disagree), of
+    records records_problem() accepted"""
+    fmas = {f for _, f in isa_records(files)}
+    for path in wide_objects:
+        if has_code(objdump, path):
+            fmas |= {v.split("=")[1] for v in record_values(path, W8_PREFIX)}
+    if len(fmas) > 1:
+        return None, "conflicting FMA records: " + ", ".join(sorted(fmas))
+    return fmas != {"off"}, None
 
 
 # pffft.c uses the 4-lane FMA copy (MSVC builds, PFFFT_V3); the copy's
 # object compiled it (src/pffft_v3_tu.c, PFFFT_V3_BUILT)
 V3_USED_MARKER = b"pffft-v3-copy:used\0"
 V3_BUILT_MARKER = b"pffft-v3-copy:built\0"
-# MSVC's 8-lane object compiled no backend (src/pffft_wide_tu.c)
-W8_DISABLED_MARKER = b"pffft-w8-object:disabled\0"
 
 
 def holds(files, marker):
@@ -1109,7 +1193,7 @@ def wide_object_disabled(objdump, path):
     """MSVC's 8-lane object of a build without the backend: its marker of
     that, and no machine code (data only); any other object, an empty one
     without the marker too, is not"""
-    return holds([path], W8_DISABLED_MARKER) and not has_code(objdump, path)
+    return set(record_values(path, W8_PREFIX)) == {"disabled"} and not has_code(objdump, path)
 
 
 def library_objects(library):
@@ -2041,6 +2125,7 @@ def self_test(objdump, cc, cc_args, allowed, linker=None):
             status |= self_test_map_images(objdump, cc, cc_args, linker, tmp)
         else:
             print("skip linked images of named libraries (no --linker, or not COFF)")
+        status |= self_test_fma(objdump, cc, cc_args, tmp)
     if n == 0:
         print("no fixtures found"); status = 1
     return status
@@ -2076,7 +2161,7 @@ def self_test_v3_object(objdump, cc, cc_args, allowed, tmp):
     # the marker check to them)
     src, v3 = os.path.join(tmp, "v3data.S"), os.path.join(tmp, "v3data.obj")
     with open(src, "w") as fh:
-        fh.write(cases[0][1] + '.asciz "pffft-isa-x86-64:baseline"\n')
+        fh.write(cases[0][1] + '.asciz "pffft-isa-x86-64:baseline,fma=on"\n')
     subprocess.run([*cc, *cc_args, "-c", src, "-o", v3], check=True)
     bitcode = os.path.join(tmp, "bitcode.obj")
     with open(bitcode, "wb") as fh:
@@ -2122,13 +2207,14 @@ def self_test_wide_object(objdump, cc, cc_args, allowed, tmp):
     too, is audited, and the entries are required"""
     status = 0
     marker = '.asciz "pffft-w8-object:disabled"\n'
-    isa = '.asciz "pffft-isa-x86-64:baseline"\n'
+    isa = '.asciz "pffft-isa-x86-64:baseline,fma=on"\n'
+    fma_on = '.asciz "pffft-w8-object:fma=on"\n'
     texts = {
         "disabled": ".section .rodata\n.long 0\n" + marker + isa,
         "empty": ".section .rodata\n.long 0\n" + isa,
         "disabled with code": ".text\n.globl base_w8_code\nbase_w8_code:\nret\n.section .rodata\n" + marker,
         "code": ".text\n.globl pffft_w8_new_setup\npffft_w8_new_setup:\nret\n.globl pffft_w8_transform\n"
-                "pffft_w8_transform:\nret\n.section .rodata\n.long 0\n",
+                "pffft_w8_transform:\nret\n.section .rodata\n.long 0\n" + fma_on,
         # the library's objects: its entries, with or without the 8-lane ones
         "library": ".text\n.globl pffft_new_setup\npffft_new_setup:\nret\n.globl pffft_transform\n"
                    "pffft_transform:\nret\n.section .rodata\n" + isa,
@@ -2178,15 +2264,16 @@ def self_test_wide_object(objdump, cc, cc_args, allowed, tmp):
          "required functions not audited"),
         ("no 8-lane entries, an empty object without the marker", [*need, "--wide-object", empty, lib], 1,
          "required functions not audited"),
+        # (with code, the object needs its FMA record, which it lacks)
         ("no 8-lane entries, the disabled object with code", [*need, "--wide-object", obj["disabled with code"], lib],
-         1, "required functions not audited"),
+         1, "holds no FMA record"),
         ("--require-if-wide without --wide-object", [*need, lib], 2, None),
     )
     return status | audit_runs(objdump, runs, "8-lane object")
 
 
 # the ISA record of the self-tests' library objects
-FIXTURE_ISA = "pffft-isa-x86-64:baseline"
+FIXTURE_ISA = "pffft-isa-x86-64:baseline,fma=on"
 
 
 def self_test_map_images(objdump, cc, cc_args, linker, tmp):
@@ -2231,6 +2318,15 @@ def self_test_map_images(objdump, cc, cc_args, linker, tmp):
             runs.append((f"{library!r}, {mode}", [*base, "--map-library", library + ".lib", dll], 0, None))
             runs.append((f"{library!r}, {mode}, another library's name", [*base, "--map-library", "other.lib", dll], 1,
                          "required functions not audited: pffft_new_setup, pffft_transform"))
+    # a member of the library's objects (--ltcg-objects) with a malformed
+    # record fails the linked image's audit too
+    bad = os.path.join(tmp, "images", "bad.obj")
+    with open(os.path.join(tmp, "images", "bad.S"), "w") as fh:
+        fh.write(f'.section .rdata,"dr"\n.asciz "{FIXTURE_ISA}"\n.asciz "pffft-isa-x86-64:baseline,fma=of"\n')
+    subprocess.run([*cc, *cc_args, "-c", os.path.join(tmp, "images", "bad.S"), "-o", bad], check=True)
+    image0 = (os.path.join(tmp, "images", "image0.dll"), os.path.join(tmp, "images", "image0.map"))
+    runs.append(("a malformed record in an LTCG member", ["--map", image0[1], "--require", "pffft_new_setup,pffft_transform",
+                 "--ltcg-objects", f"{il};{bad}", "--map-library", "pffft.lib", image0[0]], 1, "a malformed ISA record"))
     # the library's entries in an object of their own, and a library whose
     # name starts with a blank holding code outside the contract: its
     # function is audited, and found, under its name
@@ -2243,6 +2339,133 @@ def self_test_map_images(objdump, cc, cc_args, linker, tmp):
     runs.append(("' helper', LTCG: its function's finding", ["--map", mp, "--require", "pffft_new_setup,pffft_transform",
                  "--ltcg-objects", il, "--map-library", " helper.lib", dll], 1, "helper_avx"))
     return status | audit_runs(objdump, runs, "linked image")
+
+
+def self_test_fma(objdump, cc, cc_args, tmp):
+    """FMA permission from the records the files hold: the library's ISA
+    record (its fma part) and MSVC's 8-lane object (--wide-object); an
+    8-lane function with FMA passes only where both allow it"""
+    fma_code = ".text\n.globl w8_fma\nw8_fma:\nvfmadd231ps %ymm1, %ymm2, %ymm0\nvzeroupper\nret\n"
+    base_code = ".text\n.globl base_fn\nbase_fn:\nret\n"
+
+    def record(text):
+        return f'.section .rodata\n.asciz "{text}"\n'
+    texts = {
+        "on": fma_code + record("pffft-isa-x86-64:baseline,fma=on"),
+        "off": fma_code + record("pffft-isa-x86-64:baseline,fma=off"),
+        "incomplete": fma_code + record("pffft-isa-x86-64:baseline"),
+        "other off": base_code + record("pffft-isa-x86-64:baseline,fma=off"),
+        "library": base_code + record("pffft-isa-x86-64:baseline,fma=on"),
+        "wide off": fma_code + record("pffft-w8-object:fma=off"),
+        "wide on": fma_code + record("pffft-w8-object:fma=on"),
+        "wide unmarked": fma_code,
+        # records that cannot be trusted: malformed next to a valid one,
+        # incomplete or conflicting where the class alone would skip, an
+        # 8-lane object of data with more than its one record
+        "malformed": fma_code + record("pffft-isa-x86-64:baseline,fma=on") + record("pffft-isa-x86-64:baseline,fma=of"),
+        "wide malformed": fma_code + record("pffft-w8-object:fma=on") + record("pffft-w8-object:fma=of"),
+        "v3 malformed": base_code + record("pffft-isa-x86-64:baseline,fma=on") + record("pffft-v3-copy:usd"),
+        "above incomplete": base_code + record("pffft-isa-x86-64:above-baseline"),
+        "above conflicting": base_code + record("pffft-isa-x86-64:above-baseline,fma=on")
+        + record("pffft-isa-x86-64:above-baseline,fma=off"),
+        "above": base_code + record("pffft-isa-x86-64:above-baseline,fma=on"),
+        "above off": base_code + record("pffft-isa-x86-64:above-baseline,fma=off"),
+        "code only": base_code,
+        "wide on with a record": fma_code + record("pffft-w8-object:fma=on") + record("pffft-isa-x86-64:baseline,fma=on"),
+        "disabled, malformed ISA record": record("pffft-w8-object:disabled") + record("pffft-isa-x86-64:baseline,fma=of"),
+        "wide data fma=off": record("pffft-w8-object:fma=off"),
+        "disabled conflicting": record("pffft-w8-object:disabled") + record("pffft-w8-object:fma=on")
+        + record("pffft-w8-object:fma=off") + record("pffft-isa-x86-64:baseline,fma=on"),
+        "disabled with fma=on": record("pffft-w8-object:disabled") + record("pffft-w8-object:fma=on")
+        + record("pffft-isa-x86-64:baseline,fma=on"),
+    }
+    obj = {}
+    for k, (name, text) in enumerate(texts.items()):
+        src, obj[name] = os.path.join(tmp, f"fma{k}.S"), os.path.join(tmp, f"fma{k}.obj")
+        with open(src, "w") as fh:
+            fh.write(text)
+        subprocess.run([*cc, *cc_args, "-c", src, "-o", obj[name]], check=True)
+    bitcode = os.path.join(tmp, "fma_bitcode.obj")
+    with open(bitcode, "wb") as fh:
+        fh.write(b"BC\xc0\xde" + bytes(60))
+    finding = "fma in the 8-lane backend"
+    il = ["--skip-empty", "--all-il-ok"]
+    runs = (
+        ("fma=on", [obj["on"]], 0, None),
+        ("fma=off", [obj["off"]], 1, finding),
+        ("fma=on with --no-fma", ["--no-fma", obj["on"]], 1, finding),
+        ("a record without its fma part", [obj["incomplete"]], 1, "incomplete"),
+        ("conflicting records", [obj["on"], obj["other off"]], 1, "conflicting ISA records"),
+        ("the 8-lane object's fma=off", ["--wide-object", obj["wide off"], obj["other off"], obj["wide off"]], 1,
+         finding),
+        ("the 8-lane object's fma=off against the library's fma=on",
+         ["--wide-object", obj["wide off"], obj["library"], obj["wide off"]], 1, "conflicting FMA records"),
+        ("the 8-lane object's fma=on", ["--wide-object", obj["wide on"], obj["library"], obj["wide on"]], 0, None),
+        ("an 8-lane object with code and no record",
+         ["--wide-object", obj["wide unmarked"], obj["library"], obj["wide unmarked"]], 1, "holds no FMA record"),
+        ("LTCG: the 8-lane object's fma=off, no library record",
+         [*il, "--wide-object", obj["wide off"], bitcode, obj["wide off"]], 1, finding),
+        ("LTCG: the 8-lane object's fma=on, no library record",
+         [*il, "--wide-object", obj["wide on"], bitcode, obj["wide on"]], 0, None),
+        ("a malformed ISA record next to a valid one", [obj["malformed"]], 1, "a malformed ISA record"),
+        ("a malformed 8-lane object record next to a valid one",
+         ["--wide-object", obj["wide malformed"], obj["library"], obj["wide malformed"]], 1, "a malformed record"),
+        ("a malformed copy record", [obj["v3 malformed"]], 1, "a malformed record"),
+        ("above baseline, incomplete: no skip", [obj["above incomplete"]], 1, "incomplete"),
+        ("above baseline, conflicting: no skip", [obj["above conflicting"]], 1, "conflicting ISA records"),
+        ("above baseline", [obj["above"]], 77, None),
+        ("a data-only 8-lane object with conflicting records",
+         [*il, "--wide-object", obj["disabled conflicting"], bitcode, obj["disabled conflicting"]], 1,
+         "conflicting records of the 8-lane object"),
+        ("the same object for the image's entries",
+         ["--require-if-wide", "w8_fma", "--wide-object", obj["disabled conflicting"], obj["library"]], 1,
+         "conflicting records of the 8-lane object"),
+        ("a data-only 8-lane object, disabled and fma=on",
+         [*il, "--wide-object", obj["disabled with fma=on"], bitcode, obj["disabled with fma=on"]], 1,
+         "conflicting records of the 8-lane object"),
+        ("--expect-marker of conflicting records", ["--expect-marker", "fma=on", obj["on"], obj["other off"]], 1,
+         "conflicting ISA records"),
+        ("--expect-marker of a malformed record", ["--expect-marker", "baseline", obj["malformed"]], 1,
+         "a malformed ISA record"),
+        # the library's and the 8-lane object's FMA records disagree: no
+        # skip, no expected marker, either way round
+        ("above baseline fma=on, the 8-lane object's fma=off",
+         ["--wide-object", obj["wide off"], obj["above"], obj["wide off"]], 1, "conflicting FMA records"),
+        ("above baseline fma=off, the 8-lane object's fma=on",
+         ["--wide-object", obj["wide on"], obj["above off"], obj["wide on"]], 1, "conflicting FMA records"),
+        ("--expect-marker fma=on, the 8-lane object's fma=off",
+         ["--expect-marker", "fma=on", "--wide-object", obj["wide off"], obj["above"]], 1, "conflicting FMA records"),
+        ("--expect-marker fma=off, the 8-lane object's fma=on",
+         ["--expect-marker", "fma=off", "--wide-object", obj["wide on"], obj["above off"]], 1,
+         "conflicting FMA records"),
+        # an object given apart from the files: its records are checked, and
+        # it never supplies the files' ISA record
+        ("the disabled object's malformed ISA record",
+         ["--require-if-wide", "pffft_w8_new_setup,pffft_w8_transform", "--wide-object",
+          obj["disabled, malformed ISA record"], obj["library"]], 1, "a malformed ISA record"),
+        ("an ISA record in the 8-lane object only",
+         ["--wide-object", obj["wide on with a record"], obj["code only"]], 1, "no ISA marker"),
+        # an 8-lane object without code holds "disabled" only, even where the
+        # files' record would skip the audit
+        ("above baseline, an 8-lane object of data with fma=off",
+         ["--wide-object", obj["wide data fma=off"], obj["above"]], 1, "without code holds an FMA record"),
+        ("--expect-marker, an 8-lane object of data with fma=off",
+         ["--expect-marker", "fma=on", "--wide-object", obj["wide data fma=off"], obj["above"]], 1,
+         "without code holds an FMA record"),
+        # the library's objects of --ltcg-objects: their records are checked,
+        # and never stand in for the files' ISA record
+        ("a malformed record in an --ltcg-objects object", ["--ltcg-objects", obj["malformed"], obj["library"]], 1,
+         "a malformed ISA record"),
+        ("an ISA record in --ltcg-objects only", ["--ltcg-objects", obj["library"], obj["code only"]], 1,
+         "no ISA marker"),
+        ("--expect-marker without a disassembler",
+         ["--objdump", os.path.join(tmp, "no-objdump"), "--expect-marker", "fma=on", obj["on"]], 0, None),
+        ("--expect-marker fma=off", ["--expect-marker", "fma=off", obj["off"]], 0, None),
+        ("--expect-marker baseline,fma=off", ["--expect-marker", "baseline,fma=off", obj["off"]], 0, None),
+        ("--expect-marker fma=on of fma=off", ["--expect-marker", "fma=on", obj["off"]], 1, None),
+        ("--expect-marker baseline of fma=off", ["--expect-marker", "baseline", obj["off"]], 0, None),
+    )
+    return audit_runs(objdump, runs, "FMA record")
 
 
 def self_test_map_library():
@@ -2382,19 +2605,33 @@ def main():
             # CMake passes $<TARGET_OBJECTS:...> as one ;-separated argument
             files.extend(x for x in a.split(";") if x)
     allowed = wide_features(header, fma, wide_tu)
-    version = run(objdump, "--version").splitlines()
-    if not version or "GNU objdump" not in version[0]:
-        # llvm-objdump formats instructions and relocations differently
-        print(f"{objdump}: not GNU objdump ({version[0] if version else 'no version'})")
-        return 2
+    # --expect-marker reads the files' bytes only (objdump: for --wide-object)
+    if not expect_marker or wide_objects:
+        version = run(objdump, "--version").splitlines()
+        if not version or "GNU objdump" not in version[0]:
+            # llvm-objdump formats instructions and relocations differently
+            print(f"{objdump}: not GNU objdump ({version[0] if version else 'no version'})")
+            return 2
     if selftest:
         if not cc:
             print(__doc__); return 2
         return self_test(objdump, cc, cc_args, allowed, linker)
     if not files or (required_if_wide and not wide_objects):
         print(__doc__); return 2
+    # every record checked before any decision is taken from one (a skip, a
+    # requirement dropped, the FMA rule)
+    problem = records_problem(objdump, files, wide_objects, v3_objects, ltcg_objects)
+    if problem:
+        print(problem)
+        return 1
     if expect_marker:
-        markers = isa_markers(files)
+        records = isa_records(files)
+        if "," in expect_marker:
+            markers = {f"{cls},fma={f}" if f else cls for cls, f in records}
+        elif expect_marker.startswith("fma="):
+            markers = {f"fma={f}" for _, f in records}
+        else:
+            markers = {cls for cls, _ in records}
         print(f"ISA markers: {', '.join(sorted(markers)) or 'none'} (expected {expect_marker})")
         return 0 if markers == {expect_marker} else 1
     if required_if_v3 and holds(files, V3_USED_MARKER):
@@ -2432,6 +2669,10 @@ def main():
                            os.environ.get("PFFFT_REQUIRE_ISA_AUDIT") == "1")
     if marked is not None:
         return marked
+    allowed_fma = fma_permission(files, wide_objects, objdump)[0]  # (records_problem() checked them)
+    if fma and not allowed_fma:
+        print("the library's FMA record says fma=off: FMA is rejected in the 8-lane backend")
+    allowed = wide_features(header, fma and allowed_fma, wide_tu)
     status, checked_any, skipped, data_only = 0, False, 0, 0
     for path in files:
         kind = object_kind(path)

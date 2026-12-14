@@ -9,4 +9,4 @@
 marker_baseline:
 	ret
 	.data
-	.asciz "pffft-isa-x86-64:baseline"
+	.asciz "pffft-isa-x86-64:baseline,fma=on"

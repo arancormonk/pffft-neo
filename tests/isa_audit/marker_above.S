@@ -9,4 +9,4 @@
 marker_above:
 	ret
 	.data
-	.asciz "pffft-isa-x86-64:above-baseline"
+	.asciz "pffft-isa-x86-64:above-baseline,fma=on"

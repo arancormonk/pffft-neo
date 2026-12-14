@@ -40,7 +40,9 @@ The sanitizer preset still runs the audit's assembly fixtures. The library
 records whether its code outside the 8-lane backend was compiled for more
 than baseline x86-64 (a marker in `src/pffft_common.c`); the audit skips
 such a build, or fails it with `PFFFT_REQUIRE_ISA_AUDIT=1` in the
-environment, as the CI jobs for baseline builds set. A MinGW (GNU
+environment, as the CI jobs for baseline builds set. The marker also
+records whether `PFFFT_DISABLE_FMA` was defined, however it was given; the
+audit then rejects FMA instructions in the 8-lane code too. A MinGW (GNU
 PE/COFF) link with `--gc-sections` drops the marker, and the audit then
 fails with "no ISA marker". MSVC's 8-lane object of a build whose
 definitions leave that backend out (`PFFFT_DISABLE_WIDE` defined outside

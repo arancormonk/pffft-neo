@@ -24,6 +24,9 @@
  * Whether the build has the probe is derived here from the target and the
  * library's definitions, not asked of the library.
  */
+/* its checks are assertions, whatever NDEBUG the command line or a forced
+   header gives */
+#undef NDEBUG
 /* the system calls of pffft_cpu_arm.h's Linux readers (see pffft.c) */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE 1

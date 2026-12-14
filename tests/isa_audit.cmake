@@ -2,9 +2,6 @@
 # The instruction audit understands ELF and PE/COFF for x86-64. Whether
 # the library was built for baseline x86-64 is the audit's to read from
 # the library's marker (src/pffft_common.c), per build configuration.
-if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32))
-    return()
-endif()
 include(CheckCSourceCompiles)
 unset(PFFFT_BASELINE_X64 CACHE)
 unset(PFFFT_TARGET_X64 CACHE)
@@ -18,6 +15,132 @@ check_c_source_compiles(
     PFFFT_TARGET_X64
 )
 if(NOT PFFFT_TARGET_X64)
+    return()
+endif()
+
+set(audit
+    "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/check_isa_baseline.py"
+)
+
+# The library's ISA record in probes compiled here, read from the objects'
+# bytes without a disassembler, on every x86-64 target with GCC or Clang:
+# the marker of pffft_common.c compiled with one extension each, which the
+# compiler predefines a macro for without the instruction sets around it
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+    include(CheckCCompilerFlag)
+    foreach(
+        flag
+        IN
+        ITEMS -mcrc32 -maes -madx -mapxf -mcmpccxadd -mavxvnniint8 -musermsr
+    )
+        string(REPLACE "-m" "" name "${flag}")
+        check_c_compiler_flag(${flag} PFFFT_HAVE_FLAG_${name})
+        if(PFFFT_HAVE_FLAG_${name})
+            add_library(pffft_isa_marker_${name} OBJECT ../src/pffft_common.c)
+            pffft_target_options(pffft_isa_marker_${name})
+            target_include_directories(
+                pffft_isa_marker_${name}
+                PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+            )
+            target_compile_definitions(
+                pffft_isa_marker_${name}
+                PRIVATE PFFFT_STATIC_DEFINE
+            )
+            # machine code, not LTO bitcode, whose strings are not raw
+            set_target_properties(
+                pffft_isa_marker_${name}
+                PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF
+            )
+            target_compile_options(
+                pffft_isa_marker_${name}
+                PRIVATE ${flag} -fno-lto
+            )
+            add_test(
+                NAME check_isa_marker_${name}
+                COMMAND
+                    ${audit} --expect-marker above-baseline
+                    $<TARGET_OBJECTS:pffft_isa_marker_${name}>
+            )
+        endif()
+    endforeach()
+    # the FMA part of the record: the record (src/pffft_isa_marker.h)
+    # compiled by units that define and undefine PFFFT_DISABLE_FMA
+    # themselves, right before they include it, so that no flag, definition
+    # or forced header of the build changes it (tools/quality.sh forces
+    # headers that do both)
+    foreach(fma IN ITEMS on off)
+        add_library(pffft_isa_marker_fma_${fma} OBJECT isa_marker/fma_${fma}.c)
+        pffft_target_options(pffft_isa_marker_fma_${fma})
+        target_include_directories(
+            pffft_isa_marker_fma_${fma}
+            PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+        )
+        target_compile_definitions(
+            pffft_isa_marker_fma_${fma}
+            PRIVATE PFFFT_STATIC_DEFINE
+        )
+        set_target_properties(
+            pffft_isa_marker_fma_${fma}
+            PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF
+        )
+        target_compile_options(pffft_isa_marker_fma_${fma} PRIVATE -fno-lto)
+        add_test(
+            NAME check_isa_marker_fma_${fma}
+            COMMAND
+                ${audit} --expect-marker fma=${fma}
+                $<TARGET_OBJECTS:pffft_isa_marker_fma_${fma}>
+        )
+    endforeach()
+    # the record of a unit with its macro definitions in the debug
+    # information (GCC -g3, Clang -fdebug-macro): what the audit reads as a
+    # record is the record only, not the text of its macros (ELF, where the
+    # compilers write it uncompressed with -gz=none, and into the object
+    # itself with -gno-split-dwarf)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+            set(debug_macro -g3 -gz=none -gno-split-dwarf)
+        else()
+            set(debug_macro -g -fdebug-macro -gz=none -gno-split-dwarf)
+        endif()
+        add_library(pffft_isa_marker_debug_macro OBJECT isa_marker/fma_on.c)
+        pffft_target_options(pffft_isa_marker_debug_macro)
+        target_include_directories(
+            pffft_isa_marker_debug_macro
+            PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+        )
+        target_compile_definitions(
+            pffft_isa_marker_debug_macro
+            PRIVATE PFFFT_STATIC_DEFINE
+        )
+        set_target_properties(
+            pffft_isa_marker_debug_macro
+            PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF
+        )
+        target_compile_options(
+            pffft_isa_marker_debug_macro
+            PRIVATE ${debug_macro} -fno-lto
+        )
+        add_test(
+            NAME check_isa_marker_debug_macro
+            COMMAND
+                ${audit} --expect-marker fma=on
+                $<TARGET_OBJECTS:pffft_isa_marker_debug_macro>
+        )
+        # (and the object does hold the macros' text)
+        add_test(
+            NAME check_isa_marker_debug_macro_text
+            COMMAND
+                "${CMAKE_COMMAND}"
+                -DOBJECT=$<TARGET_OBJECTS:pffft_isa_marker_debug_macro>
+                -DTEXT=PFFFT_ISA_CLASS -P
+                "${CMAKE_CURRENT_SOURCE_DIR}/isa_marker/has_text.cmake"
+        )
+    endif()
+endif()
+
+# The audit itself: ELF and PE/COFF
+if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32))
     return()
 endif()
 
@@ -49,12 +172,11 @@ if(NOT objdump)
     return()
 endif()
 
-set(audit
-    "${Python3_EXECUTABLE}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/check_isa_baseline.py"
-)
 set(args --objdump "${objdump}" $<$<CONFIG:Debug>:--no-transitions>)
-if(PFFFT_DISABLE_FMA OR CMAKE_C_FLAGS MATCHES "PFFFT_DISABLE_FMA")
+# FMA is rejected in the 8-lane backend with the option, and wherever the
+# library's own record says PFFFT_DISABLE_FMA was defined, whatever the
+# channel (src/pffft_common.c, MSVC's 8-lane object)
+if(PFFFT_DISABLE_FMA)
     list(APPEND args --no-fma)
 endif()
 if(MSVC)
@@ -201,46 +323,6 @@ if(MSVC)
         check_isa_baseline_image
         PROPERTIES SKIP_RETURN_CODE 77
     )
-endif()
-# the marker of pffft_common.c compiled with one extension each, which the
-# compiler predefines a macro for without the instruction sets around it
-if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
-    include(CheckCCompilerFlag)
-    foreach(
-        flag
-        IN
-        ITEMS -mcrc32 -maes -madx -mapxf -mcmpccxadd -mavxvnniint8 -musermsr
-    )
-        string(REPLACE "-m" "" name "${flag}")
-        check_c_compiler_flag(${flag} PFFFT_HAVE_FLAG_${name})
-        if(PFFFT_HAVE_FLAG_${name})
-            add_library(pffft_isa_marker_${name} OBJECT ../src/pffft_common.c)
-            pffft_target_options(pffft_isa_marker_${name})
-            target_include_directories(
-                pffft_isa_marker_${name}
-                PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
-            )
-            target_compile_definitions(
-                pffft_isa_marker_${name}
-                PRIVATE PFFFT_STATIC_DEFINE
-            )
-            # machine code, not LTO bitcode, whose strings are not raw
-            set_target_properties(
-                pffft_isa_marker_${name}
-                PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF
-            )
-            target_compile_options(
-                pffft_isa_marker_${name}
-                PRIVATE ${flag} -fno-lto
-            )
-            add_test(
-                NAME check_isa_marker_${name}
-                COMMAND
-                    ${audit} --objdump "${objdump}" --expect-marker
-                    above-baseline $<TARGET_OBJECTS:pffft_isa_marker_${name}>
-            )
-        endif()
-    endforeach()
 endif()
 if(assembler)
     add_test(

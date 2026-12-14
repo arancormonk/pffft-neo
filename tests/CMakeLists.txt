@@ -463,7 +463,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         test_setup_alloc
         PRIVATE -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=syscall
     )
-    target_compile_options(test_setup_alloc PRIVATE -UNDEBUG -fno-lto)
+    target_compile_options(test_setup_alloc PRIVATE -fno-lto)
     add_test(NAME test_setup_alloc COMMAND test_setup_alloc)
     # the setups' CPU class on fixture systems: the expected class (in
     # builds with the Arm CPU probe)
@@ -491,8 +491,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     add_executable(test_simd_unfused test_simd_unfused.c)
     pffft_target_options(test_simd_unfused)
     target_include_directories(test_simd_unfused PRIVATE ../src)
-    target_compile_definitions(test_simd_unfused PRIVATE PFFFT_DISABLE_FMA=1)
-    target_compile_options(test_simd_unfused PRIVATE -ffp-contract=off -UNDEBUG)
+    # PFFFT_DISABLE_FMA and assertions: set by the source itself
+    target_compile_options(test_simd_unfused PRIVATE -ffp-contract=off)
     if(PFFFT_USE_SCALAR_VECT)
         target_compile_definitions(
             test_simd_unfused

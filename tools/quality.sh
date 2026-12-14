@@ -55,6 +55,28 @@ for processor in x86_64 x86-64 x86-64-v3 AMD64 i686 aarch64; do
     exit 1
   fi
 done
+# The tests that take PFFFT_DISABLE_FMA from their own source (the probes of
+# the ISA record's FMA part, check_isa_marker_fma_on and _off, and
+# test_simd_unfused, for fused flags) under headers the build forces on
+# every unit, which define and undefine it. test_simd_unfused, compiled for
+# x86-64-v3, runs where the CPU has AVX2 and FMA.
+if [[ $(uname -m) == x86_64 ]]; then
+  fused_cpu=0
+  if grep -qw avx2 /proc/cpuinfo 2> /dev/null && grep -qw fma /proc/cpuinfo; then fused_cpu=1; fi
+  for header in fma_defined fma_undefined; do
+    rm -rf build/fma-forced
+    cmake -S . -B build/fma-forced -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      "-DCMAKE_C_FLAGS=-march=x86-64-v3 -include \"$PWD/tests/isa_marker/$header.h\"" > /dev/null
+    cmake --build build/fma-forced --parallel 4 --target pffft_isa_marker_fma_on pffft_isa_marker_fma_off \
+      test_simd_unfused > /dev/null
+    ctest --test-dir build/fma-forced -R '^check_isa_marker_fma_(on|off)$' --output-on-failure --no-tests=error
+    if [[ $fused_cpu == 1 ]]; then
+      ctest --test-dir build/fma-forced -R '^test_simd_unfused$' --output-on-failure --no-tests=error
+    else
+      echo "test_simd_unfused ($header.h): skipped, built for x86-64-v3, which this CPU cannot run"
+    fi
+  done
+fi
 # The layout pads (bench_compare.py --pads) build on Linux only.
 pads=OFF
 if [[ $(uname -s) == Linux ]]; then pads=ON; fi

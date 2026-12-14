@@ -19,13 +19,19 @@
 #endif
 #define PFFFT_WIDE_TU_PART 1
 #include "pffft_impl.h"
-#if !PFFFT_WIDE
-/* no backend compiled here (PFFFT_DISABLE_WIDE, an MSVC older than the
-   backend needs, or no SSE backend, whatever the channel that set it): the
-   marker that the instruction audit skips this object for, data only, and
-   requires no 8-lane function in the image (tests/isa_audit.cmake,
-   --wide-object) */
+/* what this object holds, for the instruction audit, which reads it here
+   (tests/isa_audit.cmake, --wide-object), where pffft_common.c's record is
+   out of its reach (LTCG): with the backend, whether it may use FMA
+   (PFFFT_DISABLE_FMA); without it (PFFFT_DISABLE_WIDE, an MSVC older than
+   the backend needs, or no SSE backend, whatever the channel that set
+   them) that it compiled none, so that the audit skips this object, data
+   only, and requires no 8-lane function in the image */
 extern const char pffft_wide_tu_marker[];
+#if PFFFT_WIDE && defined(PFFFT_DISABLE_FMA)
+const char pffft_wide_tu_marker[] = "pffft-w8-object:fma=off";
+#elif PFFFT_WIDE
+const char pffft_wide_tu_marker[] = "pffft-w8-object:fma=on";
+#else
 const char pffft_wide_tu_marker[] = "pffft-w8-object:disabled";
 #endif
 #else
