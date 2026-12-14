@@ -42,9 +42,13 @@ than baseline x86-64 (a marker in `src/pffft_common.c`); the audit skips
 such a build, or fails it with `PFFFT_REQUIRE_ISA_AUDIT=1` in the
 environment, as the CI jobs for baseline builds set. A MinGW (GNU
 PE/COFF) link with `--gc-sections` drops the marker, and the audit then
-fails with "no ISA marker". At -O2 (RelWithDebInfo) the audit (as on main)
-can reject safe code (realigned frames indexed through a loop, local jump
-tables), so such builds fail it under `PFFFT_REQUIRE_ISA_AUDIT=1`. It has a
+fails with "no ISA marker". MSVC's 8-lane object of a build whose
+definitions leave that backend out (`PFFFT_DISABLE_WIDE` defined outside
+the CMake option, or a compiler older than the backend needs) holds a marker
+that says so; the audit skips it and requires no 8-lane function. At -O2
+(RelWithDebInfo) the audit (as on main) can reject safe code (realigned
+frames indexed through a loop, local jump tables), so such builds fail it
+under `PFFFT_REQUIRE_ISA_AUDIT=1`. It has a
 known gap: a tail jump can carry a dirty upper state back to baseline code
 without a finding (issue #5); current GCC and Clang emit `vzeroupper` there.
 

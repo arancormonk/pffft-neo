@@ -51,19 +51,28 @@ compiles with /arch:AVX2 as its own translation unit.
 bitcode (LTO), recognised by their headers; one file must still hold machine
 code unless --all-il-ok (the linked image is audited instead).
 --map audits a linked MSVC image (exe or DLL, which carry no symbols) by the
-functions of its linker map whose Lib:Object matches --map-objects; with
-LTCG this is the only way to see the generated code. Only the instructions
+functions of its linker map whose Lib:Object matches --map-objects, or with
+--map-library FILE those of the members of the library file FILE (which the
+map names without its last extension; compared as text, case ignored) and of
+objects outside a library; with LTCG this is the only way to see the generated code. Only the instructions
 reachable from a function's entry are checked (MSVC puts jump tables into
 the code). --require names functions that must be among those audited;
 --require-unless-ltcg names more, unless an object of --ltcg-objects (the
 library's objects) holds no machine code (link-time code generation may
 inline them); without link-time code generation only the functions of those
-objects are audited (not all the code they call: MSVC may pick the copy of
+objects (by their file names, and within the selection of --map-objects or
+--map-library) are audited (not all the code they call: MSVC may pick the copy of
 an inline CRT helper, such as printf, from another object; the object audit
 covers the library's own code). --require-if-v3 names more where the audited
 files hold the marker "pffft-v3-copy:used" of pffft.c (MSVC builds whose
 pffft.c uses the 4-lane FMA copy: its baseline code is not fused).
 --require-wide needs some 8-lane function (pffft_w8_*, w8_*) among them.
+--wide-object names MSVC's object of src/pffft_wide_tu.c: holding the marker
+"pffft-w8-object:disabled" (it compiled no 8-lane backend: PFFFT_DISABLE_WIDE,
+an MSVC older than the backend needs, no SSE backend) and no machine code, it
+is skipped where it is among the files, and --require-if-wide's names are
+not required; otherwise it is audited as the others, and those names are
+required. --require-if-wide needs --wide-object.
 --v3-object names the object of src/pffft_v3_tu.c among the files: without
 the marker "pffft-v3-copy:built" (it compiled no copy) and without machine
 code (no section of code with bytes) it is skipped, as a unit of data only;
@@ -90,7 +99,8 @@ usage: check_isa_baseline.py [--objdump PATH] [--no-fma] [--no-transitions] [--w
                              [--skip-empty [--all-il-ok]] [--map MAP [--map-objects REGEX]]
                              [--require NAME,...] [--require-unless-ltcg NAME,...
                              --ltcg-objects FILE;...] [--require-if-v3 NAME,...]
-                             [--v3-object FILE]...
+                             [--v3-object FILE]... [--map-library FILE]
+                             [--require-if-wide NAME,... --wide-object FILE]...
                              [--require-wide] FILE...
        check_isa_baseline.py --self-test --cc CC [--cc-arg ARG]... [--objdump PATH]
                              [--linker LINK]
@@ -460,7 +470,9 @@ def msvc_map(path, objects):
     Function starts: the symbols flagged 'f'; for objects without such
     flags (clang-cl's, assembly) every symbol in a code section. All names
     at an address are kept (identical COMDAT folding). selected: the
-    Lib:Object column of one of them matches the regex objects."""
+    Lib:Object column of one of them (the rest of its line: a library's
+    file name may hold spaces) matches objects, a regex or a function of the
+    column."""
     code_sections, entries, base = set(), [], 0
     for line in open(path, errors="replace"):
         m = re.match(r"^\s*Preferred load address is ([0-9a-f]+)", line)
@@ -469,9 +481,13 @@ def msvc_map(path, objects):
         m = re.match(r"^\s*([0-9a-f]{4}):[0-9a-f]{8}\s+[0-9a-f]{8}H\s+\S+\s+CODE\s*$", line)
         if m:
             code_sections.add(int(m.group(1), 16)); continue
-        m = re.match(r"^\s*([0-9a-f]{4}):[0-9a-f]{8}\s+(\S+)\s+([0-9a-f]{8,16})\s+(f\s+)?(?:i\s+)?(\S+)\s*$", line)
+        # Rva+Base, then the flag columns, one character each ('f' function,
+        # 'i' inline, else blank), then one blank and Lib:Object to the end of
+        # the line (a library's name may hold spaces, start with one, or with
+        # "f " or "i ")
+        m = re.match(r"^\s*([0-9a-f]{4}):[0-9a-f]{8}\s+(\S+)\s+([0-9a-f]{8,16}) (f| ) [i ] (.*\S)\s*$", line)
         if m:
-            entries.append((int(m.group(1), 16), m.group(2), int(m.group(3), 16), bool(m.group(4)),
+            entries.append((int(m.group(1), 16), m.group(2), int(m.group(3), 16), m.group(4) == "f",
                             m.group(5)))
     flagged = {obj for _, _, _, f, obj in entries if f}
     funcs = {}
@@ -1060,6 +1076,8 @@ def isa_markers(files):
 # object compiled it (src/pffft_v3_tu.c, PFFFT_V3_BUILT)
 V3_USED_MARKER = b"pffft-v3-copy:used\0"
 V3_BUILT_MARKER = b"pffft-v3-copy:built\0"
+# MSVC's 8-lane object compiled no backend (src/pffft_wide_tu.c)
+W8_DISABLED_MARKER = b"pffft-w8-object:disabled\0"
 
 
 def holds(files, marker):
@@ -1085,6 +1103,28 @@ def v3_object_without_copy(objdump, path):
     """the 4-lane FMA object of a build without the copy: no marker of it,
     and no machine code (data only)"""
     return not holds([path], V3_BUILT_MARKER) and not has_code(objdump, path)
+
+
+def wide_object_disabled(objdump, path):
+    """MSVC's 8-lane object of a build without the backend: its marker of
+    that, and no machine code (data only); any other object, an empty one
+    without the marker too, is not"""
+    return holds([path], W8_DISABLED_MARKER) and not has_code(objdump, path)
+
+
+def library_objects(library):
+    """the Lib:Object selection of --map-library: the members of the library
+    of that name (its file name without the extension, as the map writes
+    it, case ignored) and objects outside a library, not the linker's own
+    entries ("<linker-defined>") or other libraries' members"""
+    prefix = library.lower() + ":"
+
+    def selected(obj):
+        o = obj.lower()
+        if o.startswith(prefix):
+            o = o[len(prefix):]
+        return o != "" and ":" not in o and "<" not in o
+    return selected
 
 
 def marker_status(markers, without_code, required=False):
@@ -1995,6 +2035,12 @@ def self_test(objdump, cc, cc_args, allowed, linker=None):
                 print(f"FAIL 4-lane FMA copy used marker: expected {want}"); status = 1
         print("ok   4-lane FMA copy used marker")
         status |= self_test_v3_object(objdump, cc, cc_args, allowed, tmp)
+        status |= self_test_wide_object(objdump, cc, cc_args, allowed, tmp)
+        status |= self_test_map_library()
+        if linker and not elf:
+            status |= self_test_map_images(objdump, cc, cc_args, linker, tmp)
+        else:
+            print("skip linked images of named libraries (no --linker, or not COFF)")
     if n == 0:
         print("no fixtures found"); status = 1
     return status
@@ -2052,6 +2098,188 @@ def self_test_v3_object(objdump, cc, cc_args, allowed, tmp):
     return status
 
 
+def audit_runs(objdump, runs, label):
+    """runs of this script: (name, arguments, exit status, text its output
+    must hold or None), without PFFFT_REQUIRE_ISA_AUDIT"""
+    status = 0
+    env = {k: v for k, v in os.environ.items() if k != "PFFFT_REQUIRE_ISA_AUDIT"}
+    for name, args, want, reason in runs:
+        run_ = subprocess.run([sys.executable, os.path.abspath(__file__), "--objdump", objdump, *args],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+        if run_.returncode != want or (reason and reason not in run_.stdout):
+            print(f"FAIL {label}, {name}: exit {run_.returncode}, expected {want} ({reason or 'no failure'})")
+            print("    " + run_.stdout.strip().replace("\n", "\n    "))
+            status = 1
+        else:
+            print(f"ok   {label}, {name}: exit {run_.returncode}{' (' + reason + ')' if reason else ''}")
+    return status
+
+
+def self_test_wide_object(objdump, cc, cc_args, allowed, tmp):
+    """--wide-object and --require-if-wide: MSVC's 8-lane object of a build
+    without the backend (its marker, data only) is skipped and its entries
+    are not required; any other object, an empty one without the marker
+    too, is audited, and the entries are required"""
+    status = 0
+    marker = '.asciz "pffft-w8-object:disabled"\n'
+    isa = '.asciz "pffft-isa-x86-64:baseline"\n'
+    texts = {
+        "disabled": ".section .rodata\n.long 0\n" + marker + isa,
+        "empty": ".section .rodata\n.long 0\n" + isa,
+        "disabled with code": ".text\n.globl base_w8_code\nbase_w8_code:\nret\n.section .rodata\n" + marker,
+        "code": ".text\n.globl pffft_w8_new_setup\npffft_w8_new_setup:\nret\n.globl pffft_w8_transform\n"
+                "pffft_w8_transform:\nret\n.section .rodata\n.long 0\n",
+        # the library's objects: its entries, with or without the 8-lane ones
+        "library": ".text\n.globl pffft_new_setup\npffft_new_setup:\nret\n.globl pffft_transform\n"
+                   "pffft_transform:\nret\n.section .rodata\n" + isa,
+        "library with 8 lanes": ".text\n.globl pffft_new_setup\npffft_new_setup:\nret\n.globl pffft_transform\n"
+                                "pffft_transform:\nret\n.globl pffft_w8_new_setup\npffft_w8_new_setup:\n"
+                                "vzeroupper\nret\n.globl pffft_w8_transform\npffft_w8_transform:\nvzeroupper\nret\n"
+                                ".section .rodata\n" + isa,
+    }
+    obj = {}
+    for k, (name, text) in enumerate(texts.items()):
+        src, obj[name] = os.path.join(tmp, f"wide{k}.S"), os.path.join(tmp, f"wide{k}.obj")
+        with open(src, "w") as fh:
+            fh.write(text)
+        subprocess.run([*cc, *cc_args, "-c", src, "-o", obj[name]], check=True)
+    for name, want in (("disabled", True), ("empty", False), ("disabled with code", False), ("code", False)):
+        got = wide_object_disabled(objdump, obj[name])
+        checked = check_file(objdump, obj[name], allowed)[0]
+        if got != want or (want and checked != 0):
+            print(f"FAIL 8-lane object, {name}: skipped {got}, expected {want} ({checked} functions)")
+            status = 1
+        else:
+            print(f"ok   8-lane object, {name}: {'skipped' if got else 'audited'}")
+    bitcode = os.path.join(tmp, "wide_bitcode.obj")
+    with open(bitcode, "wb") as fh:
+        fh.write(b"BC\xc0\xde" + bytes(60))
+    v3 = os.path.join(tmp, "v3data.obj")  # self_test_v3_object's data-only copy object
+    disabled, empty, code = obj["disabled"], obj["empty"], obj["code"]
+    lib, lib8 = obj["library"], obj["library with 8 lanes"]
+    need = ["--require-if-wide", "pffft_w8_new_setup,pffft_w8_transform"]
+    il = ["--skip-empty", "--all-il-ok"]
+    runs = (
+        # the object audit (MSVC, LTCG: the library's objects without machine code)
+        ("bitcode and the disabled 8-lane object", [*il, "--wide-object", disabled, bitcode, disabled], 0, None),
+        ("bitcode, the disabled 8-lane object and the data-only copy object",
+         [*il, "--wide-object", disabled, "--v3-object", v3, bitcode, disabled, v3], 0, None),
+        ("the disabled 8-lane object alone", [*il, "--wide-object", disabled, disabled], 1,
+         "no file held machine code"),
+        ("bitcode and the disabled 8-lane object unnamed", [*il, bitcode, disabled], 1,
+         "no instructions disassembled"),
+        ("bitcode and an empty 8-lane object without the marker", [*il, "--wide-object", empty, bitcode, empty], 1,
+         "no instructions disassembled"),
+        ("machine code and the disabled 8-lane object", [*il, "--wide-object", disabled, lib, disabled], 0, None),
+        # the image audit: the 8-lane entries where the object has the backend
+        ("the 8-lane entries with the backend's object", [*need, "--wide-object", code, lib8], 0, None),
+        ("no 8-lane entries, the disabled object", [*need, "--wide-object", disabled, lib], 0, None),
+        ("no 8-lane entries, the backend's object", [*need, "--wide-object", code, lib], 1,
+         "required functions not audited"),
+        ("no 8-lane entries, an empty object without the marker", [*need, "--wide-object", empty, lib], 1,
+         "required functions not audited"),
+        ("no 8-lane entries, the disabled object with code", [*need, "--wide-object", obj["disabled with code"], lib],
+         1, "required functions not audited"),
+        ("--require-if-wide without --wide-object", [*need, lib], 2, None),
+    )
+    return status | audit_runs(objdump, runs, "8-lane object")
+
+
+# the ISA record of the self-tests' library objects
+FIXTURE_ISA = "pffft-isa-x86-64:baseline"
+
+
+def self_test_map_images(objdump, cc, cc_args, linker, tmp):
+    """the image audit of DLLs linked from a test object and libraries of
+    several names, by their maps: with and without link-time code
+    generation, the library's entries are found (its name may hold spaces
+    and start like a map flag), another library's member of the same
+    object name is not audited, and a library name that selects only the
+    test's code fails on the missing entries"""
+    status = 0
+    texts = {
+        "pffft": ".text\n.globl pffft_new_setup\npffft_new_setup:\nret\n.globl pffft_transform\npffft_transform:\n"
+                 f'ret\n.section .rdata,"dr"\n.asciz "{FIXTURE_ISA}"\n',
+        # another library's member named pffft.obj too, with code outside
+        # the contract
+        "helper": ".text\n.globl helper_avx\nhelper_avx:\nvaddps %ymm1, %ymm2, %ymm0\nvzeroupper\nret\n",
+        "test": ".text\n.globl test_main\ntest_main:\nret\n",
+    }
+    obj = {}
+    for name, text in texts.items():
+        d = os.path.join(tmp, "images", name)
+        os.makedirs(d, exist_ok=True)
+        src, obj[name] = os.path.join(d, "fixture.S"), os.path.join(d, "test.obj" if name == "test" else "pffft.obj")
+        with open(src, "w") as fh:
+            fh.write(text)
+        subprocess.run([*cc, *cc_args, "-c", src, "-o", obj[name]], check=True)
+    il = os.path.join(tmp, "images", "il.obj")
+    with open(il, "wb") as fh:
+        fh.write(b"\x00\x00\xff\xff\x01\x00\x64\x86" + bytes(4) + IL_MAGIC + bytes(64))
+    helper_lib = os.path.join(tmp, "images", "helper lib.lib")
+    subprocess.run([linker, "/lib", "/nologo", f"/out:{helper_lib}", obj["helper"]], check=True, capture_output=True)
+    runs = []
+    for k, library in enumerate(("pffft", "i pffft", "f pffft", "pffft dbg", " pffft", "pffft_static", "pffft-x64")):
+        lib = os.path.join(tmp, "images", library + ".lib")
+        subprocess.run([linker, "/lib", "/nologo", f"/out:{lib}", obj["pffft"]], check=True, capture_output=True)
+        dll, mp = os.path.join(tmp, "images", f"image{k}.dll"), os.path.join(tmp, "images", f"image{k}.map")
+        subprocess.run([linker, "/nologo", "/dll", "/noentry", "/nodefaultlib", "/opt:noref", "/opt:noicf",
+                        "/include:pffft_new_setup", "/include:pffft_transform", "/include:helper_avx",
+                        f"/map:{mp}", f"/out:{dll}", obj["test"], lib, helper_lib], check=True, capture_output=True)
+        for mode, ltcg in (("without LTCG", obj["pffft"]), ("LTCG", il)):
+            base = ["--map", mp, "--require", "pffft_new_setup,pffft_transform", "--ltcg-objects", ltcg]
+            runs.append((f"{library!r}, {mode}", [*base, "--map-library", library + ".lib", dll], 0, None))
+            runs.append((f"{library!r}, {mode}, another library's name", [*base, "--map-library", "other.lib", dll], 1,
+                         "required functions not audited: pffft_new_setup, pffft_transform"))
+    # the library's entries in an object of their own, and a library whose
+    # name starts with a blank holding code outside the contract: its
+    # function is audited, and found, under its name
+    spaced = os.path.join(tmp, "images", " helper.lib")
+    subprocess.run([linker, "/lib", "/nologo", f"/out:{spaced}", obj["helper"]], check=True, capture_output=True)
+    dll, mp = os.path.join(tmp, "images", "spaced.dll"), os.path.join(tmp, "images", "spaced.map")
+    subprocess.run([linker, "/nologo", "/dll", "/noentry", "/nodefaultlib", "/opt:noref", "/opt:noicf",
+                    "/include:helper_avx", f"/map:{mp}", f"/out:{dll}", obj["pffft"], spaced],
+                   check=True, capture_output=True)
+    runs.append(("' helper', LTCG: its function's finding", ["--map", mp, "--require", "pffft_new_setup,pffft_transform",
+                 "--ltcg-objects", il, "--map-library", " helper.lib", dll], 1, "helper_avx"))
+    return status | audit_runs(objdump, runs, "linked image")
+
+
+def self_test_map_library():
+    """--map-library: the library's members (by its name as text, case
+    ignored: names with spaces and regex characters too) and objects outside
+    a library; not other libraries' members or the linker's entries"""
+    status = 0
+    cases = (
+        ("pffft", {"pffft:pffft.obj": True, "PFFFT:pffft_common.obj": True, "test_pffft_wide.obj": True,
+                   "other:pffft.obj": False, "<linker-defined>": False, "pffftXdbg:pffft.obj": False}),
+        ("pffft+dbg", {"pffft+dbg:pffft.obj": True, "pffft:pffft.obj": False, "pffftdbg:pffft.obj": False}),
+        ("pffft.dbg", {"pffft.dbg:pffft.obj": True, "pffftXdbg:pffft.obj": False}),
+        ("pffft dbg", {"pffft dbg:pffft.obj": True, "pffft:pffft.obj": False, "test dbg.obj": True}),
+    )
+    for library, objects in cases:
+        selected = library_objects(library)
+        bad = [o for o, want in objects.items() if selected(o) != want]
+        if bad:
+            print(f"FAIL --map-library {library!r}: wrong selection of {bad}"); status = 1
+        else:
+            print(f"ok   --map-library {library!r}")
+    # a map line whose Lib:Object holds a space
+    with tempfile.TemporaryDirectory() as tmp:
+        mp = os.path.join(tmp, "spaces.map")
+        with open(mp, "w") as fh:
+            fh.write(" 0001:00000000       pffft_new_setup            0000000180001000 f   pffft dbg:pffft.obj\n"
+                     " 0001:00000010       helper                     0000000180001010 f   test.obj\n"
+                     " 0001:00000020       other_fn                   0000000180001020 f   other lib:x.obj\n")
+        mapped, _ = msvc_map(mp, library_objects("pffft dbg"))
+        got = {names[0]: sel for _, names, sel in mapped}
+        if got != {"pffft_new_setup": True, "helper": True, "other_fn": False}:
+            print(f"FAIL map objects with spaces: {got}"); status = 1
+        else:
+            print("ok   map objects with spaces")
+    return status
+
+
 def self_test_same_names(objdump, cc, cc_args, allowed, tmp, elf):
     """an archive with two members of one name (as a CMake unity build makes
     them: every target's object is unity_0_c.c.o), one whose name starts
@@ -2096,6 +2324,7 @@ def main():
     map_file, map_objects, required = None, ".", []
     required_unless_ltcg, ltcg_objects, all_il_ok, linker = [], [], False, None
     required_if_v3, v3_objects = [], []
+    required_if_wide, wide_objects = [], []
     require_wide = False
     expect_marker = None
     header = CPU_HEADER
@@ -2125,6 +2354,14 @@ def main():
             required_if_v3 = [x for x in args.pop(0).split(",") if x]
         elif a == "--v3-object":
             v3_objects += [x for x in args.pop(0).split(";") if x]
+        elif a == "--require-if-wide":
+            required_if_wide = [x for x in args.pop(0).split(",") if x]
+        elif a == "--wide-object":
+            wide_objects += [x for x in args.pop(0).split(";") if x]
+        elif a == "--map-library":
+            # the library's file name: the map names it without its last
+            # extension (pffft_static.lib: pffft_static)
+            map_objects = library_objects(os.path.splitext(args.pop(0))[0])
         elif a == "--require-wide":
             require_wide = True
         elif a == "--all-il-ok":
@@ -2154,7 +2391,7 @@ def main():
         if not cc:
             print(__doc__); return 2
         return self_test(objdump, cc, cc_args, allowed, linker)
-    if not files:
+    if not files or (required_if_wide and not wide_objects):
         print(__doc__); return 2
     if expect_marker:
         markers = isa_markers(files)
@@ -2163,6 +2400,15 @@ def main():
     if required_if_v3 and holds(files, V3_USED_MARKER):
         # the entries of the 4-lane FMA copy, where pffft.c says it uses it
         required = required + required_if_v3
+    if required_if_wide:
+        # the 8-lane entries, unless MSVC's 8-lane object says it compiled no
+        # backend (and has no code)
+        disabled = [p for p in wide_objects if wide_object_disabled(objdump, p)]
+        if len(disabled) == len(wide_objects):
+            print(f"the 8-lane object compiled no backend ({os.path.basename(disabled[0])}): "
+                  f"not required: {', '.join(required_if_wide)}")
+        else:
+            required = required + required_if_wide
     ltcg = [p for p in ltcg_objects if object_kind(p) in ("il", "bitcode")]
     if required_unless_ltcg:
         if ltcg:
@@ -2175,7 +2421,12 @@ def main():
         # own objects: audit those (other objects, such as the test's, are
         # not compiled for this contract)
         own = {os.path.basename(p).lower() for p in ltcg_objects}
-        map_objects = lambda obj, own=own: obj.split(":")[-1].lower() in own
+        chosen = map_objects  # --map-objects or --map-library: both must hold
+
+        def map_objects(obj, own=own, chosen=chosen):
+            if obj.split(":")[-1].lower() not in own:
+                return False
+            return chosen(obj) if callable(chosen) else re.search(chosen, obj) is not None
         print("no link-time code generation: auditing the functions of " + ", ".join(sorted(own)))
     marked = marker_status(isa_markers(files), any(object_kind(p) in ("il", "bitcode") for p in files),
                            os.environ.get("PFFFT_REQUIRE_ISA_AUDIT") == "1")
@@ -2192,6 +2443,10 @@ def main():
             print(f"{path}: the 4-lane FMA object without the copy (data only), skipped")
             data_only += 1
             continue
+        if path in wide_objects and wide_object_disabled(objdump, path):
+            print(f"{path}: the 8-lane object without the backend (data only), skipped")
+            data_only += 1
+            continue
         checked, findings, names = check_file(objdump, path, allowed, transitions_, map_file, map_objects)
         if required:
             missing = [r for r in required if r not in names]
@@ -2205,7 +2460,8 @@ def main():
         status |= report(path, checked, findings)
     if not checked_any:
         # (an object without machine code at least, besides the copy's
-        # object of a build without the copy)
+        # object of a build without the copy and the 8-lane object of a build
+        # without the backend)
         if all_il_ok and skipped > 0 and skipped + data_only == len(files):
             print("no object holds machine code (link-time code generation): the linked image is audited")
         else:

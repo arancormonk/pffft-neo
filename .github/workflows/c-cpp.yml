@@ -72,6 +72,10 @@ jobs:
           - {name: Apple Arm64, os: macos-latest}
           - {name: MSVC x64, os: windows-latest, args: "-A x64", wide: "1", isa: "1", v3: "1"}
           - {name: MSVC x64 LTCG, os: windows-latest, args: "-A x64 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON", wide: "1", isa: "1", v3: "1"}
+          # the definition that leaves the 8-lane backend out, given outside
+          # the CMake option: its object holds data only, which both audits
+          # must accept (and its LTCG-free counterpart, built in a second tree)
+          - {name: MSVC x64 LTCG without 8 lanes, os: windows-latest, args: "-A x64 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON -DCMAKE_C_FLAGS=/DPFFFT_DISABLE_WIDE=1", isa: "1", no_wide: "1"}
           - {name: MSVC x64 Debug, os: windows-latest, args: "-A x64 -DPFFFT_DISABLE_FMA=ON", config: Debug, wide: "1", isa: "1"}
           - {name: MSVC x64 AVX2, os: windows-latest, args: "-A x64 -DCMAKE_C_FLAGS=/arch:AVX2", wide: "1", v3_unused: "1"}
           - {name: MSVC Arm64, os: windows-11-arm, args: "-A ARM64"}
@@ -116,6 +120,46 @@ jobs:
         env:
           PFFFT_REQUIRE_ISA_AUDIT: "1"
         run: ctest --test-dir build -C ${{ matrix.config || 'Release' }} -R '^check_isa_baseline$' --output-on-failure --no-tests=error
+      - name: Require the image audit
+        # MSVC builds audit their linked image too
+        if: matrix.isa == '1' && matrix.os == 'windows-latest'
+        env:
+          PFFFT_REQUIRE_ISA_AUDIT: "1"
+        run: ctest --test-dir build -C ${{ matrix.config || 'Release' }} -R '^check_isa_baseline_image$' --output-on-failure --no-tests=error
+      - name: Audits of a build without the 8-lane backend
+        # both audits pass on the data-only 8-lane object, which they must
+        # have recognized, with link-time code generation (build) and without
+        # it (build-plain: the test the image audit reads, and the library)
+        if: matrix.no_wide == '1'
+        shell: bash
+        env:
+          PFFFT_REQUIRE_ISA_AUDIT: "1"
+          # Git Bash would turn /DPFFFT_DISABLE_WIDE=1 into a path
+          MSYS_NO_PATHCONV: "1"
+        run: |
+          audits() { # build tree, 1 with link-time code generation
+            for test in check_isa_baseline check_isa_baseline_image; do
+              if ! ctest --test-dir "$1" -C Release -R "^$test\$" -V --no-tests=error > "$1/$test.log" 2>&1; then
+                cat "$1/$test.log"
+                return 1
+              fi
+            done
+            expect() { # build tree, test, text, 1 if its output has it (0: has not)
+              if grep -qF "$3" "$1/$2.log"; then found=1; else found=0; fi
+              if [ "$found" != "$4" ]; then
+                cat "$1/$2.log"
+                echo "$1/$2: expected $([ "$4" = 1 ] || echo 'no ')'$3'"
+                return 1
+              fi
+            }
+            expect "$1" check_isa_baseline "the 8-lane object without the backend (data only), skipped" 1
+            expect "$1" check_isa_baseline_image "the 8-lane object compiled no backend" 1
+            expect "$1" check_isa_baseline "MSVC /GL object" "$2"
+          }
+          audits build 1
+          cmake -S . -B build-plain -A x64 -DCMAKE_C_FLAGS=/DPFFFT_DISABLE_WIDE=1
+          cmake --build build-plain --parallel 4 --config Release --target test_pffft_wide
+          audits build-plain 0
       - name: Accuracy rows of two-level splits
         # setups that the zero limits split twice (real 2048 on 4 and 8
         # lanes, complex 1920 on 4), each compared with a breadth-first

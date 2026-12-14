@@ -58,16 +58,35 @@ if(PFFFT_DISABLE_FMA OR CMAKE_C_FLAGS MATCHES "PFFFT_DISABLE_FMA")
     list(APPEND args --no-fma)
 endif()
 if(MSVC)
-    target_link_options(test_pffft_wide PRIVATE /MAP)
+    # the map of the image, and out-of-line copies of the library's entries
+    # in it, also where link-time code generation inlines them into their
+    # callers: the image audit requires them, as the proof that it audited
+    # the library's code
+    target_link_options(
+        test_pffft_wide
+        PRIVATE /MAP /INCLUDE:pffft_new_setup /INCLUDE:pffft_transform
+    )
     set(objects $<TARGET_OBJECTS:PFFFT>)
     if(TARGET pffft_prefetch_object)
         list(APPEND objects $<TARGET_OBJECTS:pffft_prefetch_object>)
     endif()
-    set(required "")
+    # MSVC's 8-lane object (pffft_wide_tu.c, /arch:AVX2): its entries are
+    # required in the image unless the object says it compiled no backend
+    # (its marker: the definitions left the backend out, whatever the
+    # channel that set them, or the compiler is older than the backend
+    # needs; --require-if-wide), in which case it holds data only, which the
+    # object audit skips (--wide-object)
+    set(required_wide "")
+    set(wide_object "")
     if(TARGET pffft_wide_object)
         list(APPEND objects $<TARGET_OBJECTS:pffft_wide_object>)
         list(APPEND args --wide-tu)
-        set(required pffft_w8_new_setup,pffft_w8_transform)
+        set(wide_object --wide-object $<TARGET_OBJECTS:pffft_wide_object>)
+        set(required_wide
+            --require-if-wide
+            pffft_w8_new_setup,pffft_w8_transform
+            ${wide_object}
+        )
     endif()
     # the 4-lane FMA transforms (pffft_v3_tu.c): MSVC compiles them with
     # /arch:AVX2, clang-cl with target pragmas (without an 8-lane object:
@@ -88,15 +107,19 @@ if(MSVC)
     add_test(
         NAME check_isa_baseline
         COMMAND
-            ${audit} ${args} ${v3_object} ${objects} --skip-empty --all-il-ok
+            ${audit} ${args} ${v3_object} ${wide_object} ${objects} --skip-empty
+            --all-il-ok
     )
+    # the functions of the library's members (by its file name, which the
+    # map writes without the last extension, also of a parent's SUFFIX such
+    # as _static.lib) and, with link-time code generation, of the objects outside
+    # a library, which the library's code may be inlined into
     add_test(
         NAME check_isa_baseline_image
         COMMAND
-            ${audit} ${args} --map-objects "^(pffft:)?[^:<]+$" --require
-            "${required}" --require-unless-ltcg pffft_new_setup,pffft_transform
-            ${required_v3} --ltcg-objects "${objects}"
-            $<TARGET_FILE:test_pffft_wide> --map
+            ${audit} ${args} --map-library "$<TARGET_FILE_NAME:PFFFT>" --require
+            pffft_new_setup,pffft_transform ${required_wide} ${required_v3}
+            --ltcg-objects "${objects}" $<TARGET_FILE:test_pffft_wide> --map
             $<TARGET_FILE_DIR:test_pffft_wide>/test_pffft_wide.map
     )
     find_program(PFFFT_AUDIT_CLANG NAMES clang)

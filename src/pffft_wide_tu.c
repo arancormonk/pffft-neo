@@ -9,7 +9,8 @@
   (CMakeLists.txt does both for MSVC x64 builds). pffft.c then runs the
   backend only after its CPU check. With other compilers, or without
   PFFFT_WIDE_TU, this file is empty: GCC and Clang build the backend inside
-  pffft.c.
+  pffft.c. Where the definitions leave the backend out, the MSVC object
+  holds only a marker that says so.
 */
 
 #if defined(PFFFT_WIDE_TU) && defined(_MSC_VER) && !defined(__clang__)
@@ -18,6 +19,15 @@
 #endif
 #define PFFFT_WIDE_TU_PART 1
 #include "pffft_impl.h"
+#if !PFFFT_WIDE
+/* no backend compiled here (PFFFT_DISABLE_WIDE, an MSVC older than the
+   backend needs, or no SSE backend, whatever the channel that set it): the
+   marker that the instruction audit skips this object for, data only, and
+   requires no 8-lane function in the image (tests/isa_audit.cmake,
+   --wide-object) */
+extern const char pffft_wide_tu_marker[];
+const char pffft_wide_tu_marker[] = "pffft-w8-object:disabled";
+#endif
 #else
 typedef int pffft_wide_tu_unused; /* ISO C: a translation unit is not empty */
 #endif
