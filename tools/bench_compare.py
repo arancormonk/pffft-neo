@@ -21,6 +21,7 @@ import subprocess
 import sys
 
 import link_map
+from pad_verdict import verdict
 from wide_size_table import AUXILIARY, GATED
 
 COLUMNS = ("build", "precision", "backend", "kind", "operation", "n", "repeat",
@@ -134,15 +135,6 @@ def check_layouts(builds):
           + ("" if mains[0] % 4096 == mains[1] % 4096 else
              " (the drivers lie at different addresses; the pads do not cover that)"))
     return families
-
-
-def verdict(baseline, candidate):
-    """'slower', 'faster' or 'overlap' from the per-pad medians of two builds."""
-    if min(candidate) > max(baseline):
-        return "slower"
-    if max(candidate) < min(baseline):
-        return "faster"
-    return "overlap"
 
 
 def run_pads(args, builds, cases):

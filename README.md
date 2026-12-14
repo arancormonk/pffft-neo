@@ -132,8 +132,9 @@ shift a whole range. The pads do not change the heap allocations, the
 placement of the library's functions relative to each other, or where the
 driver lies, which can differ between the two builds (the run says so), so a
 difference beyond the bands can still come from those. The CSV gets each
-sample's pad and the library's code shift; `wide_size_table.py` does not take
-padded runs. The pads need Linux on x86 or AArch64 with GCC or Clang, Ninja or
+sample's pad and the library's code shift; `wide_size_table.py` takes padded
+runs only with `--veto`, to confirm the sizes of a table that pass narrowly
+(see its description). The pads need Linux on x86 or AArch64 with GCC or Clang, Ninja or
 Makefiles, and GNU ld, gold, lld or mold without link-time optimisation or
 identical-code folding; configuring stops on other platforms and with any
 `--icf` linker option in the CMake flag variables (options passed through
@@ -164,7 +165,10 @@ Give only sizes the 8-lane backend supports (a forced `w8` setup of another
 size ends the run), one kind per run, and join the CSVs of one sweep into one
 file with one header: `wide_size_table.py` enables a size only if it passes in
 every file of a group. Inspect it with
-`python3 tools/wide_size_table.py --report build/sweep.csv`. A build with
+`python3 tools/wide_size_table.py --report build/sweep.csv`. With `--veto`, the
+sizes of a group's table that pass narrowly or unsteadily must also hold at
+every code layout: the tool names them, and takes a `--pads` run of each
+compiler's build for exactly those sizes. A build with
 `-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` is no baseline for this: it lacks the 4-lane
 FMA transforms and the prefetching passes and uses the generic thresholds, and
 on a Xeon E5-2697 v3 a comparison against it qualified real transforms of 6144
