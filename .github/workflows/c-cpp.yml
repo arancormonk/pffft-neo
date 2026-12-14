@@ -50,9 +50,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: GCC x64, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1"}
+          - {name: GCC x64, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1", fused: "-march=x86-64-v3"}
           - {name: GCC x64 without prefetching, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64 -DPFFFT_DISABLE_PREFETCH=ON", wide: "1", isa: "1", v3: "1"}
-          - {name: Clang x64, os: ubuntu-24.04, args: "-DCMAKE_C_COMPILER=clang -DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1"}
+          - {name: Clang x64, os: ubuntu-24.04, args: "-DCMAKE_C_COMPILER=clang -DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1", fused: "-march=x86-64-v3"}
           - {name: GCC x64 without a processor name, os: ubuntu-24.04, args: "-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1"}
           - {name: GCC x86-64-v3, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64-v3", wide: "1", v3_unused: "1"}
           - {name: Clang x64 unfused, os: ubuntu-24.04, args: "-DCMAKE_C_COMPILER=clang -DPFFFT_DISABLE_FMA=ON", wide: "1", isa: "1"}
@@ -70,7 +70,7 @@ jobs:
           - {name: Linux Arm64 line stores of split plans without radix 8, os: ubuntu-24.04-arm, args: "'-DCMAKE_C_FLAGS=-DPFFFT_TERMINAL_RADIX8=0 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX=0'", lines: "1"}
           - {name: Linux Arm64 without line stores, os: ubuntu-24.04-arm, args: "-DPFFFT_DISABLE_LINE_STORES=ON"}
           - {name: Apple Arm64, os: macos-latest}
-          - {name: MSVC x64, os: windows-latest, args: "-A x64", wide: "1", isa: "1", v3: "1"}
+          - {name: MSVC x64, os: windows-latest, args: "-A x64", wide: "1", isa: "1", v3: "1", fused: "/arch:AVX2"}
           - {name: MSVC x64 LTCG, os: windows-latest, args: "-A x64 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON", wide: "1", isa: "1", v3: "1"}
           # the definition that leaves the 8-lane backend out, given outside
           # the CMake option: its object holds data only, which both audits
@@ -160,6 +160,38 @@ jobs:
           cmake -S . -B build-plain -A x64 -DCMAKE_C_FLAGS=/DPFFFT_DISABLE_WIDE=1
           cmake --build build-plain --parallel 4 --config Release --target test_pffft_wide
           audits build-plain 0
+      - name: Bits of the 4-lane FMA copy against a fused build
+        # the transforms of this build's 4-lane FMA copy and 8-lane code
+        # must have the bits of those of a build whose baseline code is
+        # fused (matrix.fused: the same options with these C flags), its
+        # native 4-lane and its 8-lane code, in every schedule fft_accuracy
+        # forces; on failure the comparison lists the cases that differ.
+        # Transforms only: the copy has no convolutions.
+        if: matrix.fused
+        shell: bash
+        env:
+          # Git Bash would turn /arch:AVX2 into a path
+          MSYS_NO_PATHCONV: "1"
+        run: |
+          cmake -S . -B build-fused -DCMAKE_BUILD_TYPE=Release ${{ matrix.args }} "-DCMAKE_C_FLAGS=${{ matrix.fused }}"
+          cmake --build build-fused --parallel 4 --config Release --target test_fft_accuracy
+          executable() { # test_fft_accuracy of a build tree (multi-configuration generators: Release/)
+            for file in "$1/tests/Release/test_fft_accuracy.exe" "$1/tests/test_fft_accuracy"; do
+              if [ -f "$file" ]; then
+                echo "$file"
+                return 0
+              fi
+            done
+            echo "no test_fft_accuracy in $1" >&2
+            return 1
+          }
+          fused=$(executable build-fused)
+          default=$(executable build)
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          "$python" tools/accuracy_compare.py "$fused" "$default" --hash-only --bits \
+            --map native-v3=native-base native-v3-df=native-base-df native-v3-split=native-base-split \
+            w8=w8 w8-bf=w8-bf w8-df=w8-df w8-split=w8-split
       - name: Accuracy rows of two-level splits
         # setups that the zero limits split twice (real 2048 on 4 and 8
         # lanes, complex 1920 on 4), each compared with a breadth-first
