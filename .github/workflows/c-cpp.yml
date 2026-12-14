@@ -189,9 +189,13 @@ jobs:
           default=$(executable build)
           python=python3
           if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          # the copy with its [re | im] kernels forced on, then off, so
+          # both forms are compared whatever this runner's CPU selects
           "$python" tools/accuracy_compare.py "$fused" "$default" --hash-only --bits \
-            --map native-v3=native-base native-v3-df=native-base-df native-v3-split=native-base-split \
+            --map native-v3-ri=native-base native-v3-ri-df=native-base-df native-v3-ri-split=native-base-split \
             w8=w8 w8-bf=w8-bf w8-df=w8-df w8-split=w8-split
+          "$python" tools/accuracy_compare.py "$fused" "$default" --hash-only --bits \
+            --map native-v3-nori=native-base native-v3-nori-df=native-base-df native-v3-nori-split=native-base-split
       - name: Accuracy rows of two-level splits
         # setups that the zero limits split twice (real 2048 on 4 and 8
         # lanes, complex 1920 on 4), each compared with a breadth-first
