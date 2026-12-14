@@ -70,7 +70,10 @@
 #define T_LINES 0
 #endif
 
-static int calls, fail_at, live;
+/* live: the blocks allocated and not freed; live0, those before main
+   runs (an instrumentation runtime's constructors may allocate, as
+   Clang's --coverage does), from which the setups must leave it */
+static int calls, fail_at, live, live0;
 /* openat system calls, those of CPU files; volatile, since the C library
    declares syscall() a leaf function (one that calls nothing of this
    file), and the wrapping makes it one that does */
@@ -558,6 +561,7 @@ main(int argc, char** argv) {
     }
     assert(argc == 1);
     (void)argv;
+    live0 = live;
     /* unsplit real setups without line stores, which never ask for the
        class, so that the
        checks of the CPU files below start before the first scan */
@@ -568,14 +572,14 @@ main(int argc, char** argv) {
             fail_at = point;
             s = pffft_internal_new_setup(n, PFFFT_REAL,
                                          PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_NO_LINES);
-            assert(!s && calls == point && live == 0);
+            assert(!s && calls == point && live == live0);
             calls = 0;
             fail_at = 0;
             s = pffft_internal_new_setup(n, PFFFT_REAL,
                                          PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_NO_LINES);
             assert(s && calls == 2);
             pffft_destroy_setup(s);
-            assert(live == 0);
+            assert(live == live0);
             /* the 8-lane backend, where available: its failures are reported too,
          without falling back to (and allocating for) the 4-lane setup */
             calls = 0;
@@ -584,11 +588,11 @@ main(int argc, char** argv) {
             if (s) {
                 assert(calls == 2 && pffft_setup_simd_size(s) == 8);
                 pffft_destroy_setup(s);
-                assert(live == 0);
+                assert(live == live0);
                 calls = 0;
                 fail_at = point;
                 s = pffft_internal_new_setup(n, PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_NO_SPLIT);
-                assert(!s && calls == point && live == 0);
+                assert(!s && calls == point && live == live0);
             }
         }
     }
