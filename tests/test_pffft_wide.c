@@ -76,14 +76,17 @@ t_lib_split_max(pffft_transform_t t, int kind) {
         (t == PFFFT_REAL ? PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_REAL : PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_COMPLEX) + kind);
 }
 
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
 /* the library's 4-lane depth-first threshold for a CPU of vendor
-   PFFFT_X86_VENDOR_*, as pffft_df_min_bytes_native() gives it */
+   PFFFT_X86_VENDOR_*, as pffft_df_min_bytes_native() gives it (x86-64
+   only, like its one user, test_df_threshold_here()) */
 static unsigned long long
 t_lib_df_min(int vendor) {
     return pffft_internal_pass_limit(vendor == PFFFT_X86_VENDOR_INTEL ? PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_INTEL
                                      : vendor == PFFFT_X86_VENDOR_AMD ? PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_AMD
                                                                       : PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES);
 }
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
