@@ -41,23 +41,12 @@
 #include "pffft_internal.h"
 #include "pffft_setup.h"
 #include "fft_reference.h"
-/* the pass schedule switches of the build for the depth-first checks:
-   those of the 4-lane backends and of the 8-lane one, which is built next
-   to the 4-lane SSE one. pffft_pass_config.h wants a SIMD_SZ, which a
-   definition of the build may use, so they are read while it is defined. */
-#define SIMD_SZ 4
-#include "pffft_pass_config.h"
-static const int t_depth_first = PFFFT_DEPTH_FIRST;
-static const int t_terminal_radix8 = PFFFT_TERMINAL_RADIX8;
-static const unsigned long long t_df_min_bytes_wide = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE);
-static const int t_split = PFFFT_SPLIT;
-/* the real split limits of every CPU kind, the Arm class included
-   (pffft_pass_config.h; PFFFT_SPLIT_NEVER is none), for the check of the
-   default limits; their minimum is taken at run time (t_split_min_real) */
-static const long long t_split_real_limits[] = {
-    (long long)(PFFFT_SPLIT_MAX_BYTES_REAL), (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL),
-    (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_AMD), (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53)};
-#undef SIMD_SZ
+/* the library's pass schedule switches and its 8-lane depth-first
+   threshold, as it was compiled (pffft_internal_pass_config(),
+   pffft_internal_pass_limit(), set in main()): a parent's options can give
+   it others than this file would see in pffft_pass_config.h */
+static int t_depth_first, t_terminal_radix8, t_split;
+static unsigned long long t_df_min_bytes_wide;
 #include "test_size_arg.h"
 
 #include <stdio.h>
@@ -1131,16 +1120,16 @@ check_split_rule(const char* what, int N, int cplx, int backend, int given, unsi
     pffft_destroy_setup(s);
 }
 
-/* the smallest real split limit of any CPU kind, ~0 when none splits */
+/* the smallest real split limit of any CPU kind, the Arm class included,
+   as the library has them (all ones: that kind never splits); ~0 when
+   none splits */
 static unsigned long long
 t_split_min_real(void) {
     unsigned long long min = ~0ull;
-    size_t i;
-    for (i = 0; i < sizeof(t_split_real_limits) / sizeof(t_split_real_limits[0]); ++i) {
-        const long long v = t_split_real_limits[i];
-        if (v != (long long)PFFFT_SPLIT_NEVER && (unsigned long long)v < min) {
-            min = (unsigned long long)v;
-        }
+    int i;
+    for (i = 0; i < PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_COMPLEX - PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_REAL; ++i) {
+        const unsigned long long v = pffft_internal_pass_limit(PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_REAL + i);
+        min = v < min ? v : min;
     }
     return min;
 }
@@ -1410,6 +1399,10 @@ main(int argc, char** argv) {
         printf("usage: %s [max_N >= %d]\n", argv[0], pffft_min_fft_size(PFFFT_REAL));
         return 2;
     }
+    t_terminal_radix8 = pffft_internal_pass_config(PFFFT_PASS_CONFIG_TERMINAL_RADIX8);
+    t_depth_first = pffft_internal_pass_config(PFFFT_PASS_CONFIG_DEPTH_FIRST);
+    t_split = pffft_internal_pass_config(PFFFT_PASS_CONFIG_SPLIT);
+    t_df_min_bytes_wide = pffft_internal_pass_limit(PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_WIDE);
     printf("pffft accuracy test: simd_size %d (%s), sizes up to %d\n", pffft_simd_size(), pffft_simd_arch(), max_n);
     if (t_lines_only && !pffft_internal_has_line_stores()) {
         /* test_pffft_accuracy_lines in a build without the line stores:

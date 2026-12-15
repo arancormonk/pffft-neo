@@ -524,6 +524,43 @@ pffft_internal_split_levels(const PFFFT_Setup* setup) {
     return setup->df_levels < 0 ? -setup->df_levels : 0;
 }
 
+int
+pffft_internal_pass_config(int which) {
+    /* in the order of the PFFFT_PASS_CONFIG_* numbers */
+    static const int config[PFFFT_PASS_CONFIG_COUNT] = {PFFFT_TERMINAL_RADIX8 ? 1 : 0, PFFFT_INPLACE_FIRST_PASS ? 1 : 0,
+                                                        PFFFT_DEPTH_FIRST ? 1 : 0, PFFFT_SPLIT ? 1 : 0};
+    return which >= 0 && which < PFFFT_PASS_CONFIG_COUNT ? config[which] : -1;
+}
+
+unsigned long long
+pffft_internal_pass_limit(int which) {
+    /* in the order of the PFFFT_PASS_LIMIT_* numbers; the split limits in
+       that of the PFFFT_SPLIT_CPU_* kinds, read as pffft_split_max_bytes()
+       reads them (a signed limit, negative: never), the others as their
+       users compare them (unsigned) */
+#define PFFFT_SPLIT_LIMIT(x) ((long long)(x) < 0 ? ~0ull : (unsigned long long)(long long)(x))
+    static const unsigned long long limits[PFFFT_PASS_LIMIT_COUNT] = {
+        (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES),
+        (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL),
+        (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_AMD),
+        (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53),
+        (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE),
+        (unsigned long long)(PFFFT_DEPTH_FIRST_LEAF_BYTES),
+        PFFFT_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL),
+        PFFFT_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL),
+        PFFFT_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_AMD),
+        PFFFT_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53),
+        PFFFT_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX),
+        PFFFT_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL),
+        PFFFT_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD),
+        PFFFT_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53),
+        (unsigned long long)(PFFFT_REAL_RADIX6_MAX_BYTES),
+        (unsigned long long)(PFFFT_REAL_RADIX6_MAX_BYTES_WIDE),
+    };
+#undef PFFFT_SPLIT_LIMIT
+    return which >= 0 && which < PFFFT_PASS_LIMIT_COUNT ? limits[which] : 0;
+}
+
 const int*
 pffft_internal_plan(const PFFFT_Setup* setup, int* count) {
     /* ifac: N, the number of passes, their radices */

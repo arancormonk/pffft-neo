@@ -177,6 +177,44 @@ t_plan_allows(const PFFFT_Setup* s) {
     return pffft_setup_simd_size(s) == 4 && count >= 3 && f[0] == 4;
 }
 
+/* The library's switches and limits as it was compiled
+   (pffft_internal_pass_config(), pffft_internal_pass_limit()): a parent's
+   options can give it others than this file sees in pffft_pass_config.h,
+   whose functions (pffft_split_depth()) it still uses. */
+static int
+t_lib_config(int which) {
+    const int v = pffft_internal_pass_config(which);
+    assert(v == 0 || v == 1);
+    return v;
+}
+
+/* the library's split limit of transform t on a CPU of kind 'kind'
+   (PFFFT_SPLIT_CPU_*): all ones for a kind that never splits */
+static unsigned long long
+t_lib_split_max(pffft_transform_t t, int kind) {
+    return pffft_internal_pass_limit(
+        (t == PFFFT_REAL ? PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_REAL : PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_COMPLEX) + kind);
+}
+
+/* the library's depth-first threshold of Arm class cls (the A53 class's
+   own, else the generic one, as pffft_arm_row() maps them) */
+static unsigned long long
+t_lib_df_min(int cls) {
+    return pffft_internal_pass_limit(cls == PFFFT_ARM_CLASS_A53 ? PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_ARM_A53
+                                                                : PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES);
+}
+
+/* pffft_arm_class_needed() with the library's switch and thresholds: the
+   default schedule of a complex setup whose buffer, 8 N bytes, is at least
+   the smaller class threshold and below the larger */
+static int
+t_lib_class_needed(int n, pffft_transform_t t) {
+    const unsigned long long bytes = 8ULL * (unsigned long long)n, other = t_lib_df_min(PFFFT_ARM_CLASS_OTHER),
+                             a53 = t_lib_df_min(PFFFT_ARM_CLASS_A53);
+    return t_lib_config(PFFFT_PASS_CONFIG_DEPTH_FIRST) && t == PFFFT_COMPLEX && n > 0
+           && bytes >= (other < a53 ? other : a53) && bytes < (other < a53 ? a53 : other);
+}
+
 /* the forced modifiers of a setup that cannot need the class */
 #define T_FORCED (PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_NO_LINES)
 
@@ -192,7 +230,7 @@ t_plan(int n, pffft_transform_t t, int* first, int* df) {
     assert(s);
     f = pffft_internal_plan(s, &count);
     *first = f[0];
-    *df = PFFFT_DEPTH_FIRST && t == PFFFT_COMPLEX && t_plan_allows(s);
+    *df = t_lib_config(PFFFT_PASS_CONFIG_DEPTH_FIRST) && t == PFFFT_COMPLEX && t_plan_allows(s);
     pffft_destroy_setup(s);
     return count;
 }
@@ -218,7 +256,9 @@ static int
 t_split_depth(int n, pffft_transform_t t, int kind) {
     int first, df;
     const int nf = t_plan(n, t, &first, &df);
-    return PFFFT_SPLIT ? pffft_split_depth(pffft_array_bytes(n, t), nf, first, !df, pffft_split_max_bytes(t, kind)) : 0;
+    return t_lib_config(PFFFT_PASS_CONFIG_SPLIT)
+               ? pffft_split_depth(pffft_array_bytes(n, t), nf, first, !df, t_lib_split_max(t, kind))
+               : 0;
 }
 
 /* whether the split of the default setup of N depends on the class: the
@@ -296,7 +336,7 @@ static int
 t_class_needed(int n, pffft_transform_t t) {
     int needed;
     PFFFT_Setup* s;
-    if (t == PFFFT_COMPLEX && pffft_arm_class_needed(n, t, PFFFT_DF_AUTO) && t_df_plan(n)) {
+    if (t == PFFFT_COMPLEX && t_lib_class_needed(n, t) && t_df_plan(n)) {
         return 1;
     }
     if (T_PROBE && t_split_needed(n, t)) {
@@ -383,7 +423,7 @@ check_no_scan(void) {
             assert(s);
             pffft_destroy_setup(s);
         }
-        if (!pffft_arm_class_needed(n, PFFFT_COMPLEX, PFFFT_DF_AUTO) && !t_class_needed(n, PFFFT_COMPLEX)) {
+        if (!t_lib_class_needed(n, PFFFT_COMPLEX) && !t_class_needed(n, PFFFT_COMPLEX)) {
             s = pffft_new_setup(n, PFFFT_COMPLEX);
             assert(s);
             pffft_destroy_setup(s);
@@ -434,7 +474,7 @@ check_first_scan(void) {
    the probe; else checked only for zero CPU files) */
 static void
 check_setups(int cls) {
-    const unsigned long long min_bytes = pffft_arm_row(cls)->df_min_bytes;
+    const unsigned long long min_bytes = t_lib_df_min(cls);
     const int before = cpu_opens;
     int i;
     const int only_a53 = cls >= 0 && pffft_internal_arm_only_a53() == 1;
@@ -473,10 +513,18 @@ check_setups(int cls) {
    with the default limits and the split. */
 static void
 check_class_splits(int cls) {
-#if T_DEFAULT_SPLIT_LIMITS && PFFFT_SPLIT
+#if T_DEFAULT_SPLIT_LIMITS
     PFFFT_Setup* s;
-    if (cls < 0) {
+    int k;
+    if (cls < 0 || !t_lib_config(PFFFT_PASS_CONFIG_SPLIT)) {
         return;
+    }
+    /* and the library's limits are those defaults too */
+    for (k = 0; k < PFFFT_SPLIT_CPU_KINDS; ++k) {
+        if (t_lib_split_max(PFFFT_REAL, k) != pffft_split_max_bytes(PFFFT_REAL, k)
+            || t_lib_split_max(PFFFT_COMPLEX, k) != pffft_split_max_bytes(PFFFT_COMPLEX, k)) {
+            return;
+        }
     }
     s = pffft_new_setup(81920, PFFFT_REAL);
     assert(s && pffft_internal_split_levels(s) == 0);

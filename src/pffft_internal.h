@@ -118,6 +118,36 @@ PFFFT_EXPORT int pffft_internal_depth_first_levels(const PFFFT_Setup* setup);
    is not split, else 1 or 2 */
 PFFFT_EXPORT int pffft_internal_split_levels(const PFFFT_Setup* setup);
 
+/* The pass schedule's switches and limits (pffft_pass_config.h) as the
+   library was compiled with them. Tests that check the library's choices
+   take them from here, not from their own view of the macros: a parent's
+   options (target_compile_options) reach the library but not the tests.
+   pffft_internal_pass_config(): 1 or 0 for a switch, -1 for another
+   number. pffft_internal_pass_limit(): a limit in bytes, unsigned, as the
+   library compares it (all ones for a split limit of PFFFT_SPLIT_NEVER or
+   any other negative value, as pffft_split_max_bytes() has it); 0 for
+   another number. The split limits of a transform are
+   indexed by the PFFFT_SPLIT_CPU_* kinds of pffft_split_select.h, from
+   _SPLIT_MAX_BYTES_REAL and _SPLIT_MAX_BYTES_COMPLEX on. */
+#define PFFFT_PASS_CONFIG_TERMINAL_RADIX8              0
+#define PFFFT_PASS_CONFIG_INPLACE_FIRST_PASS           1
+#define PFFFT_PASS_CONFIG_DEPTH_FIRST                  2
+#define PFFFT_PASS_CONFIG_SPLIT                        3
+#define PFFFT_PASS_CONFIG_COUNT                        4
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES         0
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_INTEL   1
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_AMD     2
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_ARM_A53 3
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_WIDE    4
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_LEAF_BYTES        5
+#define PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_REAL          6  /* + PFFFT_SPLIT_CPU_* */
+#define PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_COMPLEX       10 /* + PFFFT_SPLIT_CPU_* */
+#define PFFFT_PASS_LIMIT_REAL_RADIX6_MAX_BYTES         14
+#define PFFFT_PASS_LIMIT_REAL_RADIX6_MAX_BYTES_WIDE    15
+#define PFFFT_PASS_LIMIT_COUNT                         16
+PFFFT_EXPORT int pffft_internal_pass_config(int which);
+PFFFT_EXPORT unsigned long long pffft_internal_pass_limit(int which);
+
 /* 1 if the transforms of the setup run the passes that prefetch the lines
    they write, else 0 (also for 8-lane setups and in builds without them) */
 PFFFT_EXPORT int pffft_internal_prefetch_passes(const PFFFT_Setup* setup);

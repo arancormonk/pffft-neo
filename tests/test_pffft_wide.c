@@ -42,14 +42,17 @@
 #define T_V3_DEFAULT_LIMITS 1
 #endif
 #include "pffft_cpu_x86.h"
-/* the pass schedule switches, for the plans test_wide_plan expects and the
-   depth-first thresholds of pffft_wide_select.h; the 8-lane backend is
-   built only next to the 4-lane SSE one */
+/* the pass schedule's limits as this file sees them, for the checks of
+   the headers' functions (pffft_wide_select.h, pffft_split_select.h); the
+   8-lane backend is built only next to the 4-lane SSE one. The checks of
+   the library's choices take its own (t_lib_*()). */
 #define SIMD_SZ 4
 #include "pffft_pass_config.h"
 #include "pffft_wide_select.h"
 #include "pffft_split_select.h"
-static const int t_split = PFFFT_SPLIT;
+/* the library's PFFFT_SPLIT and PFFFT_TERMINAL_RADIX8 as it was compiled
+   (pffft_internal_pass_config(), set in main()) */
+static int t_split, t_terminal_radix8;
 /* the split limits as pffft_split_max_bytes() must return them */
 #define T_SPLIT_LIMIT(x) ((long long)(x) < 0 ? ~0ull : (unsigned long long)(x))
 static const unsigned long long t_split_real[3] = {T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL),
@@ -62,14 +65,25 @@ static const unsigned long long t_split_complex[3] = {T_SPLIT_LIMIT(PFFFT_SPLIT_
 static const unsigned long long t_df_min_other = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES);
 static const unsigned long long t_df_min_intel = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL);
 static const unsigned long long t_df_min_amd = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_AMD);
-/* N = 768 within the 8-lane radix-6 limit, evaluated while SIMD_SZ is
-   defined (a limit given as an expression may use it) */
-#if 4 * 768 <= (PFFFT_REAL_RADIX6_MAX_BYTES_WIDE)
-#define T_WIDE_PLAN_RADIX6 1
-#else
-#define T_WIDE_PLAN_RADIX6 0
-#endif
 #undef SIMD_SZ
+
+/* the library's split limit of transform t on a CPU of kind 'kind'
+   (PFFFT_SPLIT_CPU_*), as pffft_split_max_bytes() gives it: all ones for
+   a kind that never splits */
+static unsigned long long
+t_lib_split_max(pffft_transform_t t, int kind) {
+    return pffft_internal_pass_limit(
+        (t == PFFFT_REAL ? PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_REAL : PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_COMPLEX) + kind);
+}
+
+/* the library's 4-lane depth-first threshold for a CPU of vendor
+   PFFFT_X86_VENDOR_*, as pffft_df_min_bytes_native() gives it */
+static unsigned long long
+t_lib_df_min(int vendor) {
+    return pffft_internal_pass_limit(vendor == PFFFT_X86_VENDOR_INTEL ? PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_INTEL
+                                     : vendor == PFFFT_X86_VENDOR_AMD ? PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_AMD
+                                                                      : PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES);
+}
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1069,18 +1083,13 @@ test_select_rule(void) {
    PFFFT_REAL_RADIX6_MAX_BYTES_WIDE is at least that, else the radix-8 one */
 static void
 test_wide_plan(void) {
-#if !PFFFT_TERMINAL_RADIX8
     static const int plain[] = {2, 4, 4, 3};
-#endif
     static const int r6[] = {4, 4, 6}, r8[] = {4, 3, 8};
-    const int* want = T_WIDE_PLAN_RADIX6 ? r6 : r8;
-    int nwant = 3, count = 0, k, same;
+    const int radix6 = 4ull * 768 <= pffft_internal_pass_limit(PFFFT_PASS_LIMIT_REAL_RADIX6_MAX_BYTES_WIDE);
+    const int* want = !t_terminal_radix8 ? plain : radix6 ? r6 : r8;
+    int nwant = t_terminal_radix8 ? 3 : 4, count = 0, k, same;
     PFFFT_Setup* s = pffft_internal_new_setup(768, PFFFT_REAL, PFFFT_BACKEND_W8);
     const int* f;
-#if !PFFFT_TERMINAL_RADIX8
-    want = plain;
-    nwant = 4;
-#endif
     check(s != NULL, "wide plan: setup", 768, 0);
     if (!s) {
         return;
@@ -1852,13 +1861,13 @@ test_setup_probes(int have_wide) {
         for (j = 0; j < (int)(sizeof real_sizes / sizeof real_sizes[0]); ++j) {
             const int N = real_sizes[j];
             PFFFT_Setup* g = pffft_internal_new_setup_split(N, PFFFT_REAL, PFFFT_BACKEND_NATIVE,
-                                                            pffft_split_max_bytes(PFFFT_REAL, vendors[i]));
+                                                            t_lib_split_max(PFFFT_REAL, vendors[i]));
             const int want = g ? pffft_internal_split_levels(g) : -1;
             r = setup_reads(have_wide, &cpus[i], N, PFFFT_REAL, PFFFT_BACKEND_NATIVE);
             check(r.levels == want, "setup probes: split by the fake CPU's vendor", N, 10 * i + r.levels);
             by_vendor += i == 0
-                         && pffft_split_max_bytes(PFFFT_REAL, PFFFT_X86_VENDOR_AMD)
-                                != pffft_split_max_bytes(PFFFT_REAL, PFFFT_X86_VENDOR_INTEL);
+                         && t_lib_split_max(PFFFT_REAL, PFFFT_X86_VENDOR_AMD)
+                                != t_lib_split_max(PFFFT_REAL, PFFFT_X86_VENDOR_INTEL);
             pffft_destroy_setup(g);
         }
     }
@@ -2013,7 +2022,7 @@ test_df_threshold_here(void) {
     ops.xgetbv = real_xgetbv;
     ops.ctx = NULL;
     (void)pffft_x86_probe_wide(&ops, 0, &id);
-    thr = pffft_df_min_bytes_native(id.vendor);
+    thr = t_lib_df_min(id.vendor);
     printf("4-lane depth-first threshold %llu KiB (vendor %d), checked at N =", thr >> 10, id.vendor);
     for (base = 1; base <= 3; base += 2) {
         int N = 16 * base, below, above = 0;
@@ -2241,7 +2250,7 @@ test_split_limit_here(void) {
     printf("split limits (vendor %d):", id.vendor);
     for (k = 0; k < 2; ++k) {
         const pffft_transform_t t = k ? PFFFT_COMPLEX : PFFFT_REAL;
-        const unsigned long long limit = pffft_split_max_bytes(t, id.vendor);
+        const unsigned long long limit = t_lib_split_max(t, id.vendor);
         const unsigned long long per = k ? 8 : 4; /* bytes per point */
         int below, above, other;
         if (!t_split || limit > per << 24) {
@@ -2274,6 +2283,11 @@ test_split_limits(int have_wide) {
     const unsigned avx2 = PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2;
     fake_cpu f;
     int k;
+    /* the library reports its split limits by these kinds */
+    check(PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_COMPLEX - PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_REAL == PFFFT_SPLIT_CPU_KINDS
+              && PFFFT_PASS_LIMIT_REAL_RADIX6_MAX_BYTES - PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_COMPLEX
+                     == PFFFT_SPLIT_CPU_KINDS,
+          "split limit: the library's kinds", PFFFT_SPLIT_CPU_KINDS, 0);
     for (k = 0; k < 2; ++k) {
         const pffft_transform_t t = k ? PFFFT_COMPLEX : PFFFT_REAL;
         const unsigned long long* want = k ? t_split_complex : t_split_real;
@@ -2744,6 +2758,8 @@ main(int argc, char** argv) {
     int have_wide;
     t_v3_limits();
     t_prefetch = pffft_internal_has_prefetch();
+    t_split = pffft_internal_pass_config(PFFFT_PASS_CONFIG_SPLIT);
+    t_terminal_radix8 = pffft_internal_pass_config(PFFFT_PASS_CONFIG_TERMINAL_RADIX8);
     if (argc > 1) {
         if (argc == 2 && strcmp(argv[1], "--without-wide") == 0) {
             return test_without_wide();
