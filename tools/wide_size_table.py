@@ -54,10 +54,16 @@ vetoed size leaves the group's table and the inferred table (unless
 without GROUP's sweeps and pads: for sizes whose removal from the inferred
 table would cost accuracy beyond the tolerance of tools/accuracy_compare.py.
 
+--min-size GROUP KIND=N|none... keeps only GROUP's sizes from N points of
+that kind (none: no sizes of it), applied last, to the group's table only (not
+the inferred one): for CPUs where a transform run alone after other work pays
+a fixed cost for starting 256-bit code that back-to-back sweeps do not see.
+
 usage: wide_size_table.py --output src/pffft_wide_sizes.h
                           --group zen3 SWEEP.csv[.gz]... [--group zen4 SWEEP...]...
                           [--veto GROUP FAMILY=PADS.csv[.gz]...]...
                           [--keep-inferred GROUP KIND:N...]...
+                          [--min-size GROUP KIND=N|none...]...
        wide_size_table.py --report SWEEP.csv[.gz]...
        wide_size_table.py --self-test
 """
@@ -297,6 +303,17 @@ def parse_sizes(words):
     return sizes
 
 
+def parse_cut(words):
+    """{kind: smallest size or None (no sizes)} from KIND=N|none words"""
+    cut = {}
+    for word in words:
+        kind, sep, value = word.partition("=")
+        if kind not in ("real", "complex") or not sep or kind in cut or not (value == "none" or value.isdigit()):
+            raise SystemExit(f"--min-size: not KIND=N or KIND=none, or a kind twice: {word}")
+        cut[kind] = None if value == "none" else int(value)
+    return cut
+
+
 def write_header(path, groups, inferred, notes=()):
     """groups: [(name, source paths, enabled)]"""
     with open(path, "w") as out:
@@ -451,8 +468,10 @@ def veto_self_test():
         saved = sys.argv
         sys.argv = ["wide_size_table.py"] + [str(a) for a in argv]
         try:
-            with contextlib.redirect_stdout(io.StringIO()):
+            text = io.StringIO()
+            with contextlib.redirect_stdout(text):
                 main()
+            return text.getvalue()
         finally:
             sys.argv = saved
 
@@ -599,6 +618,9 @@ def veto_self_test():
         assert arrays(out)["inferred_real"] == [128]
         run("--output", out, "--group", "hsw", a, b, "--group", "zen", slow, "--keep-inferred", "zen", "real:384")
         assert arrays(out)["inferred_real"] == [128, 384]
+        text = run("--report", "--group", "hsw", a, b, "--group", "zen", slow, "--keep-inferred", "zen", "real:384")
+        assert "real         384 without zen: in the inferred table" in text, text
+        assert "inferred: 0 complex, 2 real sizes (every sweep; 1 sizes judged without a group: zen)" in text, text
         # a size kept for a group stays in the inferred table though that group's pads veto it
         pads_run(c, [256, 384], lambda n, op, build, pad, r: 130.0 if (n, op, build) == (384, "backward", "wide")
                  else good(n, op, build, pad, r) + 0.001)
@@ -610,6 +632,25 @@ def veto_self_test():
         assert arrays(out2) == {"hsw_real": [128, 256], "inferred_real": [128, 384]}, arrays(out2)
         assert "inferred without zen: real 384" in open(out).read()
         fails("not KIND:N", "--group", "hsw", a, "--keep-inferred", "hsw", "real384")
+        # --min-size: applied last to the group's table, after its veto, never to the inferred one
+        run("--output", out2, "--group", "hsw", a, b, "--veto", "hsw", f"gcc={g}", f"clang={c}",
+            "--min-size", "hsw", "real=256")
+        assert arrays(out2) == {"hsw_real": [256], "inferred_real": [128]}, arrays(out2)
+        assert "hsw only: real from 256 points" in open(out2).read()
+        text = run("--report", "--group", "hsw", a, b, "--veto", "hsw", f"gcc={g}", f"clang={c}",
+                   "--min-size", "hsw", "real=256")
+        final = text.split("# hsw: final table, of the sizes that pass the rule\n")[1].splitlines()[:3]
+        assert [line.split()[:3] for line in final] == [["real", "128", "off"], ["real", "256", "on"],
+                                                        ["real", "384", "off"]], final
+        assert "below --min-size" in final[0] and "vetoed: clang: backward slower" in final[2], final
+        run("--output", out2, "--group", "hsw", a, b, "--min-size", "hsw", "real=none", "complex=64")
+        assert arrays(out2) == {"hsw_real": [], "inferred_real": [128, 384]}, arrays(out2)
+        run("--output", out2, "--group", "hsw", a, b, "--min-size", "hsw", "real=129")
+        assert arrays(out2)["hsw_real"] == [256, 384], arrays(out2)
+        for bad in ("real", "real=", "real=-1", "odd=64", "real=1e3"):
+            fails("--min-size", "--group", "hsw", a, "--min-size", "hsw", bad)
+        fails("a kind twice", "--group", "hsw", a, "--min-size", "hsw", "real=1", "real=2")
+        fails("is not a group", "--group", "hsw", a, "--min-size", "zen", "real=1")
 
 
 def main():
@@ -623,6 +664,8 @@ def main():
                         help="pads runs that confirm a group's narrow sizes (repeatable)")
     parser.add_argument("--keep-inferred", action="append", nargs="+", metavar=("GROUP", "KIND:N"),
                         help="sizes the inferred table judges without GROUP's sweeps (repeatable)")
+    parser.add_argument("--min-size", action="append", nargs="+", metavar=("GROUP", "KIND=N"),
+                        help="the smallest size of each kind in GROUP's table, or none (repeatable)")
     parser.add_argument("sweeps", nargs="*")
     args = parser.parse_args()
     if args.self_test:
@@ -634,11 +677,12 @@ def main():
     if not groups or any(not paths for _, paths in groups):
         parser.error("no sweep CSVs given")
     names = [name for name, _ in groups]
-    veto_args, keep_args = {}, {}
-    for option, store in ((args.veto, veto_args), (args.keep_inferred, keep_args)):
+    veto_args, keep_args, cut_args = {}, {}, {}
+    for option, store in ((args.veto, veto_args), (args.keep_inferred, keep_args), (args.min_size, cut_args)):
         for words in option or []:
             if words[0] not in names or words[0] in store or len(words) < 2:
-                raise SystemExit(f"--veto / --keep-inferred: {words[0]} is not a group, is given twice, or has no values")
+                raise SystemExit(f"--veto / --keep-inferred / --min-size: {words[0]} is not a group, is given twice, "
+                                 "or has no values")
             store[words[0]] = words[1:]
     families = {}
     for name, words in veto_args.items():
@@ -649,15 +693,21 @@ def main():
                 raise SystemExit(f"--veto {name}: not FAMILY=PADS: {word}")
             families[name].append((family, path))
     keep = {name: set(parse_sizes(words)) for name, words in keep_args.items()}
+    cuts = {name: parse_cut(words) for name, words in cut_args.items()}
     out, every, vetoed, notes = [], [], set(), []
     if args.report:
-        print("# per group and size: 'on' enabled for the group; '+inf' at least 1.25x in the\n"
-              "# group's sweeps (the inferred table needs that in every group's); the\n"
-              "# verdict of each sweep in order")
+        print("# per group and size: 'on' passes the rule for the group (before --veto and\n"
+              "# --min-size, whose final table follows the group's lines); '+inf' at least\n"
+              "# 1.25x in the group's sweeps, provisional: the inferred table needs that in\n"
+              "# every group's sweeps, except for the sizes --keep-inferred judges without a\n"
+              "# group (listed with the final inferred table at the end); the verdict of each\n"
+              "# sweep in order")
     for name, paths in groups:
         sweeps = [read_sweep(p) for p in paths]
         every.append((name, sweeps))
         enabled, _, lines = tables(paths, sweeps)
+        passed = {kind: list(sizes) for kind, sizes in enabled.items()}
+        group_vetoes = {}
         if args.report:
             print(f"# {name}")
             print("\n".join(lines))
@@ -673,6 +723,18 @@ def main():
                 print("\n".join(veto_lines))
             notes.append(f"{name} pads: " + ", ".join(f"{f}: {os.path.basename(p)}" for f, p in families[name])
                          + f" ({len(group_vetoes)} sizes vetoed)")
+        if name in cuts:
+            for kind, smallest in cuts[name].items():
+                enabled[kind] = [n for n in enabled[kind] if smallest is not None and n >= smallest]
+            notes.append(f"{name} only: " + ", ".join(f"{kind} {'none' if v is None else f'from {v} points'}"
+                                                       for kind, v in sorted(cuts[name].items())))
+        if args.report and (name in families or name in cuts):
+            print(f"# {name}: final table, of the sizes that pass the rule")
+            for kind in sorted(passed):
+                for n in passed[kind]:
+                    why = ("on" if n in enabled[kind] else f"off  vetoed: {group_vetoes[(kind, n)]}"
+                           if (kind, n) in group_vetoes else "off  below --min-size")
+                    print(f"{kind:7} {n:8} {why}")
         out.append((name, paths, enabled))
         print(f"{name}: enabled {len(enabled['complex'])} complex, {len(enabled['real'])} real sizes")
     for name, sizes in keep.items():
@@ -686,7 +748,15 @@ def main():
         # a size judged without the group's sweeps is judged without its pads too
         if n in inferred[kind] and (kind, n) not in keep.get(name, ()):
             inferred[kind].remove(n)
-    print(f"inferred (every sweep): {len(inferred['complex'])} complex, {len(inferred['real'])} real sizes")
+    kept = sorted((kind, n, name) for name, sizes in keep.items() for kind, n in sizes)
+    if args.report and kept:
+        print("# inferred: sizes judged without a group's sweeps and pads (--keep-inferred)")
+        for kind, n, name in kept:
+            state = "in the inferred table" if n in inferred[kind] else "not in it (fails elsewhere)"
+            print(f"{kind:7} {n:8} without {name}: {state}")
+    print(f"inferred: {len(inferred['complex'])} complex, {len(inferred['real'])} real sizes"
+          + (f" (every sweep; {len(kept)} sizes judged without a group: "
+             + ", ".join(sorted(keep)) + ")" if kept else " (every sweep)"))
     if args.output:
         write_header(args.output, out, inferred, notes)
 
