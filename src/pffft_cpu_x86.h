@@ -365,10 +365,16 @@ pffft_x86_prefetch_passes(const pffft_x86_cpu_ops* ops, unsigned long long bytes
             passed on both measured Zen 3 models. Haswell-X takes only
             the complex sizes of its sweeps from 16384 points and no real
             ones: a transform run alone after other work pays the CPU's
-            AVX clock transition, a stall of about 15 us and then code
-            about 7% slower (3.10 to 2.90 GHz) for about 1 ms, which made
-            such a transform slower than the 4-lane code below that size,
-            although back to back 8 lanes won from complex 128 points.
+            AVX clock transition, which made such a transform slower
+            than the 4-lane code below that size, although back to back
+            8 lanes won from complex 128 points. On the Xeon any packed
+            FMA (at 128 bits as well) or 256-bit packed multiply, after a
+            stretch without one, stalled every core of the package for
+            about 10 us, then ran them at 2.90 instead of 3.10 GHz (6.5%
+            less work per unit of time) until 1.1 to 1.2 ms after the
+            last such instruction, then stalled them for about 10 us
+            again: one transform followed by 11.6 ms of scalar work took
+            about 100 us longer in all than with the 4-lane code.
   inferred  not measured; cores whose documented 256-bit FP datapaths are
             full width and that have no AVX frequency licences, so the
             per-element instruction saving should carry over: the sizes of

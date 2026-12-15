@@ -182,8 +182,19 @@ measured class (`src/pffft_cpu_x86.h`), at the sizes of that class's table in
 sweeps (GCC 16 and Clang 23, twice each) found 8 lanes faster back to back at
 complex sizes from 128 points and real ones from 384 to 9600 points. A
 transform run alone after other work, however, pays that CPU's AVX clock
-transition: a stall of about 15 µs, then code about 7% slower (the clock drops
-from 3.10 to 2.90 GHz) for about 1 ms. One complex transform of 2048 points
+transition. On the Xeon, any packed FMA (at 128 bits as well) or 256-bit packed
+multiply after a stretch without one stalled the cores of the package for about
+10 µs, ran them at 2.90 instead of 3.10 GHz (6.5% less work per unit of time)
+until 1.1 to 1.2 ms after the last such instruction, and stalled them for about
+10 µs again on the way back. Packed 128-bit multiplies without FMA, scalar FMA
+and 256-bit integer, load and store code did not set it off. (That host runs at
+its all-core turbo bins, with the deep idle states off; its one- and two-core
+bins are 3.6 and 3.3 GHz.) Most of the cost falls on the work after the
+transform, so how much of it a caller sees depends on how much work follows: one
+transform followed by 11.6 ms of scalar work took about 100 µs longer in all,
+transform and that work together, than with the 4-lane SSE code (8 lanes at
+complex 256 and 1024 points; the 4-lane FMA transforms below at complex 80 to
+2000). One complex transform of 2048 points
 followed by 10 µs of other work took 35.8 µs with 8 lanes and 15.8 µs with 4;
 from 16384 points 8 lanes won even so (72.2 against 80.7 µs). The Haswell-X
 table therefore holds only complex sizes from 16384 points (`wide_size_table.py
@@ -213,10 +224,22 @@ multiply-adds, which runs only after the CPU check of the 8-lane backend.
 `pffft_new_setup()` uses them for a 4-lane setup on a CPU with AVX2 and
 FMA from 512 bytes per array on (real 128, complex 64 points): at every
 larger size on Zen 3 desktop CPUs (Vermeer), and on other CPUs below 16
-KiB per array, where the SSE code would not prefetch. Over the transform
-modes and the 4-lane sizes from 512 bytes per array on, they took a median
-15% (up to 28%) off the transforms on a Ryzen 9 5950X and 9% (up to 19%)
-on a Xeon E5-2697 v3 (Haswell), with GCC 16 and Clang 23. Below that size
+KiB per array, where the SSE code would not prefetch, except on Haswell-X.
+Over the transform modes and the 4-lane sizes from 512 bytes per array on,
+they took a median 15% (up to 28%) off the transforms on a Ryzen 9 5950X
+and 9% (up to 19%) on a Xeon E5-2697 v3 (Haswell), back to back, with GCC
+16 and Clang 23. On Haswell-X (Intel family 6 model 3Fh) `pffft_new_setup()`
+does not use them by default: their fused multiply-adds set off the AVX clock
+transition described above: on the Xeon one transform followed by 11.6 ms of
+scalar work took about 100 µs longer in all than with the SSE code (complex 80
+to 2000 points), while back to back they saved 1 to 12% of the time of unordered
+forward transforms (GCC), so it took runs of about 300 (complex 2000 points) to
+2700 (complex 256) transforms back to back to make up for it. Where other code on
+the package keeps the AVX clock anyway, they saved 8.5 to 18% of that time. `target_compile_definitions(PFFFT PRIVATE
+PFFFT_V3_HASWELL_EP=1)` keeps them on Haswell-X; its default setups otherwise
+get the SSE code's accuracy. Broadwell and later Intel server parts use them as
+other CPUs do, unmeasured. A VEX-encoded copy without FMA, which would not set
+off the transition, is issue #11. Below 512 bytes per array
 the call into them cost about what they saved, and on the Xeon without
 prefetching they were 3 to 5% slower than the SSE code out of the caches;
 other CPUs were not measured. The choice is made per
@@ -227,7 +250,8 @@ those of the SSE code in the last bits, as those of the 8-lane backend do
 pooled relative RMS error was lower in every case, by 5% in the geometric
 mean), and within either code the schedules keep the guarantees above.
 `-DPFFFT_DISABLE_V3=ON`, `-DPFFFT_DISABLE_FMA=ON` and
-`-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` leave them out. A build whose own
+`-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` leave them out; the first two keep the
+8-lane backend, whose 256-bit multiplies set off Haswell-X's transition too. A build whose own
 flags for `src/pffft.c` enable FMA already (`-mfma` or an `-march` level
 with it, MSVC's `/arch:AVX2` and later) never uses them, as its native
 code is fused: `pffft.c` decides from its own predefined macros and does
@@ -271,7 +295,10 @@ and Wildcat Lake, Granite Rapids, Nova Lake, Diamond Rapids; `pffft_x86_ri_cpu()
 parts, the server and hybrid ones and Nova Lake and Diamond Rapids among
 them, are enabled without a measurement. Cores that split 256-bit
 operations in halves (Zen and Zen+, Hygon, Excavator, Intel's E-core-only
-parts) and other or unknown CPUs keep the SSE loop.
+parts) and other or unknown CPUs keep the SSE loop. The kernels run only in
+setups that use the 4-lane FMA transforms, so on Haswell-X, which does not
+use those by default, only in setups forced to them or in builds with
+`PFFFT_V3_HASWELL_EP=1`.
 `PFFFT_BACKEND_RI` and `PFFFT_BACKEND_NO_RI` force either: the same
 results within the 4-lane FMA transforms and one schedule, but
 `PFFFT_BACKEND_RI` also forces those transforms, whose last bits differ
