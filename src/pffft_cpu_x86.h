@@ -356,9 +356,19 @@ pffft_x86_prefetch_passes(const pffft_x86_cpu_ops* ops, unsigned long long bytes
             mode at the sizes of the class's own table, in each sweep
             behind it: Zen 3 desktop (Vermeer: Ryzen 9 5950X), Zen 3 server
             (Genesis, Chagall: EPYC 7763 on GitHub-hosted runners), Zen 4
-            (EPYC 9V74 on GitHub-hosted runners). The Zen 3 models that
-            were not measured (the Cezanne and Rembrandt APUs) use the
-            sizes that passed on both measured Zen 3 models.
+            (EPYC 9V74 on GitHub-hosted runners), Haswell-X (Intel family
+            6 model 3Fh, measured on a Xeon E5-2697 v3; the model also
+            covers the other Xeon E5 and E7 v3 parts and the Core i7-58xx
+            and 59xx, with 10 to 45 MiB of L3 instead of 35, which use the
+            same table unmeasured). The Zen 3 models that were not
+            measured (the Cezanne and Rembrandt APUs) use the sizes that
+            passed on both measured Zen 3 models. Haswell-X takes only
+            the complex sizes of its sweeps from 16384 points and no real
+            ones: a transform run alone after other work pays the CPU's
+            AVX clock transition, a stall of about 15 us and then code
+            about 7% slower (3.10 to 2.90 GHz) for about 1 ms, which made
+            such a transform slower than the 4-lane code below that size,
+            although back to back 8 lanes won from complex 128 points.
   inferred  not measured; cores whose documented 256-bit FP datapaths are
             full width and that have no AVX frequency licences, so the
             per-element instruction saving should carry over: the sizes of
@@ -367,8 +377,8 @@ pffft_x86_prefetch_passes(const pffft_x86_cpu_ops* ops, unsigned long long bytes
             fast 256-bit arithmetic, lane-crossing permutes or the caches
             are; this includes 128-bit datapaths (Zen, Zen+, Hygon,
             Excavator, Atom cores), hybrid parts (a thread may run on its
-            E-cores), Intel server parts, unknown models and future
-            families.
+            E-cores), the other Intel server parts, unknown models and
+            future families.
 
   Family/model ranges from LLVM llvm/lib/TargetParser/Host.cpp (main, 2026),
   cross-checked with AMD's family/model table and Linux intel-family.h.
@@ -379,6 +389,7 @@ pffft_x86_prefetch_passes(const pffft_x86_cpu_ops* ops, unsigned long long bytes
 #define PFFFT_X86_WIDE_ZEN4           3 /* measured */
 #define PFFFT_X86_WIDE_ZEN3_DESKTOP   4 /* measured */
 #define PFFFT_X86_WIDE_ZEN3_SERVER    5 /* measured */
+#define PFFFT_X86_WIDE_HASWELL_X      6 /* measured */
 #define PFFFT_X86_WIDE_IS_MEASURED(c) ((c) >= PFFFT_X86_WIDE_ZEN3)
 
 typedef struct {
@@ -470,6 +481,9 @@ pffft_x86_wide_class(const pffft_x86_cpu_id* id) {
             return PFFFT_X86_WIDE_INFERRED;
         }
     } else if (id->vendor == PFFFT_X86_VENDOR_INTEL && id->family == 6 && !id->hybrid) {
+        if (id->model == 0x3F) {
+            return PFFFT_X86_WIDE_HASWELL_X;
+        }
         if (pffft_x86_in_models(pffft_x86_intel_inferred, PFFFT_X86_COUNT(pffft_x86_intel_inferred), id->model)
             || pffft_x86_in_models(pffft_x86_intel_pcore_only, PFFFT_X86_COUNT(pffft_x86_intel_pcore_only),
                                    id->model)) {

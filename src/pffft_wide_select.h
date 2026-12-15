@@ -96,6 +96,10 @@ pffft_wide_default(int N, pffft_transform_t transform, int cls, unsigned long lo
         case PFFFT_X86_WIDE_ZEN4:
             return real ? pffft_wide_in_table(pffft_wide_zen4_real_sizes, PFFFT_WIDE_ZEN4_REAL_COUNT, N)
                         : pffft_wide_in_table(pffft_wide_zen4_complex_sizes, PFFFT_WIDE_ZEN4_COMPLEX_COUNT, N);
+        case PFFFT_X86_WIDE_HASWELL_X: /* large complex sizes only: pffft_cpu_x86.h */
+            return real
+                       ? pffft_wide_in_table(pffft_wide_haswell_x_real_sizes, PFFFT_WIDE_HASWELL_X_REAL_COUNT, N)
+                       : pffft_wide_in_table(pffft_wide_haswell_x_complex_sizes, PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT, N);
         case PFFFT_X86_WIDE_INFERRED:
             if (!l2_bytes || pffft_wide_working_set(N, transform) > l2_bytes) {
                 return 0;

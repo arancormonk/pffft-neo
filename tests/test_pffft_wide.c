@@ -321,6 +321,12 @@ test_probe(void) {
               && pffft_x86_wide_class(&id) == PFFFT_X86_WIDE_INFERRED,
           "probe: Skylake", r, (int)id.model);
 
+    /* Xeon E5-2697 v3 (Haswell-EP, family 6 model 3Fh): measured, its own table */
+    f = fake(intel_vendor, 0x000306F2u, ECX_ALL, avx2, 0x7, 0xF);
+    r = probe(&f, 1, &id);
+    check(r == 1 && id.model == 0x3F && pffft_x86_wide_class(&id) == PFFFT_X86_WIDE_HASWELL_X, "probe: Haswell-X", r,
+          (int)id.model);
+
     /* missing prerequisites: no XGETBV, no out-of-range leaf */
     f = fake(amd_vendor, 0x00A20F10u, ECX_ALL & ~PFFFT_X86_ECX1_OSXSAVE, avx2, 0x7, 0x10);
     r = probe(&f, 1, &id);
@@ -384,6 +390,7 @@ test_classes(void) {
         Z4 = PFFFT_X86_WIDE_ZEN4,
         ZS = PFFFT_X86_WIDE_ZEN3_SERVER,
         ZD = PFFFT_X86_WIDE_ZEN3_DESKTOP,
+        H = PFFFT_X86_WIDE_HASWELL_X,
     };
 
     static const struct {
@@ -475,9 +482,9 @@ test_classes(void) {
     };
     /* server, Atom-only, always-hybrid, Xeon Phi, neighbours of the listed models */
     static const unsigned char intel_off[] = {
-        0x3F, 0x4F, 0x56, 0x55, 0x6A, 0x6C, 0x8F, 0xCF, 0xAD, 0xAE, 0xBE, 0xAF, 0xB6, 0xDD, 0x57, 0x85,
-        0x9A, 0xBA, 0xAA, 0xAC, 0xB5, 0xC5, 0xC6, 0xBD, 0xCC, 0xD5, 0x3B, 0x3E, 0x44, 0x48, 0x4D, 0x5D,
-        0x5F, 0x65, 0x67, 0x7C, 0x7F, 0x8B, 0x9D, 0x9F, 0xA4, 0xA8, 0x96, 0x98, 0xB8, 0xC0,
+        0x4F, 0x56, 0x55, 0x6A, 0x6C, 0x8F, 0xCF, 0xAD, 0xAE, 0xBE, 0xAF, 0xB6, 0xDD, 0x57, 0x85,
+        0x9A, 0xBA, 0xAA, 0xAC, 0xB5, 0xC5, 0xC6, 0xBD, 0xCC, 0xD5, 0x3B, 0x3E, 0x44, 0x48, 0x4D,
+        0x5D, 0x5F, 0x65, 0x67, 0x7C, 0x7F, 0x8B, 0x9D, 0x9F, 0xA4, 0xA8, 0x96, 0x98, 0xB8, 0xC0,
     };
     static const unsigned char intel_pcore_only[] = {0x97, 0xB7, 0xBF};
     size_t k;
@@ -499,6 +506,12 @@ test_classes(void) {
               intel_pcore_only[k]);
         check(cls(PFFFT_X86_VENDOR_INTEL, 6, intel_pcore_only[k], 1) == O, "class: hybrid", 6, intel_pcore_only[k]);
     }
+    /* Haswell-X (3Fh): measured, in family 6 and without the hybrid bit only */
+    check(cls(PFFFT_X86_VENDOR_INTEL, 6, 0x3F, 0) == H, "class: Haswell-X", 6, 0x3F);
+    check(cls(PFFFT_X86_VENDOR_INTEL, 6, 0x3F, 1) == O, "class: Haswell-X, hybrid bit", 6, 0x3F);
+    check(cls(PFFFT_X86_VENDOR_INTEL, 0x13, 0x3F, 0) == O, "class: Intel family 13h, model 3Fh", 0x13, 0x3F);
+    check(cls(PFFFT_X86_VENDOR_OTHER, 6, 0x3F, 0) == O, "class: other vendor, Haswell-X numbers", 6, 0x3F);
+    check(cls(PFFFT_X86_VENDOR_AMD, 6, 0x3F, 0) == O, "class: AMD family 6, model 3Fh", 6, 0x3F);
     /* Intel families beyond 6 (Diamond Rapids 13h, Nova Lake 12h), Pentium 4, other vendors */
     check(cls(PFFFT_X86_VENDOR_INTEL, 0x13, 0x01, 0) == O, "class: Intel family 13h", 0x13, 1);
     check(cls(PFFFT_X86_VENDOR_INTEL, 0x12, 0x01, 0) == O, "class: Intel family 12h", 0x12, 1);
@@ -913,6 +926,10 @@ measured_table(int cls, int real, int* count) {
         *count = real ? PFFFT_WIDE_ZEN4_REAL_COUNT : PFFFT_WIDE_ZEN4_COMPLEX_COUNT;
         return real ? pffft_wide_zen4_real_sizes : pffft_wide_zen4_complex_sizes;
     }
+    if (cls == PFFFT_X86_WIDE_HASWELL_X) {
+        *count = real ? PFFFT_WIDE_HASWELL_X_REAL_COUNT : PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT;
+        return real ? pffft_wide_haswell_x_real_sizes : pffft_wide_haswell_x_complex_sizes;
+    }
     *count = 0;
     return NULL;
 }
@@ -926,20 +943,25 @@ test_select_rule(void) {
         Z4 = PFFFT_X86_WIDE_ZEN4,
         ZS = PFFFT_X86_WIDE_ZEN3_SERVER,
         ZD = PFFFT_X86_WIDE_ZEN3_DESKTOP,
+        H = PFFFT_X86_WIDE_HASWELL_X,
     };
 
     int t, i, measured_only = 0, inferred_checked = 0, limited = 0, zen4_differs = 0;
     int desktop_only = 0, server_only = 0;
     for (t = 0; t < 2; ++t) {
         const pffft_transform_t type = t ? PFFFT_REAL : PFFFT_COMPLEX;
-        int mc, zc, dc, sc;
+        int mc, zc, dc, sc, hc;
         const int *mt = measured_table(M, t, &mc), *zt = measured_table(Z4, t, &zc);
         const int *dt = measured_table(ZD, t, &dc), *st = measured_table(ZS, t, &sc);
+        const int* ht = measured_table(H, t, &hc);
         const int* it = t ? pffft_wide_inferred_real_sizes : pffft_wide_inferred_complex_sizes;
         const int ic = t ? PFFFT_WIDE_INFERRED_REAL_COUNT : PFFFT_WIDE_INFERRED_COMPLEX_COUNT;
         /* every table's entries and the size after the largest of them */
         const int top =
-            lookup_top(it, ic, lookup_top(mt, mc, lookup_top(zt, zc, lookup_top(dt, dc, lookup_top(st, sc, 1 << 20)))))
+            lookup_top(
+                it, ic,
+                lookup_top(mt, mc,
+                           lookup_top(zt, zc, lookup_top(dt, dc, lookup_top(st, sc, lookup_top(ht, hc, 1 << 20))))))
             + 64;
         int N;
         for (i = 0; i < zc; ++i) {
@@ -958,6 +980,12 @@ test_select_rule(void) {
             check(wide_eligible(st[i], type), "select: Zen 3 server entry the backend cannot handle", st[i], t);
             if (i) {
                 check(st[i] > st[i - 1], "select: Zen 3 server table not increasing", st[i], t);
+            }
+        }
+        for (i = 0; i < hc; ++i) {
+            check(wide_eligible(ht[i], type), "select: Haswell-X entry the backend cannot handle", ht[i], t);
+            if (i) {
+                check(ht[i] > ht[i - 1], "select: Haswell-X table not increasing", ht[i], t);
             }
         }
         /* the sizes for unmeasured Zen 3 models passed on both measured ones */
@@ -983,6 +1011,7 @@ test_select_rule(void) {
             check(pffft_wide_default(N, type, Z4, 0) == in_table(zt, zc, N), "select: Zen 4", N, t);
             check(pffft_wide_default(N, type, ZD, 0) == in_table(dt, dc, N), "select: Zen 3 desktop", N, t);
             check(pffft_wide_default(N, type, ZS, 0) == in_table(st, sc, N), "select: Zen 3 server", N, t);
+            check(pffft_wide_default(N, type, H, 0) == in_table(ht, hc, N), "select: Haswell-X", N, t);
             if (in_table(dt, dc, N) && !in_table(st, sc, N)) {
                 ++desktop_only;
             }
@@ -1013,6 +1042,21 @@ test_select_rule(void) {
     check(measured_only > 0 && inferred_checked > 0 && limited > 0 && zen4_differs > 0, "select: distinguishing cases",
           measured_only, limited);
     check(desktop_only > 0 && server_only > 0, "select: Zen 3 models' tables differ", desktop_only, server_only);
+    /* the Haswell-X table as decided, not as generated: complex sizes from
+       16384 points only (wide_size_table.py --min-size haswell_x
+       complex=16384 real=none), 124 of them from 20480 to 1920000 */
+    check(PFFFT_WIDE_HASWELL_X_REAL_COUNT == 0, "select: Haswell-X real sizes", PFFFT_WIDE_HASWELL_X_REAL_COUNT, 0);
+    check(PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT == 124 && pffft_wide_haswell_x_complex_sizes[0] == 20480
+              && pffft_wide_haswell_x_complex_sizes[PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT - 1] == 1920000,
+          "select: Haswell-X complex table", PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT, pffft_wide_haswell_x_complex_sizes[0]);
+    for (i = 64; i < 16384; i += 64) {
+        check(!pffft_wide_default(i, PFFFT_COMPLEX, PFFFT_X86_WIDE_HASWELL_X, 0), "select: Haswell-X below the cut", i,
+              0);
+    }
+    check(!pffft_wide_default(19200, PFFFT_COMPLEX, PFFFT_X86_WIDE_HASWELL_X, 0)
+              && pffft_wide_default(20480, PFFFT_COMPLEX, PFFFT_X86_WIDE_HASWELL_X, 0)
+              && !pffft_wide_default(4096, PFFFT_REAL, PFFFT_X86_WIDE_HASWELL_X, 0),
+          "select: Haswell-X at the cut", 0, 0);
 }
 
 /* the plan of a forced 8-lane real setup, through pffft_internal_plan
@@ -1149,6 +1193,7 @@ this_cpu_class(unsigned long long* l2) {
            : c == PFFFT_X86_WIDE_ZEN4         ? "measured (zen4)"
            : c == PFFFT_X86_WIDE_ZEN3_DESKTOP ? "measured (zen3 desktop)"
            : c == PFFFT_X86_WIDE_ZEN3_SERVER  ? "measured (zen3 server)"
+           : c == PFFFT_X86_WIDE_HASWELL_X    ? "measured (haswell-x)"
            : c == PFFFT_X86_WIDE_INFERRED     ? "inferred"
                                               : "off");
 #if defined(PFFFT_WIDE_UNKNOWN_CPUS)
@@ -1818,6 +1863,85 @@ test_setup_probes(int have_wide) {
     check(!t_prefetch || prefetching > 0, "setup probes: prefetching setups", prefetching, 0);
     printf("setup probes: %d setups on the fake CPUs (%d prefetching); split by vendor checked at %d sizes\n", setups,
            prefetching, by_vendor);
+}
+
+/* A fake Haswell-X (Xeon E5 v3, 06_3F, 32 KiB L1d) through
+   pffft_new_setup()'s own path: 8 lanes by default exactly at the sizes of
+   its table, and at the other sizes the 4-lane setup the v3 and prefetch
+   rules make, as on other Intel CPUs. AUTO requests only where this CPU
+   runs the 8-lane backend (their setup code runs AVX2 there); the research
+   builds that change the table (PFFFT_WIDE_ALL_SIZES,
+   PFFFT_WIDE_UNKNOWN_CPUS) check only the native side. */
+static void
+test_haswell_x_setups(int have_wide) {
+    const unsigned avx2 = PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2;
+    fake_cpu f = fake(intel_vendor, 0x000306F2u, ECX_ALL, avx2, 0x7, 0xF);
+    int k, N, v3_built, fused, built, made, v3, pf, eight = 0, four = 0;
+    setup_probe r;
+    if (!pffft_internal_x86_probe()) {
+        printf("Haswell-X setups: this build reads no x86 CPU: skipped\n");
+        return;
+    }
+    v3_built = t_v3_unit_state(&fused, &built) && built && !fused;
+    cache_entry(f.leaf4[0], 1, 1, 8, 1, 64, 64);
+    cache_entry(f.leaf4[1], 2, 1, 8, 1, 64, 64);
+    cache_entry(f.leaf4[2], 3, 2, 8, 1, 64, 512);
+    f.n_leaf4 = 3;
+    for (k = 0; k < 2; ++k) {
+        const pffft_transform_t t = k ? PFFFT_COMPLEX : PFFFT_REAL;
+        int count;
+        const int* table = measured_table(PFFFT_X86_WIDE_HASWELL_X, k ? 0 : 1, &count);
+        /* every supported size up to 64 KiB per array, the table's first
+           and last entries, and the supported sizes just below and above
+           the first (the table may start above 64 KiB per array); emulated,
+           only the sizes up to 64 KiB per array */
+        int below = 0, above = 0;
+        for (N = 64; count > 0 && N < table[0]; N += 64) {
+            below = wide_eligible(N, t) ? N : below;
+        }
+        for (N = count > 0 ? table[0] + 64 : 0; count > 0 && !above && N <= PFFFT_MAX_N; N += 64) {
+            above = wide_eligible(N, t) ? N : 0;
+        }
+        for (N = 64; N <= (k ? 8192 : 16384) || (count > 0 && N <= table[count - 1]); N += 64) {
+            if (!wide_eligible(N, t)
+                || (N > (k ? 8192 : 16384)
+                    && (t_emulated || (N != table[0] && N != table[count - 1] && N != below && N != above)))) {
+                continue;
+            }
+            r = setup_reads(have_wide, &f, N, t, PFFFT_BACKEND_NATIVE);
+            native_decisions(&f, N, t, PFFFT_BACKEND_NATIVE, v3_built, &made, &v3, &pf);
+            check(r.made && r.lanes == 4 && r.v3 == v3 && r.pf == (pf && r.df <= 0),
+                  "Haswell-X: the 4-lane setup the rules make", N, k);
+#if !defined(PFFFT_WIDE_ALL_SIZES) && !defined(PFFFT_WIDE_UNKNOWN_CPUS)
+            if (have_wide && !t_emulated) {
+                const int in = in_table(table, count, N);
+                r = setup_reads(have_wide, &f, N, t, PFFFT_BACKEND_AUTO);
+                check(r.made && r.lanes == (in ? 8 : 4), "Haswell-X: 8 lanes by default at its table's sizes", N, k);
+                if (!in) {
+                    check(r.v3 == v3 && r.pf == (pf && r.df <= 0), "Haswell-X: default 4-lane setup", N, k);
+                }
+                eight += r.lanes == 8;
+                four += r.lanes == 4;
+            }
+#endif
+        }
+    }
+#if !defined(PFFFT_WIDE_ALL_SIZES) && !defined(PFFFT_WIDE_UNKNOWN_CPUS)
+    check(!have_wide || t_emulated || (eight > 0 && four > 0), "Haswell-X: both kinds of default setups", eight, four);
+    /* the cut itself, whatever the generated arrays say: 4 lanes below
+       complex 16384 points (a transform run alone pays the CPU's AVX clock
+       transition there) and for every real size */
+    if (have_wide && !t_emulated) {
+        r = setup_reads(have_wide, &f, 19200, PFFFT_COMPLEX, PFFFT_BACKEND_AUTO);
+        check(r.made && r.lanes == 4, "Haswell-X: complex 19200 by default on 4 lanes", r.lanes, 0);
+        r = setup_reads(have_wide, &f, 20480, PFFFT_COMPLEX, PFFFT_BACKEND_AUTO);
+        check(r.made && r.lanes == 8, "Haswell-X: complex 20480 by default on 8 lanes", r.lanes, 0);
+        r = setup_reads(have_wide, &f, 4096, PFFFT_REAL, PFFFT_BACKEND_AUTO);
+        check(r.made && r.lanes == 4, "Haswell-X: real 4096 by default on 4 lanes", r.lanes, 0);
+    }
+#endif
+    check(!f.bad, "Haswell-X: only valid leaves", 0, 0);
+    printf("Haswell-X setups: %d with 8 lanes, %d with 4 lanes by default\n", eight, four);
 }
 
 /* ---------------- depth-first thresholds ---------------- */
@@ -2660,6 +2784,7 @@ main(int argc, char** argv) {
     test_v3_setup();
     test_v3_unit(have_wide);
     test_setup_probes(have_wide);
+    test_haswell_x_setups(have_wide);
     test_df_thresholds(have_wide);
     test_split_limits(have_wide);
     if (have_wide) {

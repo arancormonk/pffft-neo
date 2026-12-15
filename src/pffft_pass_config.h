@@ -175,7 +175,8 @@
    so the value is an extrapolation for them.
 
    PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE: the same with 8 lanes, on every CPU
-   that runs them (by default only measured AMD ones, pffft_wide_select.h).
+   that runs them (by default the measured AMD and Haswell-X ones,
+   pffft_wide_select.h); measured on Zen 3 only.
    On Zen 3 depth first took 7 to 10% less time from 32 KiB to 2 MiB, every
    mode less, 0.5 to 3% less at 4 and 8 MiB, and 14% more at
    16 KiB; at 3 * 2^k 4 to 7% less from 96 KiB to 1.5 MiB, 1% more at 6

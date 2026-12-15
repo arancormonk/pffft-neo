@@ -16,6 +16,30 @@
      runner-zen3-epyc7763-6.csv.gz, runner-zen3-epyc7763-7.csv.gz
    zen4: runner-zen4-epyc9v74-1.csv.gz, runner-zen4-epyc9v74-2.csv.gz,
      runner-zen4-epyc9v74-3.csv.gz
+   haswell_x: gcc-a.csv.gz, gcc-b.csv.gz, clang-a.csv.gz, clang-b.csv.gz
+   haswell_x pads: gcc: pads-gcc.csv.gz, clang: pads-clang.csv.gz (7 sizes
+     vetoed)
+   haswell_x only: complex from 16384 points, real none
+   inferred without haswell_x: complex 128, complex 1280, complex 2880,
+     complex 5184, complex 6144, complex 8000, complex 10240, complex
+     10368, complex 12800, complex 14400, complex 15552, complex 16000,
+     complex 17280, complex 18432, complex 19200, complex 20480, complex
+     20736, complex 23040, complex 24576, complex 25920, complex 27648,
+     complex 28800, complex 30720, complex 31104, complex 32000, complex
+     34560, complex 36864, complex 38400, complex 40000, complex 40960,
+     complex 43200, complex 46080, complex 51200, complex 55296, complex
+     76800, complex 122880, complex 153600, complex 200000, complex
+     204800, complex 256000, complex 320000, complex 400000, complex
+     768000, complex 1024000, real 384, real 512, real 1920, real 5120,
+     real 5760, real 6144, real 6400, real 6912, real 7680, real 8192,
+     real 9216, real 9600, real 10240, real 10368, real 11520, real 12288,
+     real 12800, real 13824, real 15360, real 16000, real 16384, real
+     17280, real 18432, real 19200, real 20736, real 23040, real 24576,
+     real 25600, real 27648, real 28800, real 30720, real 31104, real
+     32000, real 32768, real 34560, real 38400, real 40960, real 41472,
+     real 46080, real 48000, real 51200, real 51840, real 57600, real
+     62208, real 64000, real 65536, real 69120, real 76800, real 81920,
+     real 86400, real 122880, real 131072
 
    Sizes at which pffft_new_setup() uses the 8-lane AVX2 backend on
    each measured CPU group of pffft_x86_wide_class() (rule: 1.10x in
@@ -187,7 +211,29 @@ static const int pffft_wide_zen4_real_sizes[] = {
   1024000, 1036800, 1048576,
 };
 
-#define PFFFT_WIDE_INFERRED_COMPLEX_COUNT 81
+#define PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT 124
+static const int pffft_wide_haswell_x_complex_sizes[] = {
+  20480, 20736, 23040, 24000, 25600, 25920, 27648, 30720, 32000, 32768,
+  34560, 36864, 38400, 40000, 40960, 43200, 46080, 46656, 49152, 51200,
+  57600, 61440, 62208, 64000, 65536, 69120, 72000, 73728, 76800, 77760,
+  81920, 82944, 96000, 102400, 103680, 110592, 120000, 122880, 128000, 129600,
+  131072, 138240, 139968, 147456, 153600, 160000, 163840, 165888, 172800, 184320,
+  186624, 192000, 196608, 200000, 204800, 216000, 230400, 233280, 245760, 248832,
+  256000, 262144, 288000, 307200, 311040, 320000, 327680, 331776, 345600, 360000,
+  368640, 384000, 388800, 409600, 414720, 419904, 442368, 460800, 480000, 491520,
+  512000, 518400, 524288, 552960, 559872, 576000, 589824, 600000, 614400, 640000,
+  648000, 655360, 691200, 699840, 737280, 746496, 768000, 786432, 800000, 819200,
+  864000, 921600, 933120, 960000, 983040, 995328, 1000000, 1024000, 1048576, 1080000,
+  1152000, 1166400, 1228800, 1244160, 1280000, 1310720, 1327104, 1440000, 1536000, 1555200,
+  1638400, 1658880, 1769472, 1920000,
+};
+
+#define PFFFT_WIDE_HASWELL_X_REAL_COUNT 0
+static const int pffft_wide_haswell_x_real_sizes[] = {
+  0,
+};
+
+#define PFFFT_WIDE_INFERRED_COMPLEX_COUNT 80
 static const int pffft_wide_inferred_complex_sizes[] = {
   128, 192, 256, 320, 384, 512, 576, 640, 768, 960,
   1024, 1152, 1280, 1536, 1600, 1728, 1920, 2048, 2304, 2560,
@@ -195,9 +241,8 @@ static const int pffft_wide_inferred_complex_sizes[] = {
   6144, 6400, 6912, 7680, 8000, 8192, 8640, 9216, 9600, 10240,
   10368, 11520, 12800, 14400, 15552, 16000, 17280, 18432, 19200, 20480,
   20736, 23040, 24576, 25600, 25920, 27648, 28800, 30720, 31104, 32000,
-  32768, 34560, 36864, 38400, 40000, 40960, 41472, 43200, 46080, 51200,
-  55296, 76800, 122880, 153600, 200000, 204800, 256000, 320000, 400000, 768000,
-  1024000,
+  32768, 34560, 36864, 38400, 40000, 40960, 43200, 46080, 51200, 55296,
+  76800, 122880, 153600, 200000, 204800, 256000, 320000, 400000, 768000, 1024000,
 };
 
 #define PFFFT_WIDE_INFERRED_REAL_COUNT 67

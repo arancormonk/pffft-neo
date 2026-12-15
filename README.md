@@ -175,6 +175,21 @@ on a Xeon E5-2697 v3 a comparison against it qualified real transforms of 6144
 to 20480 points (GCC 16) that took up to 27% longer with 8 lanes than with the
 default 4-lane code.
 
+By default `pffft_new_setup()` runs the 8-lane backend only on CPUs of a
+measured class (`src/pffft_cpu_x86.h`), at the sizes of that class's table in
+`src/pffft_wide_sizes.h`: Zen 3, Zen 4, and Haswell-X (Intel family 6 model
+3Fh: Xeon E5 and E7 v3, Core i7-58xx and 59xx). On a Xeon E5-2697 v3, four
+sweeps (GCC 16 and Clang 23, twice each) found 8 lanes faster back to back at
+complex sizes from 128 points and real ones from 384 to 9600 points. A
+transform run alone after other work, however, pays that CPU's AVX clock
+transition: a stall of about 15 µs, then code about 7% slower (the clock drops
+from 3.10 to 2.90 GHz) for about 1 ms. One complex transform of 2048 points
+followed by 10 µs of other work took 35.8 µs with 8 lanes and 15.8 µs with 4;
+from 16384 points 8 lanes won even so (72.2 against 80.7 µs). The Haswell-X
+table therefore holds only complex sizes from 16384 points (`wide_size_table.py
+--min-size`): 124 sizes from 20480 to 1920000 points. The other parts of that
+model use it unmeasured.
+
 Builds with the 8-lane backend (x86-64) also have transforms whose passes
 prefetch the lines they write, compiled in a translation unit of their own
 (`src/pffft_prefetch_tu.c`), so that the code of the other transforms stays
