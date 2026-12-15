@@ -399,6 +399,26 @@ ri_passes(const PFFFT_Setup* s) {
 #endif
 }
 
+/* whether setup s of backend d has the lanes, 4-lane FMA copy and
+   [re | im] kernels that d requests */
+static int
+setup_as_requested(const backend_def* d, const PFFFT_Setup* s, int lanes) {
+    const int v3 = v3_passes(s), ri = ri_passes(s);
+    if (d->wide == 0 && lanes != pffft_simd_size()) {
+        return 0;
+    }
+    if (d->wide == 1 && lanes != 8) {
+        return 0;
+    }
+    if (((d->backend & ARITH_V3) && !v3) || ((d->backend & ARITH_NO_V3) && v3)) {
+        return 0;
+    }
+    if (((d->backend & ARITH_RI) && !ri) || ((d->backend & ARITH_NO_RI) && ri)) {
+        return 0;
+    }
+    return 1;
+}
+
 /* the split levels of a setup, 0 with a library without the split
    schedule */
 static int
@@ -540,11 +560,7 @@ run_case(const options* opt, int cplx, int N) {
         }
         if (setups[b]) {
             const int lanes = pffft_setup_simd_size(setups[b]);
-            if ((backends[b].wide == 0 && lanes != pffft_simd_size()) || (backends[b].wide == 1 && lanes != 8)
-                || ((backends[b].backend & ARITH_V3) && !v3_passes(setups[b]))
-                || ((backends[b].backend & ARITH_NO_V3) && v3_passes(setups[b]))
-                || ((backends[b].backend & ARITH_RI) && !ri_passes(setups[b]))
-                || ((backends[b].backend & ARITH_NO_RI) && ri_passes(setups[b]))) {
+            if (!setup_as_requested(&backends[b], setups[b], lanes)) {
                 rows[b][0][0].checks |= CHECK_LANES;
             }
         }
