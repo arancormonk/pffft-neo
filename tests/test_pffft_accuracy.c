@@ -1610,15 +1610,27 @@ test_v3_ri_special(void) {
     return compared;
 }
 
+/* pffft_internal_v3_ri_pass(), which only the instrumented copy of
+   test_pffft_accuracy_v3ri has (T_V3_RI_HOOKS); NULL in the other targets
+   compiled from this file. Only this pointer differs between them: their
+   functions are the same, with the same calls, so that a tool that reads
+   the targets together sees one test_v3_ri_direct(), called from one
+   test_v3_ri(). */
+typedef int (*t_ri_pass_fn)(int ip, int l1, int form, const float* in, float* ri, float* loop);
 #if defined(T_V3_RI_HOOKS)
-/* one pass of the kernel and the 4-lane loop on x (pffft_internal_v3_ri_pass())
+static const t_ri_pass_fn t_v3_ri_pass = pffft_internal_v3_ri_pass;
+#else
+static const t_ri_pass_fn t_v3_ri_pass = NULL;
+#endif
+
+/* one pass of the kernel and the 4-lane loop on x (pass, t_v3_ri_pass)
    compared: 1 if the stored results are the same but for NaN sign and
    payload, with *finite set where every result is finite */
 static int
-ri_pass_same(int ip, int form, const float* x, float* r, float* o, int n, int* finite) {
+ri_pass_same(t_ri_pass_fn pass, int ip, int form, const float* x, float* r, float* o, int n, int* finite) {
     int k;
     *finite = 1;
-    (void)pffft_internal_v3_ri_pass(ip, 1, form, x, r, o);
+    (void)pass(ip, 1, form, x, r, o);
     for (k = 0; k < n; ++k) {
         if (canonical_bits(r[k]) != canonical_bits(o[k])) {
             return 0;
@@ -1640,14 +1652,21 @@ ri_pass_same(int ip, int form, const float* x, float* r, float* o, int n, int* f
    computes; there the results must be finite and the same, checked by
    name. Every path must also have cases whose results are all finite.
    Returns the cases compared, or -1 where the library has no such
-   entry. */
+   entry (t_v3_ri_pass NULL) or it runs no pass. */
 static int
 test_v3_ri_direct(void) {
     static const int radix[3] = {4, 8, 6};
-    const int saved = fegetround();
+    const t_ri_pass_fn pass = t_v3_ri_pass;
     float values[8];
-    float *x = alloc_buf(64), *r = alloc_buf(64), *o = alloc_buf(64);
-    int compared = 0, finite_total = 0, i, form, m, p, q, a, b, fin;
+    float *x, *r, *o;
+    int saved, compared = 0, finite_total = 0, i, form, m, p, q, a, b, fin;
+    if (!pass) {
+        return -1;
+    }
+    saved = fegetround();
+    x = alloc_buf(64);
+    r = alloc_buf(64);
+    o = alloc_buf(64);
     values[0] = -FLT_MAX;
     values[1] = FLT_MAX;
     values[2] = 1.0f;
@@ -1657,7 +1676,7 @@ test_v3_ri_direct(void) {
     values[6] = (float)INFINITY;
     values[7] = (float)NAN;
     memset(x, 0, 64 * sizeof(float));
-    if (pffft_internal_v3_ri_pass(4, 1, 0, x, r, o) < 0) {
+    if (pass(4, 1, 0, x, r, o) < 0) {
         compared = -1;
         goto done;
     }
@@ -1665,7 +1684,7 @@ test_v3_ri_direct(void) {
         const int ip = radix[i], n = 8 * ip;
         for (form = 0; form < 3; ++form) {
             int path_finite = 0, reported = 0;
-            if (pffft_internal_v3_ri_pass(ip, 1, form, x, r, o) == 0) {
+            if (pass(ip, 1, form, x, r, o) == 0) {
                 if (ip == 4 || t_terminal_radix8) {
                     printf("FAIL: [re | im] pass radix %d form %d: no kernel\n", ip, form);
                     ++num_failures;
@@ -1682,7 +1701,7 @@ test_v3_ri_direct(void) {
                             for (b = 0; b < 8; ++b) {
                                 x[p] = values[a];
                                 x[q] = values[b];
-                                if (!ri_pass_same(ip, form, x, r, o, n, &fin) && reported++ < 3) {
+                                if (!ri_pass_same(pass, ip, form, x, r, o, n, &fin) && reported++ < 3) {
                                     printf("FAIL: [re | im] pass radix %d form %d rounding %d: x[%d] = %g, x[%d] = "
                                            "%g\n",
                                            ip, form, m, p, (double)values[a], q, (double)values[b]);
@@ -1715,7 +1734,7 @@ test_v3_ri_direct(void) {
         int same;
         x[8] = -FLT_MAX;
         x[24] = 1.0f;
-        same = ri_pass_same(4, form, x, r, o, 32, &fin);
+        same = ri_pass_same(pass, 4, form, x, r, o, 32, &fin);
         (void)fesetround(saved);
         if (!same || !fin) {
             printf("FAIL: [re | im] pass radix 4 form %d, x1r = -FLT_MAX, x3r = 1, rounding upward: %s\n", form,
@@ -1734,8 +1753,6 @@ done:
     pffft_aligned_free(o);
     return compared;
 }
-
-#endif
 
 /* PFFFT_TEST_REQUIRE_V3=1: the build and the CPU must have the 4-lane FMA
    transforms */
@@ -1767,7 +1784,7 @@ test_v3_ri(int max_n) {
     };
     const int hooks = pffft_internal_v3_ri_hooks();
     const unsigned long long min_bytes = pffft_internal_v3_ri_min_bytes();
-    int compared = 0, special, N, s, i;
+    int compared = 0, special, direct, N, s, i;
     if (!pffft_internal_v3_available()) {
         PFFFT_Setup* none = pffft_internal_new_setup(1024, PFFFT_COMPLEX, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_RI);
         if (none) {
@@ -1820,9 +1837,11 @@ test_v3_ri(int max_n) {
     }
     g_backend = PFFFT_BACKEND_AUTO;
     special = test_v3_ri_special();
-#if defined(T_V3_RI_HOOKS)
-    (void)test_v3_ri_direct();
-#endif
+    direct = test_v3_ri_direct();
+    if (hooks && direct < 0) {
+        printf("FAIL: test_pffft_accuracy_v3ri does not run single [re | im] passes on its instrumented copy\n");
+        ++num_failures;
+    }
     printf("[re | im] kernels: compared %d setups and %d special cases (%s)\n", compared, special,
            hooks ? "counted" : "not counted");
     if (hooks) {
