@@ -701,6 +701,15 @@ pffft_internal_baseline_fma(void) {
 }
 
 int
+pffft_internal_v3_haswell_ep(void) {
+#if defined(PFFFT_V3_HASWELL_EP) && PFFFT_V3_HASWELL_EP
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+int
 pffft_internal_x86_probe(void) {
     return PFFFT_WIDE;
 }

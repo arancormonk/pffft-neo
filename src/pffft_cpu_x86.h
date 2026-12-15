@@ -505,8 +505,8 @@ pffft_x86_wide_class(const pffft_x86_cpu_id* id) {
   does not prefetch, and one that does not is as before.
 
   Measured against the SSE code on a Ryzen 9 5950X (Zen 3, Vermeer) and a
-  Xeon E5-2697 v3 (Haswell-EP): 3 to 20% faster from 512 bytes per array
-  on; below, the call into pffft_v3_tu.c costs about what FMA saves (with
+  Xeon E5-2697 v3 (Haswell-EP): 3 to 20% faster back to back from 512
+  bytes per array on; below, the call into pffft_v3_tu.c costs about what FMA saves (with
   GCC on the Xeon, unordered transforms of 96 real points took 0.7 to 2.5%
   longer, of 48 complex points up to 0.5%, and of 32 real or 16 and 32
   complex points up to 13%); on Haswell without prefetching they were 3 to
@@ -515,10 +515,18 @@ pffft_x86_wide_class(const pffft_x86_cpu_id* id) {
   size on the measured Zen 3 desktop class; elsewhere, the unmeasured CPUs
   included, below PFFFT_X86_V3_MAX_BYTES and where the SSE code would not
   prefetch by default (pffft_x86_prefetch_passes(), in builds that have the
-  prefetching passes: 'prefetch'). The class is the CPU's own (pffft_x86_wide_class()),
-  not the one the 8-lane research builds substitute
-  (PFFFT_WIDE_UNKNOWN_CPUS, PFFFT_WIDE_INFERRED). Below the minimum the CPU
-  is not read at all.
+  prefetching passes: 'prefetch'). Not on Haswell-X (Intel family 6 model
+  3Fh) unless the build defines PFFFT_V3_HASWELL_EP=1 ('haswell_ep'):
+  there one packed FMA, at 128 bits as well, switches the whole package
+  to its AVX clock (see the Haswell-X class above), so a transform run
+  alone after other work, with the 11.6 ms of scalar work after it, took
+  about 100 us longer in all than with the SSE code on the Xeon (complex
+  80 to 2000 points), mostly in that work, while back to back the copy
+  saved only 1 to 12% of the transform's time. Both tests read the CPU's
+  own numbers (Zen 3 desktop by pffft_x86_wide_class(), Haswell-X by
+  vendor, family and model, whatever the hybrid bit), never the class the
+  8-lane research builds substitute (PFFFT_WIDE_UNKNOWN_CPUS,
+  PFFFT_WIDE_INFERRED). Below the minimum the CPU is not read at all.
 */
 #if !defined(PFFFT_V3) || PFFFT_V3 /* the tests include this file without it */
 #ifndef PFFFT_X86_V3_MIN_BYTES
@@ -532,14 +540,24 @@ pffft_x86_wide_class(const pffft_x86_cpu_id* id) {
    true or false */
 static const unsigned long long pffft_x86_v3_min_bytes = (unsigned long long)(PFFFT_X86_V3_MIN_BYTES);
 static const unsigned long long pffft_x86_v3_max_bytes = (unsigned long long)(PFFFT_X86_V3_MAX_BYTES);
+#ifndef PFFFT_V3_HASWELL_EP
+#define PFFFT_V3_HASWELL_EP 0 /* 1: the copy on Haswell-X as on the other CPUs */
+#endif
+#if PFFFT_V3_HASWELL_EP
+static const int pffft_x86_v3_haswell_ep = 1;
+#else
+static const int pffft_x86_v3_haswell_ep = 0;
+#endif
 
-/* the rule with the thresholds given (the tests pass the library's:
-   pffft_internal_v3_limits()); *id (where not NULL) receives the CPU the
-   probe decoded wherever the result is 1, forced or not, for the
+/* the rule with the thresholds and the Haswell-X policy given (the tests
+   pass the library's: pffft_internal_v3_limits(),
+   pffft_internal_v3_haswell_ep()); *id (where not NULL) receives the CPU
+   the probe decoded wherever the result is 1, forced or not, for the
    decisions that follow it (pffft_x86_ri_cpu()) */
 static int
 pffft_x86_v3_select_within(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int real, int request, int prefetch,
-                           unsigned long long min_bytes, unsigned long long max_bytes, pffft_x86_cpu_id* id) {
+                           unsigned long long min_bytes, unsigned long long max_bytes, int haswell_ep,
+                           pffft_x86_cpu_id* id) {
     pffft_x86_cpu_id own;
     if (!id) {
         id = &own;
@@ -552,6 +570,11 @@ pffft_x86_v3_select_within(const pffft_x86_cpu_ops* ops, unsigned long long byte
     }
     if (request > 0 || pffft_x86_wide_class(id) == PFFFT_X86_WIDE_ZEN3_DESKTOP) {
         return 1;
+    }
+    /* Haswell-X by its numbers alone, whatever the hybrid bit says (the
+       8-lane classes also check that bit) */
+    if (!haswell_ep && id->vendor == PFFFT_X86_VENDOR_INTEL && id->family == 6 && id->model == 0x3F) {
+        return 0;
     }
     if (bytes >= max_bytes) {
         return 0;
@@ -570,7 +593,7 @@ static int
 pffft_x86_v3_select(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int real, int request, int prefetch,
                     pffft_x86_cpu_id* id) {
     return pffft_x86_v3_select_within(ops, bytes, real, request, prefetch, pffft_x86_v3_min_bytes,
-                                      pffft_x86_v3_max_bytes, id);
+                                      pffft_x86_v3_max_bytes, pffft_x86_v3_haswell_ep, id);
 }
 
 /*
@@ -593,7 +616,10 @@ pffft_x86_v3_select(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int 
   also run on their E-cores. Anything else is off: other vendors, unknown
   models, the E-core-only parts (Gracemont, Crestmont, Darkmont: 0xBE,
   0xAF, 0xB6, 0xDD) and Xeon Phi. Models from Linux
-  arch/x86/include/asm/intel-family.h (7.3).
+  arch/x86/include/asm/intel-family.h (7.3). Haswell-X (0x3F) stays
+  listed although the copy does not run there by default
+  (pffft_x86_v3_select_within()): a setup forced to the copy, or one of a
+  build with PFFFT_V3_HASWELL_EP=1, gets the kernels as on other big cores.
 */
 static const unsigned char pffft_x86_intel_big_cores[] = {
     0x3C, 0x3F, 0x45, 0x46,       /* Haswell */

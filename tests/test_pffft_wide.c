@@ -735,8 +735,11 @@ test_prefetch_rule(void) {
 
 /* the thresholds of the rule as the library was compiled with them
    (pffft_internal_v3_limits(), whatever definitions reached pffft.c),
-   else this file's (a library that does not use the copy); set by main */
+   else this file's (a library that does not use the copy), and its
+   Haswell-X policy (pffft_internal_v3_haswell_ep(), in every build); set
+   by main */
 static unsigned long long t_v3_lo = 0, t_v3_hi = 0;
+static int t_v3_haswell_ep = 0;
 
 static void
 t_v3_limits(void) {
@@ -744,12 +747,23 @@ t_v3_limits(void) {
         t_v3_lo = pffft_x86_v3_min_bytes;
         t_v3_hi = pffft_x86_v3_max_bytes;
     }
+    t_v3_haswell_ep = pffft_internal_v3_haswell_ep();
 }
 
-/* the rule with those thresholds */
+/* the rule with those thresholds and that policy */
 static int
 t_v3_select(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int real, int request, int prefetch) {
-    return pffft_x86_v3_select_within(ops, bytes, real, request, prefetch, t_v3_lo, t_v3_hi, NULL);
+    return pffft_x86_v3_select_within(ops, bytes, real, request, prefetch, t_v3_lo, t_v3_hi, t_v3_haswell_ep, NULL);
+}
+
+/* whether a 4-lane setup of 'bytes' per array uses the copy by default on
+   the fake Haswell-X of the tests (32 KiB L1d), worked out apart from the
+   rule: only where the library keeps the copy there
+   (PFFFT_V3_HASWELL_EP=1), within the thresholds, and, with the
+   prefetching passes, below half the L1d */
+static int
+t_haswell_x_v3(unsigned long long bytes, int prefetch) {
+    return t_v3_haswell_ep && bytes >= t_v3_lo && bytes < t_v3_hi && (!prefetch || bytes < 16384);
 }
 
 /* the rule on the fake CPU in a build with the prefetching passes: 1, 0,
@@ -830,6 +844,103 @@ test_v3_rule(void) {
     printf("4-lane FMA rule: from %llu bytes, other CPUs below %llu\n", lo, hi);
 }
 
+/* a fake Intel CPU with AVX2 and FMA and a 32 KiB L1d (leaf 4) */
+static fake_cpu
+fake_intel_l1d32(unsigned eax1) {
+    const unsigned avx2 = PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2;
+    fake_cpu f = fake(intel_vendor, eax1, ECX_ALL, avx2, 0x7, 0xF);
+    cache_entry(f.leaf4[0], 1, 1, 8, 1, 64, 64);
+    cache_entry(f.leaf4[1], 2, 1, 8, 1, 64, 64);
+    f.n_leaf4 = 2;
+    return f;
+}
+
+/* Haswell-X (Intel family 6 model 3Fh, Xeon E5/E7 v3): the copy only where
+   the library keeps it there (pffft_internal_v3_haswell_ep()), with or
+   without the prefetching passes, at the thresholds whatever they are;
+   forced as on any CPU. Other CPUs keep the rule: the same model number
+   under another vendor or family, Broadwell-EP (4Fh), Broadwell-DE (56h)
+   and Skylake-SP (55h). */
+static void
+test_v3_haswell_x(void) {
+    const unsigned long long lo = t_v3_lo, hi = t_v3_hi;
+    static const unsigned others[3] = {0x000406F1u, 0x00050661u, 0x00050654u};
+    unsigned long long sizes[3];
+    pffft_x86_cpu_id id;
+    fake_cpu f;
+    int n = 0, i, real, pf, k, r;
+    if (hi > lo) {
+        sizes[n++] = lo;
+        sizes[n++] = lo + (hi - lo) / 2;
+        sizes[n++] = hi - 1;
+    }
+    f = fake_intel_l1d32(0x000306F2u);
+    r = probe(&f, 1, &id);
+    check(r == 1 && id.vendor == PFFFT_X86_VENDOR_INTEL && id.family == 6 && id.model == 0x3F, "v3: Haswell-X decoded",
+          r, (int)id.model);
+    for (i = 0; i < n; ++i) {
+        for (real = 0; real < 2; ++real) {
+            for (pf = 0; pf < 2; ++pf) {
+                r = pf ? v3_of(&f, sizes[i], real, 0) : v3_without_pf_of(&f, sizes[i], real, 0);
+                check(r == t_haswell_x_v3(sizes[i], pf), "v3: Haswell-X by default", i, real * 2 + pf);
+            }
+        }
+    }
+    /* the hybrid bit (which no 3Fh part sets, and which keeps 3Fh out of
+       the 8-lane class) does not change it: such a CPU never prefetches,
+       so the thresholds alone where the copy is kept */
+    f.edx7 = PFFFT_X86_EDX7_HYBRID;
+    r = probe(&f, 1, &id);
+    check(r == 1 && id.hybrid && pffft_x86_wide_class(&id) != PFFFT_X86_WIDE_HASWELL_X, "v3: Haswell-X hybrid decoded",
+          r, id.hybrid);
+    for (i = 0; i < n; ++i) {
+        for (real = 0; real < 2; ++real) {
+            for (pf = 0; pf < 2; ++pf) {
+                r = pf ? v3_of(&f, sizes[i], real, 0) : v3_without_pf_of(&f, sizes[i], real, 0);
+                check(r == t_haswell_x_v3(sizes[i], 0), "v3: Haswell-X with the hybrid bit by default", i,
+                      real * 2 + pf);
+            }
+        }
+    }
+    check(v3_of(&f, lo, 1, 1) == 1, "v3: Haswell-X with the hybrid bit forced on", 0, 0);
+    f.edx7 = 0;
+    check(v3_of(&f, 32, 1, 1) == 1 && v3_of(&f, lo, 0, 1) == 1 && v3_without_pf_of(&f, lo, 1, 1) == 1,
+          "v3: Haswell-X forced on", 0, 0);
+    check(v3_of(&f, lo, 1, -1) == 0 && v3_without_pf_of(&f, lo, 0, -1) == 0, "v3: Haswell-X forced off", 0, 0);
+    check(!f.bad, "v3: Haswell-X, only valid leaves", 0, 0);
+    f.ecx1 &= ~PFFFT_X86_ECX1_FMA;
+    check(v3_of(&f, lo, 1, 1) == -1 && v3_of(&f, lo, 1, 0) == 0, "v3: Haswell-X without FMA", 0, 0);
+    f = fake_intel_l1d32(0x000306F2u);
+    f.xcr0 = 0x3;
+    check(v3_of(&f, lo, 1, 1) == -1 && v3_of(&f, lo, 1, 0) == 0, "v3: Haswell-X without YMM state", 0, 0);
+    /* the rule as on other CPUs: model 3Fh of family 15, model 3Fh of
+       another vendor, and the later Intel server models */
+    f = fake_intel_l1d32(0x00030FF2u);
+    r = probe(&f, 1, &id);
+    check(r == 1 && id.family == 15 && id.model == 0x3F, "v3: family 15 model 3Fh decoded", (int)id.family,
+          (int)id.model);
+    for (i = 0; i < n; ++i) {
+        check(v3_of(&f, sizes[i], 1, 0) == 1 && v3_without_pf_of(&f, sizes[i], 0, 0) == 1, "v3: family 15 model 3Fh", i,
+              0);
+    }
+    f = fake_intel_l1d32(0x000306F2u);
+    memcpy(f.vendor, amd_vendor, sizeof f.vendor);
+    for (i = 0; i < n; ++i) {
+        check(v3_of(&f, sizes[i], 1, 0) == 1, "v3: model 3Fh of another vendor", i, 0);
+    }
+    for (k = 0; k < 3; ++k) {
+        f = fake_intel_l1d32(others[k]);
+        for (i = 0; i < n; ++i) {
+            for (pf = 0; pf < 2; ++pf) {
+                r = pf ? v3_of(&f, sizes[i], 0, 0) : v3_without_pf_of(&f, sizes[i], 0, 0);
+                check(r == (!pf || sizes[i] < 16384), "v3: later Intel server models", k, i * 2 + pf);
+            }
+        }
+        check(!f.bad, "v3: later Intel server models, only valid leaves", k, 0);
+    }
+    printf("4-lane FMA rule on Haswell-X: %s\n", t_v3_haswell_ep ? "kept (PFFFT_V3_HASWELL_EP)" : "not by default");
+}
+
 /* the default thresholds (where this file's definitions keep them) and
    their interplay with prefetching, where the library has them */
 static void
@@ -846,11 +957,17 @@ test_v3_defaults(void) {
     {
         pffft_x86_cpu_ops ops = fake_ops(&f);
         unsigned long long bytes;
+        fake_cpu hsx = fake_intel_l1d32(0x000306F2u);
+        pffft_x86_cpu_ops hsx_ops = fake_ops(&hsx);
         for (bytes = 256; bytes <= 65536; bytes *= 2) {
             check(pffft_x86_v3_select(&ops, bytes, 1, 0, 1, NULL)
                       == pffft_x86_v3_select_within(&ops, bytes, 1, 0, 1, pffft_x86_v3_min_bytes,
-                                                    pffft_x86_v3_max_bytes, NULL),
+                                                    pffft_x86_v3_max_bytes, pffft_x86_v3_haswell_ep, NULL),
                   "v3: the header's rule", (int)bytes, 0);
+            check(pffft_x86_v3_select(&hsx_ops, bytes, 1, 0, 1, NULL)
+                      == pffft_x86_v3_select_within(&hsx_ops, bytes, 1, 0, 1, pffft_x86_v3_min_bytes,
+                                                    pffft_x86_v3_max_bytes, pffft_x86_v3_haswell_ep, NULL),
+                  "v3: the header's rule on Haswell-X", (int)bytes, 0);
         }
     }
     if (t_v3_lo != 512 || t_v3_hi != 16384) {
@@ -1901,6 +2018,13 @@ test_ri_setup(int have_wide) {
             /* complex 480: 3840 bytes per array */
             v3 =
                 used && (requests[k][2] == 1 || (requests[k][2] == 2 && t_v3_select(&ops, 3840, 0, 0, t_prefetch) > 0));
+            /* Haswell-X by default only where the library keeps the copy
+               there (PFFFT_V3_HASWELL_EP=1), worked out apart from the rule;
+               forced, it gets the copy and, from pffft_x86_ri_cpu(), the
+               kernels */
+            check(!(cpus[i].intel && cpus[i].model == 0x3F && requests[k][2] == 2)
+                      || v3 == (used && t_haswell_x_v3(3840, t_prefetch)),
+                  "ri setup: Haswell-X by the library's policy", i, k);
             const int ri = v3 && !(flags & PFFFT_BACKEND_NO_RI) && (ri_req || cpus[i].ri);
             fake_cpu g = f;
             ops = fake_ops(&g);
@@ -2223,6 +2347,9 @@ test_haswell_x_setups(int have_wide) {
             native_decisions(&f, N, t, PFFFT_BACKEND_NATIVE, v3_built, &made, &v3, &pf);
             check(r.made && r.lanes == 4 && r.v3 == v3 && r.pf == (pf && r.df <= 0),
                   "Haswell-X: the 4-lane setup the rules make", N, k);
+            /* the copy, worked out apart from the rule */
+            check(v3 == (v3_built && t_haswell_x_v3((k ? 8ull : 4ull) * (unsigned long long)N, t_prefetch)),
+                  "Haswell-X: the 4-lane FMA copy only where the library keeps it", N, k);
 #if !defined(PFFFT_WIDE_ALL_SIZES) && !defined(PFFFT_WIDE_UNKNOWN_CPUS)
             if (have_wide && !t_emulated) {
                 const int in = in_table(table, count, N);
@@ -2251,6 +2378,14 @@ test_haswell_x_setups(int have_wide) {
         check(r.made && r.lanes == 4, "Haswell-X: real 4096 by default on 4 lanes", r.lanes, 0);
     }
 #endif
+    /* end to end: real 1024 (4096 bytes per array) by default, and forced
+       to the copy (NULL where the build has none to run) */
+    r = setup_reads(have_wide, &f, 1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE);
+    check(r.made && r.lanes == 4 && r.v3 == (v3_built && t_haswell_x_v3(4096, t_prefetch)),
+          "Haswell-X: real 1024 by default", r.v3, r.lanes);
+    r = setup_reads(have_wide, &f, 1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3);
+    check(v3_built ? (r.made && r.lanes == 4 && r.v3) : !r.made, "Haswell-X: real 1024 forced to the copy", r.made,
+          r.v3);
     check(!f.bad, "Haswell-X: only valid leaves", 0, 0);
     printf("Haswell-X setups: %d with 8 lanes, %d with 4 lanes by default\n", eight, four);
 }
@@ -3149,6 +3284,7 @@ main(int argc, char** argv) {
     test_l2();
     test_prefetch_rule();
     test_v3_rule();
+    test_v3_haswell_x();
     test_v3_defaults();
     test_v3_cache();
     test_ri_classes();

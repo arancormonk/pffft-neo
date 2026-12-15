@@ -25,6 +25,7 @@ target_compile_definitions(
         "PFFFT_X86_V3_MIN_BYTES=UINT64_C(512)"
         PFFFT_X86_V3_MAX_BYTES=ULLONG_MAX
         PFFFT_V3_RI_MIN_BYTES=768
+        PFFFT_V3_HASWELL_EP=1
         T_PARENT_PRIVATE_DEFINITION=1
 )
 foreach(

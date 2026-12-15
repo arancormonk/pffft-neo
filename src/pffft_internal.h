@@ -194,6 +194,11 @@ PFFFT_EXPORT int pffft_internal_v3_unit_built(void);
    pffft.c was compiled with them, and 1, where pffft.c uses the copy;
    else 0, and 0 for both */
 PFFFT_EXPORT int pffft_internal_v3_limits(unsigned long long* min_bytes, unsigned long long* max_bytes);
+/* 1 if pffft.c was compiled with PFFFT_V3_HASWELL_EP=1, which keeps the
+   4-lane FMA copy on Haswell-X (Intel family 6 model 3Fh) as on other
+   CPUs, else 0: the policy pffft_x86_v3_select() applies there, in every
+   build, whether or not it has the copy */
+PFFFT_EXPORT int pffft_internal_v3_haswell_ep(void);
 /* 1 if pffft.c's own flags enable FMA on x86 (its native code is fused, so
    it never uses the 4-lane FMA copy, which the build still has), as its
    compiler predefines it (PFFFT_X86_HAVE_FMA) */
