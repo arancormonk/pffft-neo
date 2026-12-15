@@ -664,7 +664,14 @@ def jump_table_dispatch(f, i, incoming=None):
     can reach f's code, also from other functions) into the sequence after
     its first instruction. A 32-bit bounds check of a 64-bit index needs an extension
     after it or a 32-bit write of the index (which clears the upper half)
-    before it, in the same straight line."""
+    before it, in the same straight line.
+
+    Not proven: MSVC's unoptimized (/Od) dispatch, which keeps the index in
+    a stack slot (cmpl $N, D(%rsp); ja; movslq D(%rsp), %rax). A linked
+    image's audit then keeps all of the function, the table after its code
+    among it, and audits the table's bytes as reachable instructions: where
+    they decode to a finding, the audit fails
+    (tests/isa_audit/decode_table_stack_index.S)."""
     jmp = f.insns[i]
     t = jmp.ops.lstrip("*").strip()
     if not (is_jump(jmp) and indirect(jmp) and reg_bits(t) == 64):
@@ -952,7 +959,10 @@ def prune_unreachable(funcs, ctx, redecode=None):
     seeing the branches of everything decoded so far, until nothing new is
     decoded. Reachable instructions that overlap, and reachable bytes that
     are no instruction, are findings. An indirect jump that is not a proven
-    table keeps all of its function."""
+    table keeps all of its function. A limit: MSVC /Od jump tables, whose
+    index is in a stack slot, are not proven (jump_table_dispatch()), so
+    the bytes of such a table count as reachable code and fail the audit
+    wherever they decode to a finding."""
     import bisect
     decoded = {id(f): {i.addr: i for i in f.insns} for f in funcs}
     spans = sorted((f.addr, f.span_end(), k) for k, f in enumerate(funcs))

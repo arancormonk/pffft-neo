@@ -1022,6 +1022,9 @@ test_select_rule(void) {
                 ++zen4_differs;
             }
             check(pffft_wide_default(N, type, O, 1ull << 40) == 0, "select: off", N, t);
+            check(pffft_wide_default(N, type, -1, 1ull << 40) == 0
+                      && pffft_wide_default(N, type, 1000, 1ull << 40) == 0,
+                  "select: no class", N, t);
             check(pffft_wide_default(N, type, I, 0) == 0, "select: inferred, L2 unknown", N, t);
             check(pffft_wide_default(N, type, I, 1ull << 40) == in_i, "select: inferred, large L2", N, t);
             check(pffft_wide_default(N, type, I, ws) == in_i, "select: inferred, L2 = working set", N, t);

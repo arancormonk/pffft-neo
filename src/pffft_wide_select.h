@@ -76,38 +76,51 @@ pffft_wide_working_set(int N, pffft_transform_t transform) {
     return 4ull * (unsigned long long)N * (transform == PFFFT_REAL ? 4u : 8u);
 }
 
+/* the 8-lane size tables of a CPU class: real and complex sizes and their
+   counts */
+typedef struct {
+    const int* real_sizes;
+    const int* complex_sizes;
+    int real_count;
+    int complex_count;
+} pffft_wide_tables_t;
+
 /* nonzero if the 8-lane backend is the default at N for a CPU of class cls
-   (PFFFT_X86_WIDE_*) with an L2 of l2_bytes (0: unknown) */
+   (PFFFT_X86_WIDE_*) with an L2 of l2_bytes (0: unknown). The tables are
+   looked up by class, not chosen in a switch: MSVC without optimization
+   (/Od) compiles a switch of six or more dense cases to a jump table that
+   keeps its index in a stack slot, which the instruction audit cannot prove
+   (tests/check_isa_baseline.py), so the MSVC x64 Debug image audit fails on
+   the table's bytes. */
 static int
 pffft_wide_default(int N, pffft_transform_t transform, int cls, unsigned long long l2_bytes) {
+    static const pffft_wide_tables_t tables[] = {
+        [PFFFT_X86_WIDE_OFF] = {0, 0, 0, 0},
+        [PFFFT_X86_WIDE_INFERRED] = {pffft_wide_inferred_real_sizes, pffft_wide_inferred_complex_sizes,
+                                     PFFFT_WIDE_INFERRED_REAL_COUNT, PFFFT_WIDE_INFERRED_COMPLEX_COUNT},
+        [PFFFT_X86_WIDE_ZEN3] = {pffft_wide_zen3_real_sizes, pffft_wide_zen3_complex_sizes, PFFFT_WIDE_ZEN3_REAL_COUNT,
+                                 PFFFT_WIDE_ZEN3_COMPLEX_COUNT},
+        [PFFFT_X86_WIDE_ZEN4] = {pffft_wide_zen4_real_sizes, pffft_wide_zen4_complex_sizes, PFFFT_WIDE_ZEN4_REAL_COUNT,
+                                 PFFFT_WIDE_ZEN4_COMPLEX_COUNT},
+        [PFFFT_X86_WIDE_ZEN3_DESKTOP] = {pffft_wide_zen3_desktop_real_sizes, pffft_wide_zen3_desktop_complex_sizes,
+                                         PFFFT_WIDE_ZEN3_DESKTOP_REAL_COUNT, PFFFT_WIDE_ZEN3_DESKTOP_COMPLEX_COUNT},
+        [PFFFT_X86_WIDE_ZEN3_SERVER] = {pffft_wide_zen3_server_real_sizes, pffft_wide_zen3_server_complex_sizes,
+                                        PFFFT_WIDE_ZEN3_SERVER_REAL_COUNT, PFFFT_WIDE_ZEN3_SERVER_COMPLEX_COUNT},
+        /* large complex sizes only: pffft_cpu_x86.h */
+        [PFFFT_X86_WIDE_HASWELL_X] = {pffft_wide_haswell_x_real_sizes, pffft_wide_haswell_x_complex_sizes,
+                                      PFFFT_WIDE_HASWELL_X_REAL_COUNT, PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT},
+    };
     const int real = transform == PFFFT_REAL;
-    switch (cls) {
-        case PFFFT_X86_WIDE_ZEN3:
-            return real ? pffft_wide_in_table(pffft_wide_zen3_real_sizes, PFFFT_WIDE_ZEN3_REAL_COUNT, N)
-                        : pffft_wide_in_table(pffft_wide_zen3_complex_sizes, PFFFT_WIDE_ZEN3_COMPLEX_COUNT, N);
-        case PFFFT_X86_WIDE_ZEN3_DESKTOP:
-            return real ? pffft_wide_in_table(pffft_wide_zen3_desktop_real_sizes, PFFFT_WIDE_ZEN3_DESKTOP_REAL_COUNT, N)
-                        : pffft_wide_in_table(pffft_wide_zen3_desktop_complex_sizes,
-                                              PFFFT_WIDE_ZEN3_DESKTOP_COMPLEX_COUNT, N);
-        case PFFFT_X86_WIDE_ZEN3_SERVER:
-            return real ? pffft_wide_in_table(pffft_wide_zen3_server_real_sizes, PFFFT_WIDE_ZEN3_SERVER_REAL_COUNT, N)
-                        : pffft_wide_in_table(pffft_wide_zen3_server_complex_sizes,
-                                              PFFFT_WIDE_ZEN3_SERVER_COMPLEX_COUNT, N);
-        case PFFFT_X86_WIDE_ZEN4:
-            return real ? pffft_wide_in_table(pffft_wide_zen4_real_sizes, PFFFT_WIDE_ZEN4_REAL_COUNT, N)
-                        : pffft_wide_in_table(pffft_wide_zen4_complex_sizes, PFFFT_WIDE_ZEN4_COMPLEX_COUNT, N);
-        case PFFFT_X86_WIDE_HASWELL_X: /* large complex sizes only: pffft_cpu_x86.h */
-            return real
-                       ? pffft_wide_in_table(pffft_wide_haswell_x_real_sizes, PFFFT_WIDE_HASWELL_X_REAL_COUNT, N)
-                       : pffft_wide_in_table(pffft_wide_haswell_x_complex_sizes, PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT, N);
-        case PFFFT_X86_WIDE_INFERRED:
-            if (!l2_bytes || pffft_wide_working_set(N, transform) > l2_bytes) {
-                return 0;
-            }
-            return real ? pffft_wide_in_table(pffft_wide_inferred_real_sizes, PFFFT_WIDE_INFERRED_REAL_COUNT, N)
-                        : pffft_wide_in_table(pffft_wide_inferred_complex_sizes, PFFFT_WIDE_INFERRED_COMPLEX_COUNT, N);
-        default: return 0;
+    const pffft_wide_tables_t* t;
+    if (cls < 0 || cls >= (int)(sizeof(tables) / sizeof(tables[0]))) {
+        return 0;
     }
+    if (cls == PFFFT_X86_WIDE_INFERRED && (!l2_bytes || pffft_wide_working_set(N, transform) > l2_bytes)) {
+        return 0;
+    }
+    t = &tables[cls];
+    return real ? pffft_wide_in_table(t->real_sizes, t->real_count, N)
+                : pffft_wide_in_table(t->complex_sizes, t->complex_count, N);
 }
 
 /* the smallest buffer, in bytes, for the depth-first schedule of a 4-lane
