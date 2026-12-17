@@ -60,6 +60,21 @@ if [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]; then
       --output-on-failure --no-tests=error
   done
 fi
+# The instruction audit under a parent project that turns on link-time
+# optimization through its compile options, which no CMake property shows:
+# the linker writes the library's code, so the linked program is audited,
+# whether the objects hold machine code too (fat) or not
+if [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]; then
+  for options in -flto "-flto;-ffat-lto-objects"; do
+    rm -rf build/parent-lto
+    cmake -S tests/parent_lto -B build/parent-lto -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc \
+      -DCMAKE_C_FLAGS=-march=x86-64 "-DT_LTO_OPTIONS=$options" > /dev/null
+    cmake --build build/parent-lto --parallel 4 --target test_pffft_wide > /dev/null
+    PFFFT_REQUIRE_ISA_AUDIT=1 ctest --test-dir build/parent-lto/pffft -R '^check_isa_baseline$' \
+      --verbose --no-tests=error | tee build/parent-lto/audit.log
+    grep -q 'test_pffft_wide: OK' build/parent-lto/audit.log
+  done
+fi
 # The line-store object: left out where CMake names an x86 processor,
 # built for an AArch64 one (the sources decide the rest)
 for processor in x86_64 x86-64 x86-64-v3 AMD64 i686 aarch64; do

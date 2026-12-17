@@ -48,10 +48,13 @@ PE/COFF) link with `--gc-sections` drops the marker, and the audit then
 fails with "no ISA marker". MSVC's 8-lane object of a build whose
 definitions leave that backend out (`PFFFT_DISABLE_WIDE` defined outside
 the CMake option, or a compiler older than the backend needs) holds a marker
-that says so; the audit skips it and requires no 8-lane function. GCC
-builds with `-finstrument-functions` pass; Clang then emits the intrinsics of
-`<immintrin.h>` as functions of their own, which fails the audit, so use
-`-finstrument-functions-after-inlining` with it. At -O2
+that says so; the audit skips it and requires no 8-lane function. With
+link-time optimization, however a project turns it on, the linker generates
+the library's code: the audit sees it in the objects and covers the linked
+`test_pffft_wide` too. GCC Release builds with `-finstrument-functions` pass;
+Clang then emits the intrinsics of `<immintrin.h>` as functions of their own,
+which fails the audit, so use `-finstrument-functions-after-inlining` with it.
+At -O2
 (RelWithDebInfo) the audit (as on main) can reject safe code (realigned
 frames indexed through a loop, local jump tables), so such builds fail it
 under `PFFFT_REQUIRE_ISA_AUDIT=1`. It has a

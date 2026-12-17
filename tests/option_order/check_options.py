@@ -29,6 +29,7 @@ TARGETS = (
     "test_struct_buffers_scalar4",
     "test_pffft_passes_float",
     "test_pffft_twiddles_strict",
+    "test_pffft_wide",
 )
 # the variant objects among them (a build has one at least)
 VARIANTS = ("pffft_prefetch_object", "pffft_lines_object", "pffft_v3_object", "pffft_wide_object")

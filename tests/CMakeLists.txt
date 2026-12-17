@@ -35,6 +35,18 @@ foreach(test IN ITEMS test_pffft_accuracy_float test_pffft_wide)
         PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
     )
 endforeach()
+# and, with GCC and Clang, test_pffft_wide with its options (and its include
+# directories, which a -include among them may need): with link-time
+# optimization the instruction audit covers this program (isa_audit.cmake),
+# whose own code then must be compiled for the library's instruction set,
+# not for a parent project's
+if(NOT MSVC)
+    pffft_library_options(test_pffft_wide)
+    target_include_directories(
+        test_pffft_wide
+        PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+    )
+endif()
 add_test(NAME test_pffft_simd_macros COMMAND test_pffft_float --test-simd)
 # the setups on fake CPUs as on a CPU without the 8-lane backend (whose
 # setup code a fake AVX2 CPU would run there): none with 8 lanes

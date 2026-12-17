@@ -40,3 +40,7 @@ add_compile_options(-march=x86-64)
 add_subdirectory(../.. pffft)
 # PFFFT compiles with -march=x86-64-v3 -march=x86-64: the second decides
 target_compile_options(PFFFT BEFORE PRIVATE -march=x86-64-v3)
+# a header forced on PFFFT, found in a directory of its own: the targets that
+# take its options need its include directories too, or do not compile
+target_compile_options(PFFFT PRIVATE -include forced.h)
+target_include_directories(PFFFT PRIVATE private)

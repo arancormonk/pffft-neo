@@ -78,6 +78,16 @@ the marker "pffft-v3-copy:built" (it compiled no copy) and without machine
 code (no section of code with bytes) it is skipped, as a unit of data only;
 otherwise it is audited as the others.
 
+--lto-image names a program linked with the library (GCC, Clang; the files are
+its archive), or with @FILE the file that holds its path. Where a member of the archive holds its code for link-time
+optimization (GCC's .gnu.lto_* sections, LLVM bitcode, LLVM's .llvm.lto
+section), the linker generates the program's code, whatever machine code the
+members hold too. The program is then audited as well, on its own: its own ISA
+record, and the functions of --require in it. The archive is audited as without
+the option, and must hold those functions too, where each of those members
+holds machine code (fat objects); else without the ones that do not. The
+records are checked in all of it. Without such a member the program is not read.
+
 The library records how its baseline code was compiled (src/pffft_common.c):
 the string "pffft-isa-x86-64:baseline" or "pffft-isa-x86-64:above-baseline"
 in its data, followed in the same string by ",fma=on" or ",fma=off" (whether
@@ -111,7 +121,7 @@ usage: check_isa_baseline.py [--objdump PATH] [--no-fma] [--no-transitions] [--w
                              --ltcg-objects FILE;...] [--require-if-v3 NAME,...]
                              [--v3-object FILE]... [--map-library FILE]
                              [--require-if-wide NAME,... --wide-object FILE]...
-                             [--require-wide] FILE...
+                             [--lto-image FILE|@FILE] [--require-wide] FILE...
        check_isa_baseline.py --self-test --cc CC [--cc-arg ARG]... [--objdump PATH]
                              [--linker LINK]
        (exit status 1 on findings or when a file holds no functions)
@@ -1076,6 +1086,7 @@ def decode_findings(funcs):
     return out
 
 
+ARCHIVE_MAGIC = b"!<arch>\n"
 IL_MAGIC = bytes.fromhex("38feb30ca5d9ab4dac9bd6b6222653c2")       # MSVC /GL (LLVM's ClGlObjMagic)
 BIGOBJ_MAGIC = bytes.fromhex("c7a1bad1eebaa94baf20faf66aa4dcb8")
 
@@ -1183,14 +1194,26 @@ def holds(files, marker):
     return False
 
 
-def has_code(objdump, path):
-    """whether the object has a section of code with bytes (objdump -h)"""
+def section_headers(objdump, path):
+    """(name, size, flags) of an object's sections (objdump -h)"""
     out = subprocess.run([objdump, "-h", "-w", path], check=True, stdout=subprocess.PIPE, text=True).stdout
-    for line in out.splitlines():
-        p = line.split()
-        if len(p) >= 7 and p[0].isdigit() and "CODE" in line and int(p[2], 16) > 0:
-            return True
-    return False
+    # index, name, size, VMA, LMA, file offset, alignment, flags
+    return [(m.group(1), int(m.group(2), 16), m.group(3)) for m in re.finditer(
+        r"^ *\d+ (.*?) +([0-9a-f]{8,})(?: +[0-9a-f]{8,}){3} +2\*\*\d+ *(.*)$", out, re.M)]
+
+
+def has_code(objdump, path):
+    """whether the object has a section of code with bytes"""
+    return any(size > 0 and "CODE" in flags for _, size, flags in section_headers(objdump, path))
+
+
+def holds_lto(objdump, path):
+    """whether the object holds its code for link-time optimization, from
+    which the linker generates the program's: LLVM bitcode, or a section of
+    GCC's (.gnu.lto_*) or LLVM's (.llvm.lto), with machine code beside it
+    (fat objects) or without"""
+    return object_kind(path) == "bitcode" or any(
+        name.startswith(".gnu.lto_") or name == ".llvm.lto" for name, _, _ in section_headers(objdump, path))
 
 
 def v3_object_without_copy(objdump, path):
@@ -1204,6 +1227,73 @@ def wide_object_disabled(objdump, path):
     that, and no machine code (data only); any other object, an empty one
     without the marker too, is not"""
     return set(record_values(path, W8_PREFIX)) == {"disabled"} and not has_code(objdump, path)
+
+
+def archive_members(path):
+    """(the members of an archive, in their order, as (name, contents, their
+    bytes in the archive), and its table of long names, as in the archive)"""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if data[:8] != ARCHIVE_MAGIC:
+        raise SystemExit(f"{path}: a thin archive, which does not hold its members: not supported")
+    members, table, long_names, at = [], b"", b"", 8
+    while at < len(data):
+        header = data[at:at + 60]
+        if len(header) != 60 or header[58:] != b"`\n":
+            raise SystemExit(f"{path}: an archive this audit cannot read")
+        name, size = header[:16].rstrip(b" "), int(header[48:58])
+        contents, end = data[at + 60:at + 60 + size], at + 60 + size + size % 2
+        raw, at = data[at:end], end
+        long_name = re.match(rb"/(\d+)", name)
+        if name[:1] == b"/" and not long_name:         # the table of long names, or one of symbols
+            if name == b"//":
+                table, long_names = raw, contents
+            continue
+        if long_name:
+            # ended by "/\n", or by a NUL (llvm-ar for COFF)
+            name = re.match(rb"[^\n\0]*", long_names[int(long_name.group(1)):]).group()
+        elif name[:3] == b"#1/":                       # BSD: the name before the contents
+            size = int(name[3:])
+            name, contents = contents[:size].rstrip(b"\0"), contents[size:]
+        if name not in (b"__.SYMDEF", b"__.SYMDEF SORTED", b"__.SYMDEF_64", b"__.SYMDEF_64 SORTED"):    # (BSD's symbols)
+            members.append((os.fsdecode(name[:-1] if name[-1:] == b"/" else name), contents, raw))
+    return members, table
+
+
+def lto_inputs(objdump, files, image, tmp):
+    """what is audited of a library (files: its archive) that an image is
+    linked with, where a member holds its code for link-time optimization,
+    from which the linker generates the image's: (the files, those of them
+    that each stand for the whole library), else None. The image is audited,
+    and the archive: as it is, where each of those members holds machine code
+    too, else a copy without those that do not, if any code is left in it
+    (objdump cannot read an archive with LLVM bitcode)"""
+    lto, rest = [], []
+    for path in files:
+        members, table = archive_members(path) if object_kind(path) == "archive" else ([(path, None, None)], b"")
+        kept = []
+        for name, contents, raw in members:
+            member = path
+            if raw is not None:
+                member = os.path.join(tmp, "member")
+                with open(member, "wb") as fh:
+                    fh.write(contents)
+            coded = object_kind(member) != "bitcode" and has_code(objdump, member)
+            if holds_lto(objdump, member):
+                lto.append(os.path.basename(name))
+                if not coded:
+                    continue
+            kept.append((raw, coded))
+        if len(kept) == len(members):
+            rest.append(path)
+        elif any(coded for _, coded in kept):
+            rest.append(os.path.join(tmp, f"{len(rest)}-{os.path.basename(path)}"))
+            with open(rest[-1], "wb") as fh:
+                fh.write(ARCHIVE_MAGIC + table + b"".join(raw for raw, _ in kept))
+    if not lto:
+        return None
+    print(f"link-time optimization ({', '.join(lto)}): auditing {os.path.basename(image)} as well")
+    return rest + [image], [p for p in rest if p in files] + [image]
 
 
 def library_objects(library):
@@ -1246,8 +1336,8 @@ def marker_status(markers, without_code, required=False):
 
 
 def object_kind(path):
-    """'il' (MSVC /GL), 'bitcode' (LLVM, also wrapped), 'bigobj' or 'other'
-    from a file's header"""
+    """'il' (MSVC /GL), 'bitcode' (LLVM, also wrapped), 'bigobj', 'archive' or
+    'other' from a file's header"""
     with open(path, "rb") as fh:
         head = fh.read(32)
     if head[:4] == b"\x00\x00\xff\xff" and len(head) >= 28:
@@ -1257,7 +1347,7 @@ def object_kind(path):
             return "bigobj"
     if head[:4] in (b"BC\xc0\xde", b"\xde\xc0\x17\x0b"):
         return "bitcode"
-    return "other"
+    return "archive" if head[:8] in (ARCHIVE_MAGIC, b"!<thin>\n") else "other"
 
 
 def tables(objdump, path):
@@ -1779,8 +1869,9 @@ def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=Non
     if any("bigobj" in f for f in formats) or object_kind(path) == "bigobj":
         raise SystemExit(f"{path}: /bigobj COFF objects are not supported")
     linked = "EXEC_P" in flags or "DYNAMIC" in flags
-    # a single COFF object (also one without relocations); archives hold several
-    coff_object = not linked and len(formats) == 1 and formats[0] in ("pe-x86-64", "coff-x86-64")
+    # a single COFF object (also one without relocations), not an archive
+    coff_object = not linked and len(formats) == 1 and formats[0] in ("pe-x86-64", "coff-x86-64") \
+        and object_kind(path) != "archive"
     findings = []
     if coff_object:
         coff, funcs, syms, secs, dead = parse_coff(objdump, path)
@@ -2117,6 +2208,7 @@ def self_test(objdump, cc, cc_args, allowed, linker=None):
                         print("ok   empty map: nothing audited (report() fails such a run)")
                     empty_map_checked = True
         status |= self_test_same_names(objdump, cc, cc_args, allowed, tmp, elf)
+        status |= self_test_archives(objdump, cc, cc_args, allowed, tmp)
         # pffft.c's marker of the copy (--require-if-v3): read from a file's
         # bytes
         for text, want in ((".asciz \"pffft-v3-copy:used\"", True), (".asciz \"pffft-v3-copy\"", False),
@@ -2130,6 +2222,10 @@ def self_test(objdump, cc, cc_args, allowed, linker=None):
         print("ok   4-lane FMA copy used marker")
         status |= self_test_v3_object(objdump, cc, cc_args, allowed, tmp)
         status |= self_test_wide_object(objdump, cc, cc_args, allowed, tmp)
+        if elf:
+            status |= self_test_lto(objdump, cc, cc_args, tmp)
+        else:
+            print("skip link-time optimization (not ELF)")
         status |= self_test_map_library()
         if linker and not elf:
             status |= self_test_map_images(objdump, cc, cc_args, linker, tmp)
@@ -2280,6 +2376,175 @@ def self_test_wide_object(objdump, cc, cc_args, allowed, tmp):
         ("--require-if-wide without --wide-object", [*need, lib], 2, None),
     )
     return status | audit_runs(objdump, runs, "8-lane object")
+
+
+def write_archive(path, objects, form="GNU"):
+    """an archive of the objects, their names in the table of long ones, each
+    ended as GNU ar does, or with a NUL ("COFF", llvm-ar's), or before the
+    contents ("BSD")"""
+    def member(name, contents):
+        return b"%-48s%-10d`\n" % (name, len(contents)) + contents + b"\n" * (len(contents) % 2)
+    table, members = b"", b""
+    for obj in objects:
+        name = os.fsencode(os.path.basename(obj))
+        with open(obj, "rb") as fh:
+            contents = fh.read()
+        if form == "BSD":
+            name += bytes(-len(name) % 8)
+            members += member(b"#1/%d" % len(name), name + contents)
+        else:
+            members += member(b"/%d" % len(table), contents)
+            table += name + (b"/\n" if form == "GNU" else b"\0")
+    with open(path, "wb") as fh:
+        fh.write(ARCHIVE_MAGIC + (member(b"__.SYMDEF", bytes(8)) if form == "BSD" else member(b"//", table)) + members)
+    return path
+
+
+def self_test_archives(objdump, cc, cc_args, allowed, tmp):
+    """archives: their members as written, and the audit of one with a single
+    member, which is that of the object; a thin one is refused"""
+    status = 0
+    d = os.path.join(tmp, "archives")
+    os.makedirs(d)
+    objects = []
+    for name in ("isa_bits_outside", "align_frame_ok"):
+        objects.append(os.path.join(d, f"__.SYMDEF_{name}.obj"))    # (not BSD's symbols)
+        subprocess.run([*cc, *cc_args, "-c", os.path.join(HERE, "isa_audit", name + ".S"), "-o", objects[-1]], check=True)
+    want = [(os.path.basename(o), open(o, "rb").read()) for o in objects]
+    for label in ("GNU", "COFF", "BSD"):
+        if [m[:2] for m in archive_members(write_archive(os.path.join(d, label + ".a"), objects, label))[0]] != want:
+            print(f"FAIL archive members, {label} names"); status = 1
+        else:
+            print(f"ok   archive members, {label} names")
+    one = [sorted((code, f.name) for code, f, _, _ in check_file(objdump, p, allowed)[1])
+           for p in (objects[0], write_archive(os.path.join(d, "one.a"), objects[:1]))]
+    if not one[0] or one[0] != one[1]:
+        print(f"FAIL an archive of one member: expected {one[0]}, got {one[1]}"); status = 1
+    else:
+        print(f"ok   an archive of one member: {one[1]}")
+    thin = os.path.join(d, "thin.a")
+    with open(thin, "wb") as fh:
+        fh.write(b"!<thin>\n")
+    return status | audit_runs(objdump, (("thin", ["--lto-image", thin, thin], 1, "a thin archive"),), "archives")
+
+
+def self_test_lto(objdump, cc, cc_args, tmp):
+    """--lto-image (ELF): archives of objects as the build's compiler writes
+    them with link-time optimization, without machine code (slim, or LLVM
+    bitcode) and with it (fat), each audited with programs linked from
+    ordinary objects, so that a program can differ from its library"""
+    d = os.path.join(tmp, "lto")
+    os.makedirs(d)
+    entries = "void pffft_new_setup(void) {}\nvoid pffft_transform(void) {}\n"
+    record = 'const char record[] __attribute__((used)) = "pffft-isa-x86-64:%s";\n'
+    avx = ("typedef float v8 __attribute__((vector_size(32)));\n"
+           '__attribute__((target("avx"))) void base_avx(float* p) {\n'
+           "    v8 v;\n    __builtin_memcpy(&v, p, 32);\n    v = v + v;\n    __builtin_memcpy(p, &v, 32);\n}\n")
+    sources = {
+        "library": entries + record % "baseline,fma=on",
+        "library with a finding": entries + record % "baseline,fma=on" + avx,
+        "no record": entries,
+        "no entries": "void other(void) {}\n" + record % "baseline,fma=on",
+        "above baseline": entries + record % "above-baseline,fma=on",
+        "a finding": avx,
+        "a finding in a section": avx.replace('target("avx")', 'target("avx"), section("extra 0")'),
+        "data": "const int data = 1;\n",
+        "data with another record": record % "baseline,fma=off",
+        "data with a malformed record": record % "baseline,fma=of",
+    }
+
+    def compile_(name, form, *flags):
+        src, obj = os.path.join(d, name + ".c"), os.path.join(d, f"{name} {form}.o")
+        with open(src, "w") as fh:
+            fh.write(sources[name])
+        r = subprocess.run([*cc, *cc_args, "-O2", "-fPIC", *flags, "-c", src, "-o", obj], capture_output=True, text=True)
+        return obj if r.returncode == 0 else None
+
+    def program(name, *objects):
+        path = os.path.join(d, name)
+        subprocess.run([*cc, *cc_args, "-shared", "-nostdlib", "-fno-lto", *objects, "-o", path], check=True)
+        return path
+
+    def archive(*objects):
+        return write_archive(os.path.join(d, f"lib{len(os.listdir(d))}.a"), objects)
+
+    def holds_data(obj):
+        # (not by holds_lto(), which the cases test)
+        with open(obj, "rb") as fh:
+            contents = fh.read()
+        return contents[:4] == b"BC\xc0\xde" or b".gnu.lto_" in contents or b".llvm.lto" in contents
+    plain = {name: compile_(name, "ordinary", "-fno-lto") for name in sources}
+    slim, slim_above = (compile_(name, "slim", "-flto", "-fno-fat-lto-objects") for name in ("library", "above baseline"))
+    if slim and (not holds_data(slim) or (object_kind(slim) != "bitcode" and has_code(objdump, slim))):
+        slim = None
+    good = program("good.so", plain["library"])
+    finding = program("finding.so", plain["library"], plain["a finding"])
+    norecord = program("norecord.so", plain["no record"])
+    noentries = program("noentries.so", plain["no entries"])
+    above = program("above.so", plain["above baseline"])
+    nothing = os.path.join(d, "none")
+    missing = "required functions not audited: pffft_new_setup, pffft_transform"
+    lib = archive(plain["library"])
+    cases = [
+        # without it, the archive alone as ever: the program is not read
+        ("ordinary objects, a program with a finding", finding, lib, 0, None),
+        ("ordinary objects, no program", nothing, lib, 0, None),
+    ]
+    if slim:
+        cases += [
+            # with it, the program on its own: its functions, record and entries
+            ("no machine code", good, archive(slim), 0, "good.so: OK"),
+            ("no machine code, a program with a finding", finding, archive(slim), 1, "isa: base_avx"),
+            ("no machine code, a program without the record", norecord, archive(slim), 1, "no ISA marker"),
+            ("no machine code, a program without the entries", noentries, archive(slim), 1, missing),
+            ("no machine code and a program above baseline", above, archive(slim_above), 77, "audit skipped"),
+            ("no machine code, no program", nothing, archive(slim), 1, nothing),
+            ("no machine code, an object for the program", plain["library"], archive(slim), 1, "not a linked program"),
+            ("no machine code, an archive with programs for the program", archive(good, plain["library"]), archive(slim), 1,
+             "not a linked program"),
+            # and every other member of the archive: its code and its records
+            ("a member with machine code", good, archive(slim, plain["no entries"]), 0, "good.so: OK"),
+            ("a member with the record, a program without it", norecord, archive(slim, plain["no entries"]), 1,
+             "no ISA marker"),
+            ("a member with a finding", good, archive(slim, plain["a finding"]), 1, "isa: base_avx"),
+            ("a member of data", good, archive(slim, plain["data"]), 0, "good.so: OK"),
+            ("a member of data with another record", good, archive(slim, plain["data with another record"]), 1,
+             "conflicting ISA records"),
+            ("a member of data with a malformed record", good, archive(slim, plain["data with a malformed record"]), 1,
+             "a malformed ISA record"),
+        ]
+    else:
+        print("skip link-time optimization objects without machine code (the compiler writes none)")
+    if slim and plain["a finding in a section"]:   # (GCC does not quote the name)
+        cases.append(("a member with a finding, in a section whose name has a blank", good,
+                      archive(slim, plain["a finding in a section"]), 1, "isa: base_avx"))
+    fat = {name: compile_(name, "fat", "-flto", "-ffat-lto-objects")
+           for name in ("library", "library with a finding", "no record", "no entries", "above baseline")}
+    if all(obj and object_kind(obj) != "bitcode" and holds_data(obj) and has_code(objdump, obj) for obj in fat.values()):
+        f = archive(fat["library"])
+        cases += [
+            ("machine code too", good, f, 0, "good.so: OK"),
+            ("machine code too, a program with a finding", finding, f, 1, "isa: base_avx"),
+            ("machine code with a finding", good, archive(fat["library with a finding"]), 1, "isa: base_avx"),
+            ("machine code without the entries", good, archive(fat["no entries"]), 1, missing),
+            ("machine code without the record", good, archive(fat["no record"]), 1, "no ISA marker"),
+            ("machine code too, a program without the entries", noentries, f, 1, missing),
+            ("machine code too, a program without the record", norecord, f, 1, "no ISA marker"),
+            ("machine code too, a program above baseline", above, f, 1, "conflicting ISA records"),
+            # the archive's record alone does not skip the audit
+            ("machine code above baseline, a program without the record", norecord, archive(fat["above baseline"]), 1,
+             "no ISA marker"),
+            ("machine code and a program above baseline", above, archive(fat["above baseline"]), 77, "audit skipped"),
+            ("machine code too, the archive for the program", f, f, 1, "not a linked program"),
+        ]
+        if slim:
+            cases.append(("one member with machine code, one without", good,
+                          archive(fat["library with a finding"], slim), 1, "isa: base_avx"))
+    else:
+        print("skip link-time optimization objects with machine code (the compiler writes none)")
+    runs = [(name, ["--require", "pffft_new_setup,pffft_transform", "--lto-image", image, file_], want, reason)
+            for name, image, file_, want, reason in cases]
+    return audit_runs(objdump, runs, "link-time optimization")
 
 
 # the ISA record of the self-tests' library objects
@@ -2549,7 +2814,11 @@ def self_test_same_names(objdump, cc, cc_args, allowed, tmp, elf):
 
 
 def main():
-    args = sys.argv[1:]
+    with tempfile.TemporaryDirectory() as tmp:
+        return audit(sys.argv[1:], tmp)
+
+
+def audit(args, tmp):
     objdump, fma, cc, cc_args, selftest, files = "objdump", True, None, [], False, []
     transitions_ = True
     wide_tu = False
@@ -2559,6 +2828,7 @@ def main():
     required_if_v3, v3_objects = [], []
     required_if_wide, wide_objects = [], []
     require_wide = False
+    lto_image = None
     expect_marker = None
     header = CPU_HEADER
     while args:
@@ -2597,6 +2867,11 @@ def main():
             map_objects = library_objects(os.path.splitext(args.pop(0))[0])
         elif a == "--require-wide":
             require_wide = True
+        elif a == "--lto-image":
+            lto_image = args.pop(0)
+            if lto_image[:1] == "@":
+                with open(lto_image[1:], "rb") as fh:
+                    lto_image = os.fsdecode(fh.read().rstrip(b"\r\n"))
         elif a == "--all-il-ok":
             all_il_ok = True
         elif a == "--linker":
@@ -2628,9 +2903,20 @@ def main():
         return self_test(objdump, cc, cc_args, allowed, linker)
     if not files or (required_if_wide and not wide_objects):
         print(__doc__); return 2
+    # the files that each stand for the whole library, with its ISA record
+    # and the required functions (None: the files do, together); the records
+    # are checked in all of the library's files, whatever is audited of them
+    library, whole = files, None
+    inputs = lto_inputs(objdump, files, lto_image, tmp) if lto_image else None
+    if inputs:
+        files, whole = inputs
+        flags = objdump_header(objdump, lto_image)[1]
+        if object_kind(lto_image) == "archive" or not flags & {"EXEC_P", "DYNAMIC"}:
+            print(f"{lto_image}: not a linked program")
+            return 1
     # every record checked before any decision is taken from one (a skip, a
     # requirement dropped, the FMA rule)
-    problem = records_problem(objdump, files, wide_objects, v3_objects, ltcg_objects)
+    problem = records_problem(objdump, files, wide_objects, v3_objects, library + ltcg_objects)
     if problem:
         print(problem)
         return 1
@@ -2675,10 +2961,13 @@ def main():
                 return False
             return chosen(obj) if callable(chosen) else re.search(chosen, obj) is not None
         print("no link-time code generation: auditing the functions of " + ", ".join(sorted(own)))
-    marked = marker_status(isa_markers(files), any(object_kind(p) in ("il", "bitcode") for p in files),
-                           os.environ.get("PFFFT_REQUIRE_ISA_AUDIT") == "1")
-    if marked is not None:
-        return marked
+    marked = [marker_status(isa_markers(group), any(object_kind(p) in ("il", "bitcode") for p in group),
+                            os.environ.get("PFFFT_REQUIRE_ISA_AUDIT") == "1")
+              for group in ([files] if whole is None else [[p] for p in whole])]
+    if 1 in marked:
+        return 1
+    if 77 in marked:
+        return 77
     allowed_fma = fma_permission(files, wide_objects, objdump)[0]  # (records_problem() checked them)
     if fma and not allowed_fma:
         print("the library's FMA record says fma=off: FMA is rejected in the 8-lane backend")
@@ -2699,12 +2988,12 @@ def main():
             data_only += 1
             continue
         checked, findings, names = check_file(objdump, path, allowed, transitions_, map_file, map_objects)
-        if required:
+        if required and (whole is None or path in whole):
             missing = [r for r in required if r not in names]
             if missing:
                 print(f"{path}: required functions not audited: {', '.join(missing)}")
                 status = 1
-        if require_wide and not any(w8(n) for n in names):
+        if require_wide and (whole is None or path in whole) and not any(w8(n) for n in names):
             print(f"{path}: no 8-lane function audited")
             status = 1
         checked_any = checked_any or checked > 0

@@ -255,36 +255,34 @@ if(MSVC)
         )
     endif()
 else()
-    # An IPO archive contains bitcode, so is one built with -flto in the C
-    # flags. Audit the linked image in that case.
-    get_target_property(ipo PFFFT INTERPROCEDURAL_OPTIMIZATION)
-    set(lto_flag "(^| )-flto")
-    set(image "$<TARGET_FILE:PFFFT>")
-    # an archive must have pffft.c's code, so that pffft_prefetch_tu.c's code
-    # alone cannot pass (in a linked image these may be inlined)
-    set(require "--require;pffft_new_setup$<COMMA>pffft_transform")
-    if(ipo OR CMAKE_C_FLAGS MATCHES "${lto_flag}")
-        set(image "$<TARGET_FILE:test_pffft_wide>")
-        set(require "")
+    # The archive must have pffft.c's code, so that the other objects' alone
+    # cannot pass. With link-time optimization, which the audit sees in the
+    # archive whatever turned it on (CMake's property, the C flags, a parent
+    # project's compile options), the linker generates the code: the linked
+    # program is audited too. It must hold the same functions, which it keeps
+    # also where the optimization inlines every call of them (lld for MinGW
+    # takes --undefined as optional; gold has no --require-defined).
+    set(keep "LINKER:--undefined")
+    if(WIN32)
+        set(keep "LINKER:--require-defined")
     endif()
-    foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES CMAKE_BUILD_TYPE)
-        string(TOUPPER "${config}" upper)
-        get_property(
-            config_ipo
-            TARGET PFFFT
-            PROPERTY INTERPROCEDURAL_OPTIMIZATION_${upper}
-        )
-        if(config_ipo OR CMAKE_C_FLAGS_${upper} MATCHES "${lto_flag}")
-            set(image
-                "$<IF:$<CONFIG:${config}>,$<TARGET_FILE:test_pffft_wide>,${image}>"
-            )
-            set(require "$<IF:$<CONFIG:${config}>,,${require}>")
-        endif()
-    endforeach()
+    target_link_options(
+        test_pffft_wide
+        PRIVATE ${keep}=pffft_new_setup ${keep}=pffft_transform
+    )
+    # its path goes through a file: CTest (CMake 4.4) does not run a test
+    # before every target its command names is built, and without link-time
+    # optimization the audit needs the library alone
+    file(
+        GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/lto_image_$<CONFIG>.txt"
+        CONTENT "$<TARGET_FILE:test_pffft_wide>\n"
+    )
     add_test(
         NAME check_isa_baseline
-        COMMAND ${audit} ${args} "${require}" ${image}
-        COMMAND_EXPAND_LISTS
+        COMMAND
+            ${audit} ${args} --require pffft_new_setup,pffft_transform
+            --lto-image "@${CMAKE_CURRENT_BINARY_DIR}/lto_image_$<CONFIG>.txt"
+            $<TARGET_FILE:PFFFT>
     )
     set(assembler "${CMAKE_C_COMPILER}")
     # every function of the 4-lane FMA object is a pffft_v3_* one, which the
