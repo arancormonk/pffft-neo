@@ -551,3 +551,67 @@ if(PFFFT_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# Compiler options, definitions and include directories that a parent project
+# sets on src/pffft.c itself (source-file properties) reach that file alone.
+# The library's other units and the tests that compile its code take those of
+# the PFFFT target, and would compile for another instruction set or, worse,
+# for another pass plan than pffft.c. CMake cannot hand a source's properties
+# to other targets as the compiler gets them for that source (their place
+# among the options, what expressions evaluate to), so this names the place
+# for them instead. Called at the end of the whole project's configuration,
+# when a parent has set them.
+function(pffft_reject_source_properties)
+    set(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    set(names COMPILE_FLAGS COMPILE_OPTIONS COMPILE_DEFINITIONS)
+    list(APPEND names INCLUDE_DIRECTORIES)
+    # the build configurations of this directory and, below, of the whole
+    # project, and the one without a name
+    set(configs "")
+    foreach(variable IN ITEMS CMAKE_CONFIGURATION_TYPES CMAKE_BUILD_TYPE)
+        get_directory_property(value DIRECTORY "${root}" DEFINITION ${variable})
+        list(APPEND configs ${value})
+    endforeach()
+    foreach(
+        config
+        IN
+        LISTS configs CMAKE_CONFIGURATION_TYPES CMAKE_BUILD_TYPE
+        ITEMS ""
+    )
+        string(TOUPPER "COMPILE_DEFINITIONS_${config}" name)
+        list(APPEND names "${name}")
+    endforeach()
+    list(REMOVE_DUPLICATES names)
+    set(found "")
+    foreach(name IN LISTS names)
+        get_property(
+            is_set
+            SOURCE "${root}/src/pffft.c"
+            TARGET_DIRECTORY PFFFT
+            PROPERTY "${name}"
+            SET
+        )
+        if(is_set)
+            list(APPEND found "${name}")
+        endif()
+    endforeach()
+    if(NOT found STREQUAL "")
+        list(JOIN found ", " found)
+        message(
+            FATAL_ERROR
+            "pffft-neo: src/pffft.c has compile properties of its own "
+            "(${found}). The library's other units would not get them, and "
+            "must compile as that file does. Set them on the PFFFT target: "
+            "target_compile_options(PFFFT PRIVATE ...), "
+            "target_compile_definitions(PFFFT PRIVATE ...) or "
+            "target_include_directories(PFFFT PRIVATE ...)."
+        )
+    endif()
+endfunction()
+# (CMake 3.18 has no deferred calls: README)
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
+    cmake_language(
+        DEFER DIRECTORY "${CMAKE_SOURCE_DIR}"
+        CALL pffft_reject_source_properties
+    )
+endif()

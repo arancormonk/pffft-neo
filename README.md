@@ -267,12 +267,12 @@ about that pass, a schedule request can change that choice there, but not
 the arithmetic. A project that compiles
 `src/pffft.c` itself, without `src/pffft_v3_tu.c`, gets them too where
 those flags have AVX2 and FMA: `pffft.c` then compiles them itself, which
-adds 20 to 80 KB of code to its object. Options or
-definitions that a parent project sets on `src/pffft.c` or
-`src/pffft_common.c` alone (source-file properties) do not reach the
-prefetching, line-store and 4-lane FMA objects or the tests' copies of
-`pffft.c`, so such a build fails the tests and the ISA audit: set them on
-the `PFFFT` target instead. The internal flags
+adds 20 to 80 KB of code to its object. A parent
+project sets options, definitions and include directories on the `PFFFT`
+target, not on `src/pffft.c` itself (source-file properties): the library's
+other units must compile as that file does and would not get them. With
+CMake 3.19 or later such a configuration stops with an error; 3.18 builds
+it, and its transforms can crash. The internal flags
 `PFFFT_BACKEND_V3` and `PFFFT_BACKEND_NO_V3` (`src/pffft_internal.h`)
 force either code, and `bench_fft` takes them as an optional sixth
 argument (`native+v3`, `native+no-v3`; `bench_compare.py --backend BASE

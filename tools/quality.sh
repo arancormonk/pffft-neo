@@ -33,17 +33,36 @@ if [[ $(uname -m) == x86_64 ]]; then
   python3 tests/option_order/check_options.py build/option-order
   cmake --build build/option-order --parallel 4 > /dev/null
 fi
-# pffft.c and pffft_common.c compiled for x86-64 by options of their
-# sources alone, the rest for x86-64-v3, without the prefetching object:
-# the library and its tests link (pffft_v3_tu.c compiles the 4-lane FMA
-# copy whatever its flags, pffft.c alone decides to use it). Built, not
-# run: the other units do not take options of pffft.c's source (README).
+# pffft_v3_tu.c with other instruction set options than pffft.c
+# (tests/option_order): the unit compiles the 4-lane FMA copy whatever its
+# flags, and pffft.c uses it
 if [[ $(uname -m) == x86_64 ]]; then
-  rm -rf build/option-order-sources
-  cmake -S tests/option_order -B build/option-order-sources -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DT_SOURCE_MARCH=ON -DPFFFT_DISABLE_PREFETCH=ON > /dev/null
-  cmake --build build/option-order-sources --parallel 4 > /dev/null
+  rm -rf build/option-order-unit
+  cmake -S tests/option_order -B build/option-order-unit -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS=-march=x86-64 -DT_UNIT_FLAGS=ON > /dev/null
+  cmake --build build/option-order-unit --parallel 4 > /dev/null
+  ctest --test-dir build/option-order-unit/pffft -R '^(test_pffft_float|test_pffft_accuracy_v3ri)$' \
+    --output-on-failure --no-tests=error
+  if [[ $(uname -s) == Linux ]]; then
+    PFFFT_REQUIRE_ISA_AUDIT=1 ctest --test-dir build/option-order-unit/pffft -R '^check_(isa_baseline|v3_names)$' \
+      --output-on-failure --no-tests=error
+  fi
 fi
+# A parent project that sets compile properties on pffft.c's source itself,
+# which the library's other units would not get: the configuration stops and
+# names the property
+for property in COMPILE_FLAGS COMPILE_OPTIONS COMPILE_DEFINITIONS COMPILE_DEFINITIONS_RELEASE COMPILE_DEFINITIONS_ \
+  INCLUDE_DIRECTORIES; do
+  rm -rf build/source-property
+  status=0
+  output=$(cmake -S tests/option_order -B build/source-property -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DT_SOURCE_PROPERTY=$property 2>&1) || status=$?
+  output=$(tr -s ' \n' ' ' <<< "$output") # (CMake wraps its messages)
+  if [[ $status == 0 || $output != *"src/pffft.c has compile properties of its own ($property)"* ]]; then
+    echo "$property on src/pffft.c: not rejected"
+    exit 1
+  fi
+done
 # The instruction audit of builds with profiling hooks in every function.
 # The hooks take the address of each function they are in, so that of an
 # inlined helper would keep a copy of it that nothing calls, which the audit
