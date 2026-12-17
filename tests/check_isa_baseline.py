@@ -2026,10 +2026,11 @@ def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=Non
             t = table_targets(f, i, c)
             return t is not None and all(f.addr <= a < f.span_end() for a in t)
         live = [f for f in funcs if (f.unit, f.name) not in dead]
-        known = transitions(live, by_name, local_jt)
+        plt = linkage_table(funcs) if linked else {}
+        known = transitions(live, by_name, local_jt, plt)
         reported = {(f.unit, f.name, insn.addr) for _, f, insn, _ in known}
         goes_to = branch_finder(funcs, ctx.kind, syms, secs)
-        findings += known + [x for x in tail_returns(live, goes_to, local_jt)
+        findings += known + [x for x in tail_returns(live, goes_to, local_jt, plt)
                              if (x[1].unit, x[1].name, x[2].addr) not in reported]
     # the number of functions with instructions, so that output this parser
     # does not understand cannot pass as a clean result
@@ -2037,7 +2038,8 @@ def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=Non
     return sum(1 for f in funcs if f.insns), findings, names
 
 
-def transitions(funcs, by_name, local_jt=lambda f, i: False):
+def transitions(funcs, by_name, local_jt=lambda f, i: False, plt=None):
+    plt = plt or {}
     wfuncs = [f for f in funcs if f.wide_flow]
     if not wfuncs:
         return []
@@ -2103,7 +2105,7 @@ def transitions(funcs, by_name, local_jt=lambda f, i: False):
                             ex = exit_state[k] | exit_state[key(t)]
                             if ex != exit_state[k]:
                                 exit_state[k] = ex; changed = True
-                    elif dirty and call_symbol(insn) not in NO_SSE_HELPERS:
+                    elif dirty and plt.get((f.unit, insn.target), call_symbol(insn)) not in NO_SSE_HELPERS:
                         what = "tail jump" if tail else "call"
                         findings[(k, insn.addr)] = ("transition", f, insn,
                                                     f"{what} to non-8-lane code while the upper ymm state may be dirty")
@@ -2119,7 +2121,7 @@ def transitions(funcs, by_name, local_jt=lambda f, i: False):
     return list(findings.values())
 
 
-def tail_returns(funcs, goes_to, local_jt=lambda f, i: False):
+def tail_returns(funcs, goes_to, local_jt=lambda f, i: False, plt=None):
     """the returns that transitions() misses: of 8-lane functions reached by
     a tail jump, which return to the caller of the function that jumped.
 
@@ -2133,6 +2135,7 @@ def tail_returns(funcs, goes_to, local_jt=lambda f, i: False):
     sight calls or that other code names in a call or jump not followed (from
     another member of an archive), and through their tail jumps.
     goes_to: branch_finder()."""
+    plt = plt or {}
     wide = [f for f in funcs if f.wide_flow]
     by_id, index = {id(f): f for f in wide}, {id(f): index_by_addr(f) for f in wide}
     exits, order = {}, []           # {(function, address, state): states}, its keys
@@ -2150,8 +2153,8 @@ def tail_returns(funcs, goes_to, local_jt=lambda f, i: False):
         g, a = goes_to(f, insn)
         return (g, a) if g is not None and id(g) in index and a in index[id(g)] else (None, None)
 
-    def no_return(insn):
-        return call_symbol(insn) in NO_RETURN
+    def no_return(f, insn):
+        return plt.get((f.unit, insn.target), call_symbol(insn)) in NO_RETURN
 
     def walk(key):
         """(the states before each instruction, the exits, the keys jumped to)"""
@@ -2167,7 +2170,7 @@ def tail_returns(funcs, goes_to, local_jt=lambda f, i: False):
                 return s
             g, a = code_at(f, insn)
             if g is None:
-                return frozenset() if no_return(insn) else s
+                return frozenset() if no_return(f, insn) else s
             return frozenset(x for k in enter(g, a, s) for x in exits[k])
 
         before = dataflow(f, frozenset({key[2]}), transfer, lambda a, b: a | b, addrs[key[1]])
@@ -2183,7 +2186,7 @@ def tail_returns(funcs, goes_to, local_jt=lambda f, i: False):
                     tails += enter(g, a, s)
                     out.update(x for k in enter(g, a, s) for x in exits[k])
                     continue
-                if no_return(insn):
+                if no_return(f, insn):
                     continue
             out |= s                                # a return, or a jump to other code
         return before, out, tails
@@ -2241,6 +2244,19 @@ def call_symbol(insn):
         return insn.target_name
     t = re.search(r"<([^>+@]+)(@plt)?(\+0x[0-9a-f]+)?>", insn.ops)
     return t.group(1) if t and not t.group(3) else None
+
+
+# the sections of a linked program's linkage table (x86-64 ELF)
+PLT_SECTIONS = (".plt", ".plt.got", ".plt.sec", ".plt.bnd")
+
+
+def linkage_table(funcs):
+    """{(unit, address): symbol} of the entries of a linked program's linkage
+    table, which objdump names symbol@plt and mold symbol$plt: a jump through
+    a pointer and no SSE code"""
+    return {(f.unit, f.addr): re.sub(r"[@$]plt$", "", f.name) for f in funcs if f.section in PLT_SECTIONS
+            and any(is_jump(insn) and indirect_exit(insn) for insn in f.insns)
+            and not any(XMM.search(insn.ops) for insn in f.insns)}
 
 
 def callee(f, insn, by_name):
@@ -2381,6 +2397,7 @@ def self_test(objdump, cc, cc_args, allowed, linker=None):
         status |= self_test_v3_object(objdump, cc, cc_args, allowed, tmp)
         status |= self_test_wide_object(objdump, cc, cc_args, allowed, tmp)
         if elf:
+            status |= self_test_linkage_table(objdump, cc, cc_args, tmp)
             status |= self_test_lto(objdump, cc, cc_args, tmp)
         else:
             print("skip link-time optimization (not ELF)")
@@ -2599,6 +2616,19 @@ def self_test_archives(objdump, cc, cc_args, allowed, tmp):
     return status | audit_runs(objdump, (("thin", ["--lto-image", thin, thin], 1, "a thin archive"),), "archives")
 
 
+def self_test_linkage_table(objdump, cc, cc_args, tmp):
+    """linkage_table() (ELF): its entries, by the symbols they are for, and no
+    other code in the section"""
+    src, obj = os.path.join(tmp, "plt.S"), os.path.join(tmp, "plt.obj")
+    with open(src, "w") as fh:
+        fh.write('.section .plt,"ax",@progbits\nabort$plt:\nendbr64\njmp *abort@GOTPCREL(%rip)\n'
+                 "__assert_fail$plt:\naddps %xmm0, %xmm0\njmp *abort@GOTPCREL(%rip)\n_assert$plt:\nret\n")
+    subprocess.run([*cc, *cc_args, "-c", src, "-o", obj], check=True)
+    got = sorted(linkage_table(parse(objdump, obj)).values())
+    print(f"{'ok  ' if got == ['abort'] else 'FAIL'} linkage table: {got}")
+    return int(got != ["abort"])
+
+
 def self_test_lto(objdump, cc, cc_args, tmp):
     """--lto-image (ELF): archives of objects as the build's compiler writes
     them with link-time optimization, without machine code (slim, or LLVM
@@ -2620,6 +2650,18 @@ def self_test_lto(objdump, cc, cc_args, tmp):
         "a finding": avx,
         "a finding in a section": avx.replace('target("avx")', 'target("avx"), section("extra 0")'),
         "data": "const int data = 1;\n",
+        # the stack protector's failure path, which 8-lane code may call with
+        # the upper ymm state dirty, through the program's linkage table
+        # (weak: a linker told to refuse undefined symbols takes it)
+        "stack protector": ('__asm__(".weak __stack_chk_fail\\n.text\\n.globl w8_protected\\nw8_protected:\\n"\n'
+                            '        "vaddps %ymm0, %ymm0, %ymm0\\n"\n'
+                            '        "test %edi, %edi\\nje 1f\\ncall __stack_chk_fail@PLT\\n1:\\nvzeroupper\\nret\\n");\n'),
+        # a function of the program itself with the name that mold gives the
+        # table's entry for abort(), which the program calls too
+        "a function named like an entry": (
+            '__asm__(".weak abort\\n.text\\n.globl w8_calls_it\\nw8_calls_it:\\nvaddps %ymm0, %ymm0, %ymm0\\n"\n'
+            '        "call abort$plt\\nvzeroupper\\nret\\n.globl base_aborts\\nbase_aborts:\\ncall abort@PLT\\n"\n'
+            '        "abort$plt:\\naddps %xmm0, %xmm0\\nret\\n");\n'),
         # 8-lane functions in sections of their own: w8_far_mid returns dirty
         # through a tail jump, to 8-lane code that cleans up
         "sections": ('__asm__(".text\\n.globl w8_far\\nw8_far:\\ncall w8_far_mid\\nvzeroupper\\nret\\n"\n'
@@ -2671,6 +2713,11 @@ def self_test_lto(objdump, cc, cc_args, tmp):
             # with it, the program on its own: its functions, record and entries
             ("no machine code", good, archive(slim), 0, "good.so: OK"),
             ("no machine code, a program with a finding", finding, archive(slim), 1, "isa: base_avx"),
+            ("no machine code, a program that calls the stack protector",
+             program("protector.so", plain["library"], plain["stack protector"]), archive(slim), 0, "protector.so: OK"),
+            ("no machine code, a program with a function named like an entry",
+             program("named.so", plain["library"], plain["a function named like an entry"]), archive(slim), 1,
+             "transition: w8_calls_it"),
             ("no machine code, a program that keeps its relocations",
              program("relocs.so", plain["library"], plain["sections"], "-Wl,--emit-relocs"), archive(slim), 0,
              "relocs.so: OK"),
