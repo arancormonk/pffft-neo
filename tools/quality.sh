@@ -44,6 +44,22 @@ if [[ $(uname -m) == x86_64 ]]; then
     -DT_SOURCE_MARCH=ON -DPFFFT_DISABLE_PREFETCH=ON > /dev/null
   cmake --build build/option-order-sources --parallel 4 > /dev/null
 fi
+# The instruction audit of builds with profiling hooks in every function.
+# The hooks take the address of each function they are in, so that of an
+# inlined helper would keep a copy of it that nothing calls, which the audit
+# cannot prove: ALWAYS_INLINE leaves the helpers without hooks. Clang also
+# puts them in the functions of <immintrin.h>, unless it adds them after
+# inlining (README).
+if [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]; then
+  for build in gcc:-finstrument-functions clang:-finstrument-functions-after-inlining; do
+    rm -rf build/instrumented
+    cmake -S . -B build/instrumented -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="${build%%:*}" \
+      "-DCMAKE_C_FLAGS=-march=x86-64 ${build#*:}" > /dev/null
+    cmake --build build/instrumented --parallel 4 --target PFFFT > /dev/null
+    PFFFT_REQUIRE_ISA_AUDIT=1 ctest --test-dir build/instrumented -R '^check_(isa_baseline|v3_names)$' \
+      --output-on-failure --no-tests=error
+  done
+fi
 # The line-store object: left out where CMake names an x86 processor,
 # built for an AArch64 one (the sources decide the rest)
 for processor in x86_64 x86-64 x86-64-v3 AMD64 i686 aarch64; do

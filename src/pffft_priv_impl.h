@@ -466,7 +466,7 @@ FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_dire
 #if defined(COMPILER_MSVC)
 #define PFFFT_CPLX_SCOPE static __forceinline
 #else
-#define PFFFT_CPLX_SCOPE static inline __attribute__((always_inline))
+#define PFFFT_CPLX_SCOPE static inline __attribute__((always_inline, no_instrument_function)) /* ALWAYS_INLINE */
 #endif
 #define PFFFT_CPLX_FINALIZE   pffft_cplx_finalize_ordered
 #define PFFFT_CPLX_PREPROCESS pffft_cplx_preprocess_ordered

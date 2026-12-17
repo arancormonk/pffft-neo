@@ -11,9 +11,10 @@ shell scripts and workflows. It builds and tests the Clang Debug preset, builds
 a separate CMake consumer that links `PFFFT::PFFFT` and checks an impulse
 transform through the public header, and runs a benchmark smoke test.
 It also runs clang-tidy and Cppcheck with the library's compilation database.
-The quality job uses Bash 4+, CMake, Ninja, Python 3.8+, C and C++ compilers,
-Clang/LLVM (including clang-format and run-clang-tidy), Cppcheck, gersemi,
-ShellCheck, shfmt and actionlint. Building the library itself requires only C.
+The quality job uses Bash 4+, CMake, Ninja, Python 3.8+, C and C++ compilers
+(GCC among them on x86-64 Linux), Clang/LLVM (including clang-format and
+run-clang-tidy), Cppcheck, gersemi, ShellCheck, shfmt and actionlint. Building
+the library itself requires only C.
 
 Run `tools/format.sh` to format C, C++, CMake and shell files. Use
 `tools/format.sh --check` to check the same files. The generated AVX2 size
@@ -47,7 +48,10 @@ PE/COFF) link with `--gc-sections` drops the marker, and the audit then
 fails with "no ISA marker". MSVC's 8-lane object of a build whose
 definitions leave that backend out (`PFFFT_DISABLE_WIDE` defined outside
 the CMake option, or a compiler older than the backend needs) holds a marker
-that says so; the audit skips it and requires no 8-lane function. At -O2
+that says so; the audit skips it and requires no 8-lane function. GCC
+builds with `-finstrument-functions` pass; Clang then emits the intrinsics of
+`<immintrin.h>` as functions of their own, which fails the audit, so use
+`-finstrument-functions-after-inlining` with it. At -O2
 (RelWithDebInfo) the audit (as on main) can reject safe code (realigned
 frames indexed through a loop, local jump tables), so such builds fail it
 under `PFFFT_REQUIRE_ISA_AUDIT=1`. It has a

@@ -84,7 +84,11 @@
 #define PFFFT_API_ALIGNED(p) ((((uintptr_t)(p)) & 0xF) == 0)
 
 #if defined(COMPILER_GCC)
-#define ALWAYS_INLINE(return_type) inline return_type __attribute__((always_inline))
+/* no_instrument_function: the hooks of -finstrument-functions take the
+   address of the function they are in, for which GCC and Clang keep a copy
+   of an inlined one that nothing calls (tools/quality.sh audits such a
+   build) */
+#define ALWAYS_INLINE(return_type) inline return_type __attribute__((always_inline, no_instrument_function))
 #define NEVER_INLINE(return_type)  return_type __attribute__((noinline))
 #define RESTRICT                   __restrict
 /* The public API uses stack scratch when the caller passes a null work
