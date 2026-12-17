@@ -177,7 +177,16 @@ typedef __m256 pffft_v8sf __attribute__((aligned(16)));
         VST(p, i1, o1__);                                                                                              \
         VST(p, i2, o2__);                                                                                              \
     }
-#define W8_SIGMA(l)                              ((l) == 2 ? 4 : (l) == 3 ? 5 : (l) == 4 ? 2 : (l) == 5 ? 3 : (l))
+#define W8_SIGMA(l) ((l) == 2 ? 4 : (l) == 3 ? 5 : (l) == 4 ? 2 : (l) == 5 ? 3 : (l))
+/* before a loop of a few steps over vectors on the stack whose index a
+   compiler must fold away: other compilers and GCC's -O3 unroll it anyway,
+   GCC's -O2 and -Os do not, and looked W8_SIGMA up for every vector, with an
+   indirect jump or a table */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#define W8_UNROLL _Pragma("GCC unroll 8")
+#else
+#define W8_UNROLL
+#endif
 
 #define PF_FUSED_LAYOUT                          1
 #define PF_UNINTERLEAVE2                         W8_TD_UNINTERLEAVE2
@@ -321,6 +330,7 @@ static ALWAYS_INLINE(void)
         }
         w8_transpose8(tr);
         w8_transpose8(ti);
+        W8_UNROLL
         for (j = 0; j < 8; ++j) {
             xr[j] = tr[W8_SIGMA(j)];
             xi[j] = ti[W8_SIGMA(j)];
@@ -360,6 +370,7 @@ static ALWAYS_INLINE(void)
         for (j = 1; j < 8; ++j) {
             VCPLXMULCONJ(xr[j], xi[j], VLD(e, 2 * j - 2), VLD(e, 2 * j - 1));
         }
+        W8_UNROLL
         for (j = 0; j < 8; ++j) {
             tr[j] = xr[W8_SIGMA(j)];
             ti[j] = xi[W8_SIGMA(j)];
@@ -482,8 +493,8 @@ static ALWAYS_INLINE(v4sf) w8_real_subnyquist_bwd(const v4sf* re, const v4sf* im
     v4sf acc = VZERO();
     int m;
     for (m = 0; m < 4; ++m) {
-        acc = VMADD(_mm256_broadcastss_ps(_mm256_castps256_ps128(re[m])), _mm256_loadu_ps(w8_nyq_bwd_c[m]), acc);
-        acc = VMSUB(_mm256_broadcastss_ps(_mm256_castps256_ps128(im[m])), _mm256_loadu_ps(w8_nyq_bwd_s[m]), acc);
+        acc = VMADD(_mm256_broadcast_ss((const float*)&re[m]), _mm256_loadu_ps(w8_nyq_bwd_c[m]), acc);
+        acc = VMSUB(_mm256_broadcast_ss((const float*)&im[m]), _mm256_loadu_ps(w8_nyq_bwd_s[m]), acc);
     }
     return acc;
 }
