@@ -27,7 +27,9 @@ align       Every instruction that requires an aligned memory operand, in
 transition  In the 8-lane backend: no legacy-SSE instruction, no call or
             tail jump to other code and no return to other code while the
             upper halves of the ymm registers may be dirty. Interprocedural:
-            the state flows through calls between 8-lane functions.
+            the state flows through calls between 8-lane functions, and a
+            function reached by a tail jump returns where the one that
+            jumped to it would.
 
 A fourth, decode, makes the others sound: bytes objdump cannot decode, and
 branches to an address inside a function that is not the start of an
@@ -720,7 +722,7 @@ def jump_table_dispatch(f, i, incoming=None):
                         return None
                     if idx in w2:
                         ops2 = split_operands(c2.ops)
-                        if w2 != {idx} or reg_bits(ops2[-1]) != 32:
+                        if w2 != {idx} or not ops2 or reg_bits(ops2[-1]) != 32:   # (cltq names none)
                             return None
                         break
                     r -= 1
@@ -817,34 +819,77 @@ def code_key(f, kind):
     return (f.unit, f.section_number if f.section_number is not None else f.section)
 
 
+def branch_place(f, insn, kind, usyms):
+    """(code_key, address) a direct branch or call goes to: where its
+    displacement points, and in objects, if that is relocated, where the
+    symbol and the addend say (ELF PC32/PLT32, COFF REL32); None where they
+    do not. An image's displacements are final, also where it keeps the
+    relocations (--emit-relocs)."""
+    nxt = insn.addr + insn.size
+    for off, rtype, sym, addend in insn.relocs if kind != "image" else ():
+        if not insn.addr < off < nxt:
+            continue
+        if sym not in usyms:
+            return None
+        sec, value = usyms[sym]
+        if rtype.startswith("IMAGE_REL_AMD64_REL32"):
+            k = int(rtype[-1]) if rtype[-2] == "_" else 0
+            return (f.unit, sec), value + (insn.target - nxt) + nxt - off - 4 - k
+        if rtype in ("R_X86_64_PC32", "R_X86_64_PLT32"):
+            return (f.unit, sec), value + addend + nxt - off
+        return None
+    return code_key(f, kind), insn.target
+
+
 def incoming_targets(funcs, kind, syms=None):
     """{code_key: addresses some direct branch or call goes to}, from every
-    function: resolved displacements, and in objects relocated ones whose
-    symbol and addend are known (ELF PC32/PLT32, COFF REL32)"""
+    function (branch_place())"""
     out = {}
     for f in funcs:
         usyms = (syms or {}).get(f.unit, {})
         for insn in f.insns:
-            if not (is_jump(insn) or insn.mnem.startswith("call")) or insn.target is None:
-                continue
-            nxt = insn.addr + insn.size
-            for off, rtype, sym, addend in insn.relocs:
-                if not insn.addr < off < nxt:
-                    continue
-                if sym in usyms:
-                    sec, value = usyms[sym]
-                    if rtype.startswith("IMAGE_REL_AMD64_REL32"):
-                        k = int(rtype[-1]) if rtype[-2] == "_" else 0
-                        t = value + (insn.target - nxt) + nxt - off - 4 - k
-                    elif rtype in ("R_X86_64_PC32", "R_X86_64_PLT32"):
-                        t = value + addend + nxt - off
-                    else:
-                        break
-                    out.setdefault((f.unit, sec), set()).add(t)
-                break
-            else:
-                out.setdefault(code_key(f, kind), set()).add(insn.target)
+            if (is_jump(insn) or insn.mnem.startswith("call")) and insn.target is not None:
+                place = branch_place(f, insn, kind, usyms)
+                if place is not None:
+                    out.setdefault(place[0], set()).add(place[1])
     return out
+
+
+GOT_RELOCS = ("R_X86_64_GOTPCREL", "R_X86_64_GOTPCRELX", "R_X86_64_REX_GOTPCRELX")
+
+
+def branch_finder(funcs, kind, syms, secs):
+    """goes_to(f, insn): (function, address in it) that a branch or call goes
+    to, direct or through the GOT entry of a symbol; (None, None) where it
+    is not known or in no function: in another object, among others, or in an
+    ELF section whose name starts without a dot (tables())"""
+    import bisect
+    code = {}
+    for f in funcs:
+        if f.insns:
+            code.setdefault(code_key(f, kind), []).append(f)
+    for fs in code.values():
+        fs.sort(key=lambda f: f.addr)
+    # members of a COFF archive: code by section name, symbols by number
+    for unit, d in secs.items():
+        for key, name in d.items():
+            if isinstance(key, tuple) and key[0] == "name" and (unit, name) in code:
+                code.setdefault((unit, key[1]), code[(unit, name)])
+    starts = {k: [f.addr for f in fs] for k, fs in code.items()}
+
+    def goes_to(f, insn):
+        place, usyms = None, syms.get(f.unit, {})
+        if insn.target is not None:
+            place = branch_place(f, insn, kind, usyms)
+        elif kind != "image" and indirect_exit(insn):
+            got = [usyms.get(sym) for _, rtype, sym, _ in insn.relocs if rtype in GOT_RELOCS]
+            place = ((f.unit, got[0][0]), got[0][1]) if got and got[0] else None
+        if place is None:
+            return None, None
+        k, a = place
+        n = bisect.bisect_right(starts.get(k, []), a) - 1
+        return (code[k][n], a) if n >= 0 and a < code[k][n].span_end() else (None, None)
+    return goes_to
 
 
 def read32(data, a, signed=False):
@@ -1700,15 +1745,16 @@ def block_starts(func, addr_index):
     return sorted(starts) or list(range(len(func.insns)))
 
 
-def dataflow(func, entry, transfer, join):
-    """forward data flow over the instructions; returns the state before each"""
+def dataflow(func, entry, transfer, join, start=0):
+    """forward data flow over the instructions from one of them on; returns
+    the state before each"""
     addr_index = index_by_addr(func)
     blocks = block_starts(func, addr_index)
     before = [None] * len(func.insns)
     if not func.insns:
         return before
-    before[0] = entry
-    work = [0]
+    before[start] = entry
+    work = [start]
     while work:
         i = work.pop()
         out = transfer(func.insns[i], before[i])
@@ -1979,7 +2025,12 @@ def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=Non
                 c.incoming = ctx.incoming
             t = table_targets(f, i, c)
             return t is not None and all(f.addr <= a < f.span_end() for a in t)
-        findings += transitions([f for f in funcs if (f.unit, f.name) not in dead], by_name, local_jt)
+        live = [f for f in funcs if (f.unit, f.name) not in dead]
+        known = transitions(live, by_name, local_jt)
+        reported = {(f.unit, f.name, insn.addr) for _, f, insn, _ in known}
+        goes_to = branch_finder(funcs, ctx.kind, syms, secs)
+        findings += known + [x for x in tail_returns(live, goes_to, local_jt)
+                             if (x[1].unit, x[1].name, x[2].addr) not in reported]
     # the number of functions with instructions, so that output this parser
     # does not understand cannot pass as a clean result
     names = {a for f in funcs if f.insns for a in f.aliases}
@@ -2068,12 +2119,119 @@ def transitions(funcs, by_name, local_jt=lambda f, i: False):
     return list(findings.values())
 
 
+def tail_returns(funcs, goes_to, local_jt=lambda f, i: False):
+    """the returns that transitions() misses: of 8-lane functions reached by
+    a tail jump, which return to the caller of the function that jumped.
+
+    The code from an address of an 8-lane function on, entered with the upper
+    state clean (C) or dirty (D), has a set of states it can return with
+    ('exits'): its own, and those of the code it jumps to and, after a call,
+    of the code it called. They are computed until nothing changes; a call
+    whose exits are still empty leads nowhere yet. Then the entries whose
+    returns leave the 8-lane code are followed: the places that other code
+    calls (clean, by contract), the starts of the functions that nothing in
+    sight calls or that other code names in a call or jump not followed (from
+    another member of an archive), and through their tail jumps.
+    goes_to: branch_finder()."""
+    wide = [f for f in funcs if f.wide_flow]
+    by_id, index = {id(f): f for f in wide}, {id(f): index_by_addr(f) for f in wide}
+    exits, order = {}, []           # {(function, address, state): states}, its keys
+
+    def enter(g, a, states):
+        """the keys of g's code from a on, entered with the states"""
+        keys = [(id(g), a, s) for s in sorted(states)]
+        for key in keys:
+            if key not in exits:
+                exits[key] = set()
+                order.append(key)
+        return keys
+
+    def code_at(f, insn):
+        g, a = goes_to(f, insn)
+        return (g, a) if g is not None and id(g) in index and a in index[id(g)] else (None, None)
+
+    def no_return(insn):
+        return call_symbol(insn) in NO_RETURN
+
+    def walk(key):
+        """(the states before each instruction, the exits, the keys jumped to)"""
+        f, out, tails = by_id[key[0]], set(), []
+        addrs = index[key[0]]
+
+        def transfer(insn, s):
+            if insn.mnem in ("vzeroupper", "vzeroall"):
+                return frozenset({"C"}) if s else s
+            if insn.enc in ("vex", "evex") and YMM.search(insn.ops):
+                return frozenset({"D"}) if s else s
+            if not insn.mnem.startswith("call"):
+                return s
+            g, a = code_at(f, insn)
+            if g is None:
+                return frozenset() if no_return(insn) else s
+            return frozenset(x for k in enter(g, a, s) for x in exits[k])
+
+        before = dataflow(f, frozenset({key[2]}), transfer, lambda a, b: a | b, addrs[key[1]])
+        for i, insn in enumerate(f.insns):
+            s = before[i]
+            if not s or not (insn.mnem in RET or is_jump(insn)):
+                continue
+            if is_jump(insn):
+                if local_jt(f, i) if indirect(insn) else branch_reloc(insn) is None and insn.target in addrs:
+                    continue                        # dataflow() follows it
+                g, a = code_at(f, insn)
+                if g is not None:
+                    tails += enter(g, a, s)
+                    out.update(x for k in enter(g, a, s) for x in exits[k])
+                    continue
+                if no_return(insn):
+                    continue
+            out |= s                                # a return, or a jump to other code
+        return before, out, tails
+
+    called, named = set(), set()
+    for f in funcs:
+        for insn in f.insns:
+            if is_jump(insn) or insn.mnem.startswith("call"):
+                g, a = code_at(f, insn)
+                if g is None and not f.wide_flow:
+                    named.update(sym for _, _, sym, _ in insn.relocs)
+                if g is None or g is f:
+                    continue                        # (a loop, a recursive call)
+                if not f.wide_flow:
+                    enter(g, a, "C")
+                if a == g.addr or insn.mnem.startswith("call"):
+                    called.add(id(g))               # (else a part that jumps back)
+    for f in wide:
+        if f.insns and (id(f) not in called or not f.wide_isa or named.intersection(f.aliases)):
+            enter(f, f.insns[0].addr, "C")
+    leaving = list(order)
+    changed = True
+    while changed:                                  # (the sets only grow)
+        changed, n = False, len(order)
+        for key in list(order):
+            out = walk(key)[1]
+            if not out <= exits[key]:
+                exits[key] |= out
+                changed = True
+        changed = changed or len(order) > n
+    findings = {}
+    for key in leaving:                             # (grows)
+        before, _, tails = walk(key)
+        leaving.extend(k for k in dict.fromkeys(tails) if k not in leaving)
+        f = by_id[key[0]]
+        for i, insn in enumerate(f.insns):
+            if insn.mnem in RET and before[i] and "D" in before[i]:
+                findings[(key[0], insn.addr)] = ("transition", f, insn,
+                                                 "return to non-8-lane code while the upper ymm state may be dirty")
+    return list(findings.values())
+
+
 # Calls these may make with a dirty upper state: runtime helpers that
 # execute no SSE instructions (stack probes, the stack protector and its
 # failure path, assertion failures, which do not return).
-NO_SSE_HELPERS = {"__stack_chk_fail", "__stack_chk_fail_local", "__chkstk", "___chkstk_ms",
-                  "__security_check_cookie", "__report_gsfailure", "__assert_fail",
-                  "_assert", "_wassert", "abort"}
+NO_RETURN = {"__stack_chk_fail", "__stack_chk_fail_local", "__report_gsfailure", "__assert_fail", "_assert",
+             "_wassert", "abort"}
+NO_SSE_HELPERS = NO_RETURN | {"__chkstk", "___chkstk_ms", "__security_check_cookie"}
 
 
 def call_symbol(insn):
@@ -2422,6 +2580,19 @@ def self_test_archives(objdump, cc, cc_args, allowed, tmp):
         print(f"FAIL an archive of one member: expected {one[0]}, got {one[1]}"); status = 1
     else:
         print(f"ok   an archive of one member: {one[1]}")
+    # an entry that baseline code of another member calls (pffft.c, for the
+    # 4-lane FMA transforms), and 8-lane code of its own
+    calls = []
+    for name, code in (("caller", "base_x:\ncall pffft_v3_x\nret\n"),
+                       ("entry", "pffft_v3_x:\njmp pffft_v3_x_leaf\npffft_v3_x_leaf:\nvaddps %ymm0, %ymm0, %ymm0\nret\n"
+                                 ".globl w8_x\nw8_x:\ncall pffft_v3_x\nvzeroupper\nret\n")):
+        src, obj = os.path.join(d, name + ".S"), os.path.join(d, name + ".obj")
+        with open(src, "w") as fh:
+            fh.write(f".text\n.globl {code.split(':')[0]}\n{code}")
+        subprocess.run([*cc, *cc_args, "-c", src, "-o", obj], check=True)
+        calls.append(obj)
+    status |= compare("an entry called by another member", [("transition", "pffft_v3_x_leaf")],
+                      check_file(objdump, write_archive(os.path.join(d, "calls.a"), calls), allowed))
     thin = os.path.join(d, "thin.a")
     with open(thin, "wb") as fh:
         fh.write(b"!<thin>\n")
@@ -2449,6 +2620,11 @@ def self_test_lto(objdump, cc, cc_args, tmp):
         "a finding": avx,
         "a finding in a section": avx.replace('target("avx")', 'target("avx"), section("extra 0")'),
         "data": "const int data = 1;\n",
+        # 8-lane functions in sections of their own: w8_far_mid returns dirty
+        # through a tail jump, to 8-lane code that cleans up
+        "sections": ('__asm__(".text\\n.globl w8_far\\nw8_far:\\ncall w8_far_mid\\nvzeroupper\\nret\\n"\n'
+                     '        ".section .text.far,\\"ax\\",@progbits\\nnop\\nw8_far_mid:\\njmp w8_far_end\\n"\n'
+                     '        "w8_far_end:\\nvaddps %ymm0, %ymm0, %ymm0\\nret\\n.text\\n");\n'),
         "data with another record": record % "baseline,fma=off",
         "data with a malformed record": record % "baseline,fma=of",
     }
@@ -2495,6 +2671,9 @@ def self_test_lto(objdump, cc, cc_args, tmp):
             # with it, the program on its own: its functions, record and entries
             ("no machine code", good, archive(slim), 0, "good.so: OK"),
             ("no machine code, a program with a finding", finding, archive(slim), 1, "isa: base_avx"),
+            ("no machine code, a program that keeps its relocations",
+             program("relocs.so", plain["library"], plain["sections"], "-Wl,--emit-relocs"), archive(slim), 0,
+             "relocs.so: OK"),
             ("no machine code, a program without the record", norecord, archive(slim), 1, "no ISA marker"),
             ("no machine code, a program without the entries", noentries, archive(slim), 1, missing),
             ("no machine code and a program above baseline", above, archive(slim_above), 77, "audit skipped"),
