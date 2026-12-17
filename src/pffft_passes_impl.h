@@ -1917,6 +1917,7 @@ static NEVER_INLINE(void) radb8_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
     int k;
     assert(ido == 1);
     (void)ido; /* otherwise unused when assertions are disabled */
+#if !PF_PREFETCH_PASSES
     if ((((size_t)l1 * sizeof(v4sf)) & 4095) == 0) {
         /* The 8 output streams, l1 vectors apart, start at one offset
            within 4 KiB: a level-1 data cache of 32 KiB and 8 ways maps
@@ -1934,14 +1935,14 @@ static NEVER_INLINE(void) radb8_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
            cache. Each output gets the operations of the loop
            below, so the results keep their bits. The pass reads its
            input twice, which costs more than it saves at other strides
-           (7% with 4 lanes, 50% with 8). */
+           (7% with 4 lanes, 50% with 8). The prefetching passes take the
+           loop below at these strides too: with the lines of all 8
+           streams prefetched, backward transforms took about as long with
+           it as with the two sweeps up to 128 KiB per array, and 2 to 3%
+           less at 512 KiB and 2 MiB (Haswell). */
         const v4sf* c0 = cc;
         v4sf* h0 = ch;
         for (k = 0; k < l1; ++k, cc += 8, ++ch) {
-            PF_PREFETCH(ch, 1);
-            PF_PREFETCH(ch + 2 * l1, 1);
-            PF_PREFETCH(ch + 4 * l1, 1);
-            PF_PREFETCH(ch + 6 * l1, 1);
             v4sf r0 = VLD(cc, 0), r1 = VLD(cc, 1), i1 = VLD(cc, 2), r2 = VLD(cc, 3);
             v4sf r3 = VLD(cc, 5), i3 = VLD(cc, 6), r4 = VLD(cc, 7);
             v4sf p = VADD(r0, r4), a = VADD(r1, r3), c = VSUB(i3, i1);
@@ -1952,10 +1953,6 @@ static NEVER_INLINE(void) radb8_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
             VST(ch, 6 * l1, VMSUB(two, c, e2));
         }
         for (cc = c0, ch = h0, k = 0; k < l1; ++k, cc += 8, ++ch) {
-            PF_PREFETCH(ch + l1, 1);
-            PF_PREFETCH(ch + 3 * l1, 1);
-            PF_PREFETCH(ch + 5 * l1, 1);
-            PF_PREFETCH(ch + 7 * l1, 1);
             v4sf r0 = VLD(cc, 0), r1 = VLD(cc, 1), i1 = VLD(cc, 2);
             v4sf i2 = VLD(cc, 4), r3 = VLD(cc, 5), i3 = VLD(cc, 6), r4 = VLD(cc, 7);
             v4sf q = VSUB(r0, r4), b = VSUB(r1, r3), d = VADD(i1, i3);
@@ -1968,6 +1965,7 @@ static NEVER_INLINE(void) radb8_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
         }
         return;
     }
+#endif
     for (k = 0; k < l1; ++k, cc += 8, ++ch) {
         PF_PREFETCH8(ch, l1);
         v4sf r0 = VLD(cc, 0), r1 = VLD(cc, 1), i1 = VLD(cc, 2), r2 = VLD(cc, 3);
