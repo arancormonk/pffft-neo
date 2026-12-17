@@ -15,7 +15,8 @@
   PFFFT_V3_BUILT (PFFFT_DISABLE_V3 or PFFFT_DISABLE_FMA among pffft.c's
   definitions, or a target without the 8-lane backend) this file has no
   function, only pffft_v3_tu_built. Where pffft.c's baseline code is fused
-  already it has the copy, which pffft.c does not use (PFFFT_V3).
+  already, only setups with a kernel of the last complex pass use the copy
+  (PFFFT_V3_FUSED).
 */
 
 #define PFFFT_V3_TU_PART 1
@@ -43,9 +44,9 @@ const char pffft_v3_ri_marker[] = {'p', 'f', 'f', 'f', 't', '-', 'v', '3', '-', 
 #undef PFFFT_V3_RI_TAG
 #endif
 
-/* whether this file compiled the copy, which pffft.c reports where it
-   uses the copy (pffft_internal_v3_unit_built()) and the tests compare
-   with pffft.c's use of it. Data, in every build: a unit
+/* whether this file compiled the copy, which pffft.c reports
+   (pffft_internal_v3_unit_built()) and the tests compare with its use of
+   the copy. Data, in every build: a unit
    with a definition, as ISO C asks, and no function that runs before the
    CPU check. */
 extern const int pffft_v3_tu_built;

@@ -528,10 +528,11 @@ pffft_x86_wide_class(const pffft_x86_cpu_id* id) {
   alone after other work, with the 11.6 ms of scalar work after it, took
   about 100 us longer in all than with the SSE code on the Xeon (complex
   80 to 2000 points), mostly in that work, while back to back the copy
-  saved only 1 to 12% of the transform's time. Both tests read the CPU's
-  own numbers (Zen 3 desktop by pffft_x86_wide_class(), Haswell-X by
-  vendor, family and model, whatever the hybrid bit), never the class the
-  8-lane research builds substitute (PFFFT_WIDE_UNKNOWN_CPUS,
+  saved only 1 to 12% of the transform's time. A build whose native code has
+  packed FMA itself (PFFFT_V3_FUSED) has nothing to avoid there. Both tests
+  read the CPU's own numbers (Zen 3 desktop by pffft_x86_wide_class(),
+  Haswell-X by vendor, family and model, whatever the hybrid bit), never the
+  class the 8-lane research builds substitute (PFFFT_WIDE_UNKNOWN_CPUS,
   PFFFT_WIDE_INFERRED). Below the minimum the CPU is not read at all.
 */
 #if !defined(PFFFT_V3) || PFFFT_V3 /* the tests include this file without it */
@@ -546,10 +547,8 @@ pffft_x86_wide_class(const pffft_x86_cpu_id* id) {
    true or false */
 static const unsigned long long pffft_x86_v3_min_bytes = (unsigned long long)(PFFFT_X86_V3_MIN_BYTES);
 static const unsigned long long pffft_x86_v3_max_bytes = (unsigned long long)(PFFFT_X86_V3_MAX_BYTES);
-#ifndef PFFFT_V3_HASWELL_EP
-#define PFFFT_V3_HASWELL_EP 0 /* 1: the copy on Haswell-X as on the other CPUs */
-#endif
-#if PFFFT_V3_HASWELL_EP
+/* the policy for Haswell-X (pffft_wide_config.h): 1 as on the other CPUs */
+#if defined(PFFFT_V3_ON_HASWELL_X) && PFFFT_V3_ON_HASWELL_X
 static const int pffft_x86_v3_haswell_ep = 1;
 #else
 static const int pffft_x86_v3_haswell_ep = 0;

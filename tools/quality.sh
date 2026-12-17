@@ -122,6 +122,22 @@ if [[ $(uname -m) == x86_64 ]]; then
     fi
   done
 fi
+# pffft.c and pffft_common.c compiled by another project, without the other
+# units, for a baseline with AVX2 and FMA: they link, and complex setups run
+# the 256-bit kernels of the last pass, counted by the test
+if [[ $(uname -m) == x86_64 ]]; then
+  for compiler in gcc clang; do
+    rm -rf build/direct-source
+    cmake -S tests/direct_source -B build/direct-source -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_C_COMPILER=$compiler -DCMAKE_C_FLAGS=-march=x86-64-v3 > /dev/null
+    cmake --build build/direct-source --parallel 4 > /dev/null
+    if [[ $fused_cpu == 1 ]]; then
+      PFFFT_TEST_REQUIRE_V3=1 ctest --test-dir build/direct-source -R '^test_direct_(float|v3ri)$' \
+        --output-on-failure --no-tests=error
+      PFFFT_TEST_REQUIRE_V3=1 build/direct-source/test_direct_wide --emulated | tail -1
+    fi
+  done
+fi
 # The layout pads (bench_compare.py --pads) build on Linux only.
 pads=OFF
 if [[ $(uname -s) == Linux ]]; then pads=ON; fi

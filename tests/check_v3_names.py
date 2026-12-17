@@ -35,10 +35,10 @@ with two code sections of the same name (-ffunction-sections
 the kernels were emitted; that each stores what it should is for the tests
 at run time.
 
---require-marker (or PFFFT_TEST_V3_UNUSED=1 in the environment, as the CI
-jobs whose baseline code is fused set it) requires the copy: its marker,
-and so its entries, in the object, which pffft.c does not reference there
-(the copy is built and unused).
+--require-marker (or PFFFT_TEST_REQUIRE_V3=1 in the environment, as the CI
+jobs of builds with the copy set it) requires the copy: its marker, and so
+its entries, in the object. The instruction audit asks for them only in
+builds for baseline x86-64.
 
 usage: check_v3_names.py [--objdump PATH] [--require-marker] OBJECT...   (ELF objects)
        check_v3_names.py --self-test --cc CC [--objdump PATH]
@@ -369,7 +369,7 @@ def self_test(objdump, cc):
 
 def main(argv):
     objdump, files, cc, selftest = "objdump", [], None, False
-    require_marker = os.environ.get("PFFFT_TEST_V3_UNUSED") == "1"
+    require_marker = os.environ.get("PFFFT_TEST_REQUIRE_V3") == "1"
     while argv:
         a = argv.pop(0)
         if a == "--objdump":

@@ -634,8 +634,9 @@ test_depth_first_size(int backend, int N, int forced) {
     bf = pffft_internal_new_setup(N, PFFFT_COMPLEX, backend | PFFFT_BACKEND_BREADTH_FIRST);
     if (!bf || pffft_internal_depth_first_levels(bf)) {
         report_failure("no breadth-first setup for a depth-first size", N, 1, 1);
-    } else if (pffft_internal_v3_passes(bf) != pffft_internal_v3_passes(df)) {
-        /* the schedule must not change the arithmetic (PFFFT_BACKEND_V3) */
+    } else if (pffft_internal_v3_passes(bf) != pffft_internal_v3_passes(df) && !pffft_internal_baseline_fma()) {
+        /* the schedule must not change the arithmetic (PFFFT_BACKEND_V3),
+           which is the same in both where the native code is fused */
         report_failure("depth-first and breadth-first setups run different 4-lane transforms", N, 1,
                        pffft_internal_v3_passes(df));
     } else {
@@ -1762,6 +1763,72 @@ v3_required(void) {
     return require && strcmp(require, "1") == 0;
 }
 
+/* The kernel calls of a forward and a backward complex transform of N, where
+   the library counts them, with the setup of a request, or of
+   pffft_new_setup() (request -1, compared with PFFFT_BACKEND_AUTO): they
+   must be as many as pffft_internal_v3_ri_kernels() says for the setup of
+   the request, whose choice test_pffft_wide checks against the rules, and
+   none where 'none' says so. Returns the calls. */
+static int
+ri_automatic_calls(int N, int request, int none) {
+    PFFFT_Setup* asked = pffft_internal_new_setup(N, PFFFT_COMPLEX, request == -1 ? PFFFT_BACKEND_AUTO : request);
+    PFFFT_Setup* s = request == -1 ? pffft_new_setup(N, PFFFT_COMPLEX) : asked;
+    float *x = alloc_buf(2 * N), *y = alloc_buf(2 * N);
+    int calls = 0, k, c;
+    if (!s || !asked || pffft_setup_simd_size(s) != 4) {
+        report_failure("[re | im]: no automatic 4-lane setup", N, 1, request);
+    }
+    for (k = 0; k < 2 * N; ++k) {
+        x[k] = (float)urand();
+    }
+    for (k = 0; s && asked && k < 2; ++k) {
+        const pffft_direction_t d = k ? PFFFT_BACKWARD : PFFFT_FORWARD;
+        const int want = pffft_internal_v3_ri_kernels(asked, d);
+        unsigned long before[PFFFT_V3_RI_COUNTERS], after[PFFFT_V3_RI_COUNTERS], ran = 0;
+        ri_snapshot(before);
+        pffft_transform(s, x, y, NULL, d);
+        ri_snapshot(after);
+        for (c = 0; c < PFFFT_V3_RI_COUNTERS; ++c) {
+            ran += after[c] - before[c];
+        }
+        if (ran != (unsigned long)want || (none && want)) {
+            printf("FAIL: [re | im] automatic N=%d request %d %s: %lu kernel calls, expected %d\n", N, request,
+                   k ? "backward" : "forward", ran, none ? 0 : want);
+            ++num_failures;
+        }
+        calls += want;
+    }
+    pffft_aligned_free(x);
+    pffft_aligned_free(y);
+    if (s != asked) {
+        pffft_destroy_setup(asked);
+    }
+    pffft_destroy_setup(s);
+    return calls;
+}
+
+/* The kernels of setups without a request for them: breadth first at sizes no
+   8-lane setup takes (complex 80 to 480: a last radix of 4, 6 and 8) and
+   below the smallest pass (48); depth first and split, with blocks that take
+   a kernel and blocks that are too small; none with PFFFT_BACKEND_NO_RI or
+   PFFFT_BACKEND_NO_V3. Returns the calls. */
+static int
+test_v3_ri_automatic(void) {
+    static const int sizes[] = {48, 80, 96, 160, 240, 480};
+    static const int scheduled[] = {256, 480, 512, 1024, 1920, 2000, 4096};
+    int calls = 0, i;
+    for (i = 0; i < (int)(sizeof sizes / sizeof sizes[0]); ++i) {
+        calls += ri_automatic_calls(sizes[i], -1, 0);
+        calls += ri_automatic_calls(sizes[i], PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_RI, 1);
+        calls += ri_automatic_calls(sizes[i], PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_V3, 1);
+    }
+    for (i = 0; i < (int)(sizeof scheduled / sizeof scheduled[0]); ++i) {
+        calls += ri_automatic_calls(scheduled[i], PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_DEPTH_FIRST, 0);
+        calls += ri_automatic_calls(scheduled[i], PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_SPLIT, 0);
+    }
+    return calls;
+}
+
 /* The [re | im] kernels of the last complex pass of the 4-lane FMA
    transforms (PFFFT_BACKEND_RI), where the build and the CPU have those:
    the same bits as the 4-lane loops in every schedule and mode, also on
@@ -1845,6 +1912,7 @@ test_v3_ri(int max_n) {
     printf("[re | im] kernels: compared %d setups and %d special cases (%s)\n", compared, special,
            hooks ? "counted" : "not counted");
     if (hooks) {
+        printf("  automatic setups: %d calls\n", test_v3_ri_automatic());
         printf("  calls: forward %lu %lu %lu, backward %lu %lu %lu, interleaving %lu %lu %lu (radix 4, 8, 6)\n",
                pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_F4), pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_F8),
                pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_F6), pffft_internal_v3_ri_calls(PFFFT_V3_RI_COUNT_B4),

@@ -56,7 +56,7 @@ jobs:
           - {name: GCC x64 RelWithDebInfo, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64", config: RelWithDebInfo, wide: "1", isa: "1", v3: "1"}
           - {name: GCC x64 MinSizeRel, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64", config: MinSizeRel, wide: "1", isa: "1", v3: "1"}
           - {name: GCC x64 without a processor name, os: ubuntu-24.04, args: "-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1"}
-          - {name: GCC x86-64-v3, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64-v3", wide: "1", v3_unused: "1"}
+          - {name: GCC x86-64-v3, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64-v3", wide: "1", v3: "1", fused_baseline: "1"}
           - {name: Clang x64 unfused, os: ubuntu-24.04, args: "-DCMAKE_C_COMPILER=clang -DPFFFT_DISABLE_FMA=ON", wide: "1", isa: "1"}
           - {name: Scalar, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DPFFFT_USE_SCALAR_VECT=OFF", isa: "1"}
           - {name: Four scalar lanes, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF", isa: "1"}
@@ -79,7 +79,7 @@ jobs:
           # must accept (and its LTCG-free counterpart, built in a second tree)
           - {name: MSVC x64 LTCG without 8 lanes, os: windows-latest, args: "-A x64 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON -DCMAKE_C_FLAGS=/DPFFFT_DISABLE_WIDE=1", isa: "1", no_wide: "1"}
           - {name: MSVC x64 Debug, os: windows-latest, args: "-A x64 -DPFFFT_DISABLE_FMA=ON", config: Debug, wide: "1", isa: "1"}
-          - {name: MSVC x64 AVX2, os: windows-latest, args: "-A x64 -DCMAKE_C_FLAGS=/arch:AVX2", wide: "1", v3_unused: "1"}
+          - {name: MSVC x64 AVX2, os: windows-latest, args: "-A x64 -DCMAKE_C_FLAGS=/arch:AVX2", wide: "1", v3: "1", fused_baseline: "1"}
           - {name: MSVC Arm64, os: windows-11-arm, args: "-A ARM64"}
     runs-on: ${{ matrix.os }}
     steps:
@@ -106,13 +106,9 @@ jobs:
           PFFFT_TEST_REQUIRE_WIDE: ${{ matrix.wide || '0' }}
           # Linux Arm64 builds: the line-store passes must be built and run
           PFFFT_TEST_REQUIRE_LINES: ${{ matrix.lines || '0' }}
-          # builds with the 4-lane FMA transforms: their tests must run
+          # builds with the 4-lane FMA transforms: their tests must run, and
+          # check_v3_names requires the marker and the entries of their object
           PFFFT_TEST_REQUIRE_V3: ${{ matrix.v3 || '0' }}
-          # builds whose baseline code is fused: the 4-lane FMA copy is
-          # built (check_v3_names requires its marker and entries in its
-          # object) and never used (test_pffft_wide); their ISA audit skips
-          # on the library's marker
-          PFFFT_TEST_V3_UNUSED: ${{ matrix.v3_unused || '0' }}
           # baseline x86-64 builds: the ISA audit must run, not skip
           PFFFT_REQUIRE_ISA_AUDIT: ${{ matrix.isa || '0' }}
         run: ctest --test-dir build -C ${{ matrix.config || 'Release' }} --parallel 4 --output-on-failure --no-tests=error
@@ -198,6 +194,22 @@ jobs:
             w8=w8 w8-bf=w8-bf w8-df=w8-df w8-split=w8-split
           "$python" tools/accuracy_compare.py "$fused" "$default" --hash-only --bits \
             --map native-v3-nori=native-base native-v3-nori-df=native-base-df native-v3-nori-split=native-base-split
+          # and the 4-lane FMA transforms with their kernels in both builds
+          "$python" tools/accuracy_compare.py "$fused" "$default" --hash-only --bits \
+            --map native-v3-ri=native-v3-ri native-v3-ri-df=native-v3-ri-df native-v3-ri-split=native-v3-ri-split
+      - name: A fused build of pffft.c alone
+        # as projects that embed the sources compile it, without the other
+        # units: it must link, and have the 256-bit kernels of the last
+        # complex pass (src/pffft_v3_impl.h, compiled in pffft.c)
+        if: matrix.fused_baseline == '1'
+        shell: bash
+        env:
+          MSYS_NO_PATHCONV: "1"
+          PFFFT_TEST_REQUIRE_V3: "1"
+        run: |
+          cmake -S tests/direct_source -B build-direct -DCMAKE_BUILD_TYPE=Release ${{ matrix.args }}
+          cmake --build build-direct --parallel 4 --config Release
+          ctest --test-dir build-direct -C Release --parallel 4 --output-on-failure --no-tests=error
       - name: Accuracy rows of two-level splits
         # setups that the zero limits split twice (real 2048 on 4 and 8
         # lanes, complex 1920 on 4), each compared with a breadth-first

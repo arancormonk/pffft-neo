@@ -175,9 +175,11 @@ FUNC_SIMD_ARCH(void) {
 #undef PF_INTERLEAVE2
 #undef PF_INPLACE_CODELETS
 
+#if !defined(PF_SECOND_COPY) /* pffft.c compiles this file again (pffft_v3_impl.h) */
 struct SETUP_STRUCT {
     PFFFT_SETUP_FIELDS(v4sf, float)
 };
+#endif
 
 #if PFFFT_DEPTH_FIRST && (SIMD_SZ == 4)
 /* The depth-first passes that come before the slices (pffft_passes_impl.h):

@@ -735,19 +735,59 @@ test_prefetch_rule(void) {
 
 /* the thresholds of the rule as the library was compiled with them
    (pffft_internal_v3_limits(), whatever definitions reached pffft.c),
-   else this file's (a library that does not use the copy), and its
-   Haswell-X policy (pffft_internal_v3_haswell_ep(), in every build); set
-   by main */
+   else this file's (a library without the 4-lane FMA transforms), and its
+   Haswell-X policy (pffft_internal_v3_haswell_ep(), in every build).
+   t_v3_enabled: whether the library has those transforms; t_v3_fused: and
+   its native code the same arithmetic, so that their setups differ from the
+   native ones in the last complex pass alone. Set by main */
 static unsigned long long t_v3_lo = 0, t_v3_hi = 0;
-static int t_v3_haswell_ep = 0;
+static int t_v3_haswell_ep = 0, t_v3_enabled = 0, t_v3_fused = 0;
 
 static void
 t_v3_limits(void) {
-    if (!pffft_internal_v3_limits(&t_v3_lo, &t_v3_hi)) {
+    t_v3_enabled = pffft_internal_v3_limits(&t_v3_lo, &t_v3_hi);
+    t_v3_fused = t_v3_enabled && pffft_internal_baseline_fma();
+    if (!t_v3_enabled) {
         t_v3_lo = pffft_x86_v3_min_bytes;
         t_v3_hi = pffft_x86_v3_max_bytes;
     }
     t_v3_haswell_ep = pffft_internal_v3_haswell_ep();
+    check(!t_v3_fused || t_v3_haswell_ep, "v3: the Haswell-X rule of a library whose native code is fused", 0, 0);
+}
+
+/* whether the transforms of s, a complex setup of N with the [re | im]
+   kernels, run one, in either direction or in both, worked out here from
+   its plan and schedule: the last pass of each sub-transform (whole, split
+   block, depth-first leaf) takes one where its radix has one (4; 8 and 6
+   with the merged terminal passes) and its array has more than the
+   library's threshold (32 bytes per element); a forward plan of one
+   radix-4 pass takes none */
+static int
+t_ri_runs(const PFFFT_Setup* s, int N, int both) {
+    int count, k, blocks = 1;
+    const int* plan = pffft_internal_plan(s, &count);
+    const int ip = count > 0 ? plan[count - 1] : 0, df = pffft_internal_depth_first_levels(s);
+    if (df > 0) {
+        blocks = 1 << (2 * df);
+    } else {
+        for (k = 0; k < pffft_internal_split_levels(s); ++k) {
+            blocks *= plan[k];
+        }
+    }
+    return (ip == 4 || (t_terminal_radix8 && (ip == 8 || ip == 6))) && !(both && count == 1 && ip == 4)
+           && (unsigned long long)(N / 4 / blocks) * 32u > pffft_internal_v3_ri_min_bytes();
+}
+
+/* whether a setup without a request for or against the 4-lane FMA
+   transforms is one of them, where the copy's rule says 'rule' for its CPU
+   and size: as the rule says, but in a library whose native code is fused
+   (t_v3_fused) only with a kernel to run: one of the plan of s, a complex
+   setup of N, on a CPU that gets the kernels, without PFFFT_BACKEND_NO_RI */
+static int
+t_v3_automatic(int rule, const pffft_x86_cpu_id* id, const PFFFT_Setup* s, int N, int real, int backend) {
+    return t_v3_enabled && rule
+           && (!t_v3_fused
+               || (!real && s && !(backend & PFFFT_BACKEND_NO_RI) && pffft_x86_ri_cpu(id) && t_ri_runs(s, N, 0)));
 }
 
 /* the rule with those thresholds and that policy */
@@ -759,7 +799,7 @@ t_v3_select(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int real, in
 /* whether a 4-lane setup of 'bytes' per array uses the copy by default on
    the fake Haswell-X of the tests (32 KiB L1d), worked out apart from the
    rule: only where the library keeps the copy there
-   (PFFFT_V3_HASWELL_EP=1), within the thresholds, and, with the
+   (pffft_internal_v3_haswell_ep()), within the thresholds, and, with the
    prefetching passes, below half the L1d */
 static int
 t_haswell_x_v3(unsigned long long bytes, int prefetch) {
@@ -938,7 +978,7 @@ test_v3_haswell_x(void) {
         }
         check(!f.bad, "v3: later Intel server models, only valid leaves", k, 0);
     }
-    printf("4-lane FMA rule on Haswell-X: %s\n", t_v3_haswell_ep ? "kept (PFFFT_V3_HASWELL_EP)" : "not by default");
+    printf("4-lane FMA rule on Haswell-X: %s\n", t_v3_haswell_ep ? "as on other CPUs" : "not by default");
 }
 
 /* the default thresholds (where this file's definitions keep them) and
@@ -1637,6 +1677,7 @@ test_v3_setup(void) {
         const pffft_transform_t t = (pffft_transform_t)sizes[i][1];
         const int nf = t == PFFFT_COMPLEX ? 2 * N : N;
         int expect = 0;
+        pffft_x86_cpu_id id = {0};
         float *x = (float*)pffft_aligned_malloc(sizeof(float) * (size_t)nf),
               *work = (float*)pffft_aligned_malloc(sizeof(float) * (size_t)nf),
               *ref[2] = {(float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf),
@@ -1662,6 +1703,7 @@ test_v3_setup(void) {
             ops.xgetbv = real_xgetbv;
             ops.ctx = NULL;
             expect = t_v3_select(&ops, 4ull * (unsigned long long)nf, t == PFFFT_REAL, 0, t_prefetch);
+            (void)pffft_x86_probe_wide(&ops, 1, &id);
         }
 #endif
         /* the references breadth first, whatever the build's thresholds:
@@ -1702,8 +1744,9 @@ test_v3_setup(void) {
             /* the twins of an automatic request: the 4-lane setups it makes */
             const int twin_request =
                 automatic ? PFFFT_BACKEND_NATIVE | (request & ~0xff & ~PFFFT_BACKEND_NO_V3) : request;
-            const int want = (request & PFFFT_BACKEND_NO_V3) ? 0 : expect;
             PFFFT_Setup* s = pffft_internal_new_setup(N, t, request);
+            const int want =
+                (request & PFFFT_BACKEND_NO_V3) ? 0 : t_v3_automatic(expect, &id, s, N, t == PFFFT_REAL, request);
             PFFFT_Setup* twin[2] = {NULL, NULL};
             if (!s) {
                 check(0, "v3: setup", N, request);
@@ -1803,60 +1846,44 @@ test_v3_setup(void) {
     }
 }
 
-/* The copy in pffft_v3_tu.c, in builds that compile that file: built
-   whatever the baseline flags, used only where the library's baseline code
-   is not fused already (as pffft.c's compiler says,
-   pffft_internal_baseline_fma(): this test's own flags can differ, as with
-   a parent project's private -march for the library). Where it is fused,
-   the copy is never selected: not available, and a forced setup is NULL.
-   Where it is not, pffft.c uses it on a CPU that runs the 8-lane backend
-   (whose check asks for AVX2 and FMA too). PFFFT_TEST_V3_UNUSED=1 asks for
-   a build with the copy built and unused (CI's fused builds). */
-/* whether the build has the copy's unit (PFFFT_V3_TU), and then whether
-   pffft.c's baseline code is fused and the unit compiled the copy; one
-   definition for each kind of build, so that the tests calling it read the
-   same in every build */
+/* The 4-lane FMA transforms of the library (t_v3_enabled): in a build that
+   compiles pffft_v3_tu.c, from that unit, whatever the baseline flags. A
+   build of pffft.c without it has them where its own baseline has AVX2 and
+   FMA (as pffft.c's compiler says, pffft_internal_baseline_fma(): this
+   test's own flags can differ, as with a parent project's private -march
+   for the library). A CPU that runs the 8-lane backend (whose check asks
+   for AVX2 and FMA too) runs them; where there are none, they are not
+   available and a forced setup is NULL. */
+/* whether the build has the copy's unit (PFFFT_V3_TU) and the unit compiled
+   the copy; one definition for each kind of build, so that the test calling
+   it reads the same in every build */
 #if defined(PFFFT_V3_TU)
 static int
-t_v3_unit_state(int* fused, int* built) {
-    *fused = pffft_internal_baseline_fma();
-    *built = pffft_internal_v3_unit_built();
-    return 1;
+t_v3_unit_built(void) {
+    return pffft_internal_v3_unit_built();
 }
 #else
 static int
-t_v3_unit_state(int* fused, int* built) {
-    *fused = 0;
-    *built = 0;
+t_v3_unit_built(void) {
     return 0;
 }
 #endif
 
 static void
 test_v3_unit(int have_wide) {
-    const char* unused = getenv("PFFFT_TEST_V3_UNUSED");
-    const int require_unused = unused && strcmp(unused, "1") == 0;
-    int fused, built;
-    if (!t_v3_unit_state(&fused, &built)) {
-        /* a build without the copy's unit (PFFFT_DISABLE_V3,
-           PFFFT_DISABLE_FMA, no 8-lane backend) cannot have it unused */
-        check(!require_unused, "v3: built and unused required (PFFFT_TEST_V3_UNUSED=1), but no 4-lane FMA unit", 0, 0);
-        return;
-    }
-    if (fused) {
-        PFFFT_Setup* s = pffft_internal_new_setup(1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3);
-        check(!pffft_internal_v3_available(), "v3: available where the baseline code is fused", built, fused);
-        check(s == NULL, "v3: a forced setup where the baseline code is fused", built, fused);
-        pffft_destroy_setup(s);
-    } else {
-        check(!built || !have_wide || pffft_internal_v3_available(), "v3: a copy that pffft.c does not use", built,
-              have_wide);
-    }
-    check(!require_unused || (built && fused), "v3: built and unused required (PFFFT_TEST_V3_UNUSED=1)", built, fused);
-    printf("4-lane FMA copy: %s (baseline code %s)\n",
-           !built  ? "not compiled"
-           : fused ? "compiled, not used"
-                   : "compiled, used",
+    const int fused = pffft_internal_baseline_fma(), built = t_v3_unit_built();
+    const int available = pffft_internal_v3_available();
+    PFFFT_Setup* s = pffft_internal_new_setup(1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3);
+    check(t_v3_enabled ? !have_wide || available : !available, "v3: available where the library has the transforms",
+          t_v3_enabled, available);
+    check((s != NULL) == available, "v3: a forced setup where they are available", available, s != NULL);
+    check(!built || t_v3_enabled, "v3: a copy that pffft.c does not use", built, fused);
+    check(built || fused || !t_v3_enabled, "v3: the transforms without a unit that has them", built, fused);
+    pffft_destroy_setup(s);
+    printf("4-lane FMA transforms: %s (baseline code %s)\n",
+           built          ? "pffft_v3_tu.c"
+           : t_v3_enabled ? "compiled in pffft.c"
+                          : "none",
            fused ? "fused" : "not fused");
 }
 
@@ -1907,6 +1934,7 @@ typedef struct {
     int pf;     /* whether it runs the prefetching passes */
     int df;     /* its depth-first levels */
     int lanes;  /* its lanes */
+    int kernel; /* whether its plan has a last pass for the [re | im] kernels */
 } setup_probe;
 
 /* the request of PFFFT_BACKEND_* flags without their modifiers (the flags
@@ -1921,7 +1949,7 @@ typedef struct {
    pffft_x86_ri_cpu()'s; PFFFT_BACKEND_RI gives it on any CPU that runs the
    4-lane FMA transforms (and asks for those), PFFFT_BACKEND_NO_RI never;
    both, RI with NO_V3 or with W8: NULL; RI on a CPU without FMA: NULL.
-   Where pffft.c does not use the copy (a fused baseline, no copy), every
+   Where the library has no such transforms (t_v3_enabled), every
    RI request gives NULL and no setup has the bit. Then the modifiers on
    automatic and 8-lane requests at complex 128, a size the 8-lane backend
    takes (where this CPU runs the 8-lane setup code: have_wide): NO_RI
@@ -1947,14 +1975,14 @@ test_ri_setup(int have_wide) {
         {1, 6, 0xBE, 0, 0},    /* Gracemont (Alder Lake-N) */
     };
 
-    int fused = 0, built = 0, used, i;
+    const int used = t_v3_enabled;
+    int i;
     pffft_x86_cpu_ops ops;
     PFFFT_Setup* s;
     if (!pffft_internal_x86_probe()) {
         printf("[re | im] setups: this build reads no x86 CPU: skipped\n");
         return;
     }
-    used = t_v3_unit_state(&fused, &built) && built && !fused;
     for (i = 0; i < (int)(sizeof cpus / sizeof cpus[0]); ++i) {
         fake_cpu f = fake(cpus[i].intel ? intel_vendor : amd_vendor, t_eax1(cpus[i].family, cpus[i].model), ECX_ALL,
                           avx2, 0x7, 0xD);
@@ -1993,7 +2021,7 @@ test_ri_setup(int have_wide) {
             if (plain && no_ri) {
                 check(pffft_setup_simd_size(no_ri) == pffft_setup_simd_size(plain), "ri setup 128: NO_RI lanes", i,
                       base);
-                check(pffft_internal_v3_passes(no_ri) == pffft_internal_v3_passes(plain),
+                check(pffft_internal_v3_passes(no_ri) == (!t_v3_fused && pffft_internal_v3_passes(plain)),
                       "ri setup 128: NO_RI arithmetic", i, base);
                 check(!pffft_internal_v3_ri(no_ri), "ri setup 128: NO_RI kernels", i, base);
             }
@@ -2013,23 +2041,28 @@ test_ri_setup(int have_wide) {
             const int flags = requests[k][0], ri_req = (flags & PFFFT_BACKEND_RI) != 0;
             const int made = requests[k][1] && (used || !ri_req);
             fake_cpu r = f;
-            int v3;
+            int v3, gains;
             ops = fake_ops(&r);
-            /* complex 480: 3840 bytes per array */
-            v3 =
-                used && (requests[k][2] == 1 || (requests[k][2] == 2 && t_v3_select(&ops, 3840, 0, 0, t_prefetch) > 0));
-            /* Haswell-X by default only where the library keeps the copy
-               there (PFFFT_V3_HASWELL_EP=1), worked out apart from the rule;
-               forced, it gets the copy and, from pffft_x86_ri_cpu(), the
-               kernels */
-            check(!(cpus[i].intel && cpus[i].model == 0x3F && requests[k][2] == 2)
-                      || v3 == (used && t_haswell_x_v3(3840, t_prefetch)),
-                  "ri setup: Haswell-X by the library's policy", i, k);
-            const int ri = v3 && !(flags & PFFFT_BACKEND_NO_RI) && (ri_req || cpus[i].ri);
-            fake_cpu g = f;
-            ops = fake_ops(&g);
             s = pffft_internal_new_setup_cpu(480, PFFFT_COMPLEX, flags, &ops);
             check((s != NULL) == made, "ri setup: made", i, k);
+            /* whether the copy has something to add to the native code: a
+               kernel of the plan, where that has the copy's arithmetic */
+            gains = !t_v3_fused || (s && t_ri_runs(s, 480, 0) && !(flags & PFFFT_BACKEND_NO_RI));
+            fake_cpu g = f;
+            ops = fake_ops(&g);
+            /* complex 480: 3840 bytes per array */
+            v3 = used
+                 && (requests[k][2] == 1
+                     || (requests[k][2] == 2 && t_v3_select(&ops, 3840, 0, 0, t_prefetch) > 0 && gains
+                         && (!t_v3_fused || cpus[i].ri)));
+            /* Haswell-X by default only where the library keeps the copy
+               there (pffft_internal_v3_haswell_ep()), worked out apart from
+               the rule; forced, it gets the copy and, from
+               pffft_x86_ri_cpu(), the kernels */
+            check(!(cpus[i].intel && cpus[i].model == 0x3F && requests[k][2] == 2)
+                      || v3 == (used && gains && t_haswell_x_v3(3840, t_prefetch)),
+                  "ri setup: Haswell-X by the library's policy", i, k);
+            const int ri = v3 && !(flags & PFFFT_BACKEND_NO_RI) && (ri_req || cpus[i].ri);
             if (s) {
                 check(pffft_internal_v3_passes(s) == v3, "ri setup: 4-lane FMA transforms", i, k);
                 check(pffft_internal_v3_ri(s) == ri, "ri setup: [re | im] kernels", i, k);
@@ -2090,6 +2123,7 @@ setup_reads(int have_wide, fake_cpu* f, int N, pffft_transform_t t, int backend)
     r.pf = s ? pffft_internal_prefetch_passes(s) : 0;
     r.df = s ? pffft_internal_depth_first_levels(s) : 0;
     r.lanes = s ? pffft_setup_simd_size(s) : 0;
+    r.kernel = r.lanes == 4 && t == PFFFT_COMPLEX && t_ri_runs(s, N, 0);
     pffft_destroy_setup(s);
     t_fake_eight_lanes += r.lanes == 8;
     check(have_wide || r.lanes != 8, "setup probes: 8 lanes on a CPU without them", N, backend);
@@ -2110,7 +2144,7 @@ setup_reads(int have_wide, fake_cpu* f, int N, pffft_transform_t t, int backend)
    whether it prefetches (*pf: never with FMA; forced, never, or as the
    CPU's rule says; depth-first setups never, which the caller checks) */
 static void
-native_decisions(const fake_cpu* cpu, int N, pffft_transform_t t, int backend, int v3_built, int* made, int* v3,
+native_decisions(const fake_cpu* cpu, int N, pffft_transform_t t, int backend, int kernel, int* made, int* v3,
                  int* pf) {
     const unsigned long long bytes = (t == PFFFT_REAL ? 4ull : 8ull) * (unsigned long long)N;
     const int real = t == PFFFT_REAL;
@@ -2118,9 +2152,16 @@ native_decisions(const fake_cpu* cpu, int N, pffft_transform_t t, int backend, i
     const int mode = (backend & PFFFT_BACKEND_PREFETCH) ? 1 : (backend & PFFFT_BACKEND_NO_PREFETCH) ? -1 : 0;
     fake_cpu f = *cpu;
     int select = request > 0 ? -1 : 0;
-    if (v3_built) {
+    if (t_v3_enabled) {
         pffft_x86_cpu_ops ops = fake_ops(&f);
         select = t_v3_select(&ops, bytes, real, request, t_prefetch);
+        if (select > 0 && request == 0 && t_v3_fused) {
+            /* as t_v3_automatic() */
+            pffft_x86_cpu_id id;
+            f = *cpu;
+            (void)probe(&f, 1, &id);
+            select = kernel && !(backend & PFFFT_BACKEND_NO_RI) && pffft_x86_ri_cpu(&id);
+        }
     }
     *made = select >= 0;
     *v3 = select > 0;
@@ -2179,7 +2220,7 @@ test_setup_probes(int have_wide) {
     int w8_capable[6] = {1, 1, 1, 0, 0, 1}, w8_xgetbv[6] = {1, 1, 1, 0, 0, 1};
     fake_cpu cpus[6];
     setup_probe r;
-    int i, j, k, b, made, v3, pf, setups = 0, by_vendor = 0, v3_built = 0, prefetching = 0;
+    int i, j, k, b, made, v3, pf, setups = 0, by_vendor = 0, prefetching = 0;
     if (!pffft_internal_x86_probe()) {
         printf("setup probes: this build reads no x86 CPU: skipped\n");
         return;
@@ -2192,11 +2233,6 @@ test_setup_probes(int have_wide) {
             w8_xgetbv[3] = w8_xgetbv[4] = 1;
         }
         printf("setup probes: the 8-lane check %s FMA\n", r.made ? "does not ask for" : "asks for");
-    }
-    /* the copy that pffft.c uses: built, and the baseline code not fused */
-    {
-        int fused, built;
-        v3_built = t_v3_unit_state(&fused, &built) && built && !fused;
     }
     /* Zen 3 desktop; Haswell with a 32 KiB L1d (prefetching); a vendor
        of neither kind with AVX2 and FMA; Sandy Bridge (AVX, no AVX2: the
@@ -2245,7 +2281,7 @@ test_setup_probes(int have_wide) {
                         check(T_BASE_BACKEND(backends[b]) == PFFFT_BACKEND_AUTO && w8_capable[i] && !r.v3 && !r.pf,
                               "setup probes: 8 lanes only by AUTO on a capable CPU", sizes[j], 100 * i + b);
                     } else {
-                        native_decisions(&cpus[i], sizes[j], t, backends[b], v3_built, &made, &v3, &pf);
+                        native_decisions(&cpus[i], sizes[j], t, backends[b], r.kernel, &made, &v3, &pf);
                         check(r.made == made && (!made || (r.lanes == 4 && r.v3 == v3 && r.pf == (pf && r.df <= 0))),
                               "setup probes: the setup the rules make", sizes[j], 100 * i + b);
                         prefetching += r.pf;
@@ -2255,18 +2291,21 @@ test_setup_probes(int have_wide) {
             }
         }
         /* the setups that must read the fake CPU, and what they become */
-        if (v3_built) {
+        if (t_v3_enabled) {
+            /* (automatic: complex 512, the same 4096 bytes, with a kernel to
+               run, t_v3_automatic(); its CPUs get them but the third) */
             r = setup_reads(have_wide, &cpus[i], 1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3);
             /* (XGETBV once the CPUID leaves allow the rest: with FMA) */
             check(r.cpuid > 0 && r.xgetbv == capable[i], "setup probes: a forced 4-lane FMA setup reads the CPU",
                   r.cpuid, r.xgetbv);
             check(r.made == capable[i] && r.v3 == capable[i], "setup probes: forced 4-lane FMA as the CPU allows", i,
                   r.made);
-            r = setup_reads(have_wide, &cpus[i], 1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE);
+            r = setup_reads(have_wide, &cpus[i], 512, PFFFT_COMPLEX, PFFFT_BACKEND_NATIVE);
             check(r.made && r.lanes == 4
                       && r.v3
-                             == (v3_of(&cpus[i], 4096, 1, 0) > 0 && t_prefetch)
-                                    + (v3_without_pf_of(&cpus[i], 4096, 1, 0) > 0 && !t_prefetch),
+                             == ((!t_v3_fused || (r.kernel && i != 2))
+                                 && (t_prefetch ? v3_of(&cpus[i], 4096, 0, 0) : v3_without_pf_of(&cpus[i], 4096, 0, 0))
+                                        > 0),
                   "setup probes: default 4-lane arithmetic of the CPU", i, r.v3);
         }
         if (have_wide) {
@@ -2311,13 +2350,12 @@ static void
 test_haswell_x_setups(int have_wide) {
     const unsigned avx2 = PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2;
     fake_cpu f = fake(intel_vendor, 0x000306F2u, ECX_ALL, avx2, 0x7, 0xF);
-    int k, N, v3_built, fused, built, made, v3, pf, eight = 0, four = 0;
+    int k, N, made, v3, pf, eight = 0, four = 0;
     setup_probe r;
     if (!pffft_internal_x86_probe()) {
         printf("Haswell-X setups: this build reads no x86 CPU: skipped\n");
         return;
     }
-    v3_built = t_v3_unit_state(&fused, &built) && built && !fused;
     cache_entry(f.leaf4[0], 1, 1, 8, 1, 64, 64);
     cache_entry(f.leaf4[1], 2, 1, 8, 1, 64, 64);
     cache_entry(f.leaf4[2], 3, 2, 8, 1, 64, 512);
@@ -2344,12 +2382,14 @@ test_haswell_x_setups(int have_wide) {
                 continue;
             }
             r = setup_reads(have_wide, &f, N, t, PFFFT_BACKEND_NATIVE);
-            native_decisions(&f, N, t, PFFFT_BACKEND_NATIVE, v3_built, &made, &v3, &pf);
+            native_decisions(&f, N, t, PFFFT_BACKEND_NATIVE, r.kernel, &made, &v3, &pf);
             check(r.made && r.lanes == 4 && r.v3 == v3 && r.pf == (pf && r.df <= 0),
                   "Haswell-X: the 4-lane setup the rules make", N, k);
             /* the copy, worked out apart from the rule */
-            check(v3 == (v3_built && t_haswell_x_v3((k ? 8ull : 4ull) * (unsigned long long)N, t_prefetch)),
-                  "Haswell-X: the 4-lane FMA copy only where the library keeps it", N, k);
+            check(v3
+                      == (t_v3_enabled && (!t_v3_fused || r.kernel)
+                          && t_haswell_x_v3((k ? 8ull : 4ull) * (unsigned long long)N, t_prefetch)),
+                  "Haswell-X: the 4-lane FMA transforms only where the library keeps them", N, k);
 #if !defined(PFFFT_WIDE_ALL_SIZES) && !defined(PFFFT_WIDE_UNKNOWN_CPUS)
             if (have_wide && !t_emulated) {
                 const int in = in_table(table, count, N);
@@ -2381,10 +2421,10 @@ test_haswell_x_setups(int have_wide) {
     /* end to end: real 1024 (4096 bytes per array) by default, and forced
        to the copy (NULL where the build has none to run) */
     r = setup_reads(have_wide, &f, 1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE);
-    check(r.made && r.lanes == 4 && r.v3 == (v3_built && t_haswell_x_v3(4096, t_prefetch)),
+    check(r.made && r.lanes == 4 && r.v3 == (t_v3_enabled && !t_v3_fused && t_haswell_x_v3(4096, t_prefetch)),
           "Haswell-X: real 1024 by default", r.v3, r.lanes);
     r = setup_reads(have_wide, &f, 1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3);
-    check(v3_built ? (r.made && r.lanes == 4 && r.v3) : !r.made, "Haswell-X: real 1024 forced to the copy", r.made,
+    check(t_v3_enabled ? (r.made && r.lanes == 4 && r.v3) : !r.made, "Haswell-X: real 1024 forced to FMA", r.made,
           r.v3);
     check(!f.bad, "Haswell-X: only valid leaves", 0, 0);
     printf("Haswell-X setups: %d with 8 lanes, %d with 4 lanes by default\n", eight, four);
@@ -3055,29 +3095,6 @@ test_alignment(void) {
     printf("alignment: %d cases\n", alignment_cases);
 }
 
-/* whether the transforms of s, a complex setup of N with the [re | im]
-   kernels, run one in both directions, worked out here from its plan and
-   schedule: the last pass of each sub-transform (whole, split block,
-   depth-first leaf) takes one where its radix has one (4; 8 and 6 with
-   the merged terminal passes) and its array has more than the library's
-   threshold (32 bytes per element); a forward plan of one radix-4 pass
-   takes none */
-static int
-t_ri_runs(const PFFFT_Setup* s, int N) {
-    int count, k, blocks = 1;
-    const int* plan = pffft_internal_plan(s, &count);
-    const int ip = count > 0 ? plan[count - 1] : 0, df = pffft_internal_depth_first_levels(s);
-    if (df > 0) {
-        blocks = 1 << (2 * df);
-    } else {
-        for (k = 0; k < pffft_internal_split_levels(s); ++k) {
-            blocks *= plan[k];
-        }
-    }
-    return (ip == 4 || (t_terminal_radix8 && (ip == 8 || ip == 6))) && !(count == 1 && ip == 4)
-           && (unsigned long long)(N / 4 / blocks) * 32u > pffft_internal_v3_ri_min_bytes();
-}
-
 /* split 4-lane setups (native lanes: SSE, NEON, four scalar lanes), one
    level (forced) and two (split limit 0): real 2048 (4, 4, 4, 8) and 3840
    (4, 4, 4, 3, 5), complex 576 (3, 3, 4, 4) and 1920 (5, 4, 4, 6): each
@@ -3120,7 +3137,7 @@ test_alignment_native_split(void) {
             PFFFT_Setup* s = pffft_internal_new_setup(n, PFFFT_COMPLEX, flags);
             const int runs = s && pffft_internal_v3_ri_kernels(s, PFFFT_FORWARD) > 0
                              && pffft_internal_v3_ri_kernels(s, PFFFT_BACKWARD) > 0;
-            check(!s || runs == t_ri_runs(s, n), "alignment: [re | im] kernels where expected", n, runs);
+            check(!s || runs == t_ri_runs(s, n, 1), "alignment: [re | im] kernels where expected", n, runs);
             pffft_destroy_setup(s);
             if (flags & PFFFT_BACKEND_SPLIT) {
                 test_alignment_size_levels(n, PFFFT_COMPLEX, ri, 1);

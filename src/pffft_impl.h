@@ -316,69 +316,15 @@ void pffft_lines_count(int counter);
 #define cosl(x) cos(x)
 #define sinl(x) sin(x)
 #endif
-#define SETUP_STRUCT PFFFT_Setup
+#define SETUP_STRUCT        PFFFT_Setup
+#define FUNC_ALIGNED_MALLOC pffft_aligned_malloc
+#define FUNC_ALIGNED_FREE   pffft_aligned_free
 #if defined(_MSC_VER) && !defined(__clang__)
 /* wrapped below: MSVC leaves the upper halves of the ymm registers as its
    code (auto-vectorized loops) left them */
-#define FUNC_TRANSFORM_UNORDRD pffft_v3_transform_body
-#define FUNC_TRANSFORM_ORDERED pffft_v3_transform_ordered_body
-#else
-#define FUNC_TRANSFORM_UNORDRD pffft_v3_transform
-#define FUNC_TRANSFORM_ORDERED pffft_v3_transform_ordered
+#define PF_V3_WRAPPED 1
 #endif
-#define FUNC_TRANSFORM_INTERNAL           pffft_v3_transform_internal
-#define FUNC_ZREORDER                     pffft_v3_zreorder
-#define FUNC_CPLX_FINALIZE                pffft_v3_cplx_finalize
-#define FUNC_CPLX_PREPROCESS              pffft_v3_cplx_preprocess
-#define FUNC_REAL_PREPROCESS_4X4          pffft_v3_real_preprocess_4x4
-#define FUNC_REAL_PREPROCESS              pffft_v3_real_preprocess
-#define FUNC_REAL_FINALIZE_4X4            pffft_v3_real_finalize_4x4
-#define FUNC_REAL_FINALIZE                pffft_v3_real_finalize
-#define FUNC_ALIGNED_MALLOC               pffft_aligned_malloc
-#define FUNC_ALIGNED_FREE                 pffft_aligned_free
-/* the other functions of pffft_priv_impl.h that this file compiles */
-#define pffft_cplx_finalize_ordered       pffft_v3_cplx_finalize_ordered
-#define pffft_cplx_preprocess_ordered     pffft_v3_cplx_preprocess_ordered
-#define pffft_cplx_finalize_df            pffft_v3_cplx_finalize_df
-#define pffft_cplx_preprocess_df          pffft_v3_cplx_preprocess_df
-#define pffft_cplx_finalize_df_ordered    pffft_v3_cplx_finalize_df_ordered
-#define pffft_cplx_preprocess_df_ordered  pffft_v3_cplx_preprocess_df_ordered
-#define pffft_cplx_finalize_split         pffft_v3_cplx_finalize_split
-#define pffft_cplx_finalize_split_ordered pffft_v3_cplx_finalize_split_ordered
-#define pffft_cplx_split_first_fwd        pffft_v3_cplx_split_first_fwd
-#define pffft_cplx_split_first_fwd_ip     pffft_v3_cplx_split_first_fwd_ip
-#define pffft_cplx_split_gather           pffft_v3_cplx_split_gather
-#define pffft_cplx_split_interleave       pffft_v3_cplx_split_interleave
-#define pffft_real_finalize_ordered       pffft_v3_real_finalize_ordered
-#define pffft_real_preprocess_ordered     pffft_v3_real_preprocess_ordered
-#define pffft_real_store_reverse          pffft_v3_real_store_reverse
-#define pffft_real_load_ordered           pffft_v3_real_load_ordered
-#define pffft_df_rev                      pffft_v3_df_rev
-#define pffft_split_store                 pffft_v3_split_store
-#define pffft_transform_real_ordered      pffft_v3_transform_real_ordered
-#define pffft_transform_complex_ordered   pffft_v3_transform_complex_ordered
-#define pffft_transform_complex_inplace   pffft_v3_transform_complex_inplace
-#define pffft_transform_complex_df        pffft_v3_transform_complex_df
-#define pffft_transform_real_split        pffft_v3_transform_real_split
-#define pffft_transform_complex_split     pffft_v3_transform_complex_split
-#define pffft_transform_scheduled         pffft_v3_transform_scheduled
-#define pffft_real_store_ordered          pffft_v3_real_store_ordered
-#define pffft_cplx_split_blocks           pffft_v3_cplx_split_blocks
-#define pffft_transform_unordered_body    pffft_v3_unordered_body
-#define pffft_transform_ordered_body      pffft_v3_ordered_body
-#define reversed_copy                     pffft_v3_reversed_copy
-#define unreversed_copy                   pffft_v3_unreversed_copy
-#define PF_PASS_PREFIX                    pffft_v3_
-#include "pffft_pass_names.h"
-void FUNC_TRANSFORM_UNORDRD(const PFFFT_Setup* setup, const float* input, float* output, float* work,
-                            pffft_direction_t direction);
-void FUNC_TRANSFORM_ORDERED(const PFFFT_Setup* setup, const float* input, float* output, float* work,
-                            pffft_direction_t direction);
-void pffft_v3_transform_internal(const PFFFT_Setup* setup, const float* in, float* out, v4sf* work,
-                                 pffft_direction_t direction, int ordered);
-void pffft_v3_zreorder(const PFFFT_Setup* setup, const float* input, float* output, pffft_direction_t direction);
-void pffft_v3_cplx_finalize(int n, const v4sf* in, v4sf* out, const v4sf* e);
-void pffft_v3_cplx_preprocess(int n, const v4sf* in, v4sf* out, const v4sf* e);
+#define PF_PASS_PREFIX pffft_v3_
 
 /* everything below is compiled for AVX2 and FMA, as the 8-lane backend
    (pffft_wide_impl.h); MSVC compiles the whole file so (/arch:AVX2) */
@@ -400,11 +346,7 @@ void pffft_v3_cplx_preprocess(int n, const v4sf* in, v4sf* out, const v4sf* e);
 #define VMADD(a, b, c)  _mm_fmadd_ps(a, b, c)
 #define VMSUB(a, b, c)  _mm_fnmadd_ps(a, b, c)
 #define VMSUBR(a, b, c) _mm_fmsub_ps(a, b, c)
-/* the 256-bit [re | im] kernels of the last complex pass
-   (pffft_passes_impl.h): compiled here alone, for AVX2 and FMA */
-#define PF_V3_RI        1
-#include "pffft_priv_impl.h"
-#undef PF_V3_RI
+#include "pffft_v3_impl.h"
 #if defined(_MSC_VER) && !defined(__clang__)
 void pffft_v3_transform(const PFFFT_Setup* setup, const float* input, float* output, float* work,
                         pffft_direction_t direction);
@@ -462,7 +404,7 @@ void pffft_native_zconvolve_scale(const PFFFT_Setup* setup, const float* dft_a, 
 void pffft_native_zconvolve(const PFFFT_Setup* setup, const float* dft_a, const float* dft_b, float* dft_ab);
 int pffft_native_zconvert_zp(const PFFFT_Setup* setup, const float* in, float* out, float scaling);
 int pffft_native_zconvolve_zp(const PFFFT_Setup* setup, const float* dft_x, const float* dft_hzp, float* dft_ab);
-#if PFFFT_V3
+#if PFFFT_V3_BUILT
 /* pffft_v3_tu.c */
 void pffft_v3_transform(const PFFFT_Setup* setup, const float* input, float* output, float* work,
                         pffft_direction_t direction);
@@ -527,6 +469,21 @@ void pffft_cplx_finalize(int n, const v4sf* in, v4sf* out, const v4sf* e);
 void pffft_cplx_preprocess(int n, const v4sf* in, v4sf* out, const v4sf* e);
 #endif
 #include "pffft_priv_impl.h"
+#if PFFFT_V3_INCLUDED
+/* the copy of pffft_v3_tu.c in this file, whose baseline has AVX2 and FMA:
+   the native transforms again, with the 256-bit kernels of the last complex
+   pass, for the setups that run one. The native code, which the other
+   setups run, has no test for them */
+#include <immintrin.h>
+#define PF_SECOND_COPY        1
+#define PFFFT_VARIANT_TU_PART 1
+#define PFFFT_V3_TU_PART      1
+#define PF_PASS_PREFIX        pffft_v3n_
+#include "pffft_v3_impl.h"
+#undef PFFFT_VARIANT_TU_PART
+#undef PFFFT_V3_TU_PART
+#undef PF_SECOND_COPY
+#endif
 
 int
 pffft_setup_simd_size(const PFFFT_Setup* setup) {
@@ -665,27 +622,23 @@ pffft_internal_has_prefetch(void) {
 }
 
 #if defined(PFFFT_V3_TU)
-/* what pffft_v3_tu.c compiled (it has no function where it compiles no
-   copy), as its data says where pffft.c uses the copy (PFFFT_V3). Where
-   pffft.c does not, nothing of the unit is referenced, so that a static
-   link leaves it out: the same configuration decides (PFFFT_V3_BUILT),
-   built but unused where pffft.c's baseline code is fused; without the
-   8-lane backend's configuration nothing (the tests' scalar copies of
-   pffft.c are not linked with it) */
-#if PFFFT_V3
+/* what pffft_v3_tu.c compiled, as its data says (it has no function where
+   it compiles no copy); without the 8-lane backend's configuration nothing
+   (the tests' scalar copies of pffft.c are not linked with it) */
+#if PFFFT_V3_BUILT
 extern const int pffft_v3_tu_built;
 #endif
 int
 pffft_internal_v3_unit_built(void) {
-#if PFFFT_V3
+#if PFFFT_V3_BUILT
     return pffft_v3_tu_built;
 #else
-    return PFFFT_V3_BUILT;
+    return 0;
 #endif
 }
 #endif
 
-#if PFFFT_V3 && defined(_MSC_VER)
+#if PFFFT_V3_BUILT && defined(_MSC_VER)
 /* pffft.c uses the 4-lane FMA copy: the instruction audit of MSVC images
    requires the copy's entries where the image holds this marker
    (tests/isa_audit.cmake, --require-if-v3), kept by the linker as
@@ -706,11 +659,7 @@ pffft_internal_baseline_fma(void) {
 
 int
 pffft_internal_v3_haswell_ep(void) {
-#if defined(PFFFT_V3_HASWELL_EP) && PFFFT_V3_HASWELL_EP
-    return 1;
-#else
-    return 0;
-#endif
+    return PFFFT_V3_ON_HASWELL_X;
 }
 
 int
@@ -781,15 +730,17 @@ pffft_internal_v3_ri_min_bytes(void) {
     return (unsigned long long)(PFFFT_V3_RI_MIN_BYTES);
 }
 
-int
-pffft_internal_v3_ri_kernels(const PFFFT_Setup* setup, pffft_direction_t direction) {
+/* the [re | im] kernel calls of one transform with the setup's plan, in a
+   setup that has them */
+static int
+pffft_ri_plan_kernels(const PFFFT_Setup* setup, pffft_direction_t direction) {
     /* the dispatch's conditions (cfftf1_passes_ps()) for
        the last pass of the plan, run once per sub-transform of the
        schedule: a depth-first leaf (4^df_levels of them), a split block
        (the product of the first one or two factors) or the whole one */
     const int nf = setup->ifac[1], ip = nf > 0 ? setup->ifac[nf + 1] : 0;
     int blocks = 1, k;
-    if (!(setup->kind & PFFFT_SETUP_RI) || setup->transform != PFFFT_COMPLEX || !PFFFT_V3_RI_RADIX(ip)) {
+    if (setup->transform != PFFFT_COMPLEX || !PFFFT_V3_RI_RADIX(ip)) {
         return 0;
     }
     if (setup->df_levels > 0) {
@@ -805,6 +756,11 @@ pffft_internal_v3_ri_kernels(const PFFFT_Setup* setup, pffft_direction_t directi
         return 0;
     }
     return PFFFT_V3_RI_SIZE(ip, setup->Ncvec / blocks / ip) ? blocks : 0;
+}
+
+int
+pffft_internal_v3_ri_kernels(const PFFFT_Setup* setup, pffft_direction_t direction) {
+    return (setup->kind & PFFFT_SETUP_RI) ? pffft_ri_plan_kernels(setup, direction) : 0;
 }
 
 #if defined(PFFFT_V3_RI_HOOKS)
@@ -864,12 +820,16 @@ int pffft_v3_ri_pass_check(int ip, int l1, int form, const float* in, float* ri,
 
 int
 pffft_internal_v3_ri_pass(int ip, int l1, int form, const float* in, float* ri, float* loop) {
-#if PFFFT_V3_BUILT
-    /* the copy runs only where pffft.c uses it and the CPU has AVX2 and FMA */
+#if PFFFT_V3
+    /* the copy runs only where the CPU has AVX2 and FMA */
     if (l1 < 1 || form < 0 || form > 2 || !pffft_internal_v3_available()) {
         return -1;
     }
+#if PFFFT_V3_INCLUDED
+    return pffft_v3n_ri_pass_check(ip, l1, form, in, ri, loop);
+#else
     return pffft_v3_ri_pass_check(ip, l1, form, in, ri, loop);
+#endif
 #else
     /* no copy compiled: no pass to run, the outputs untouched */
     (void)ip;
@@ -1456,6 +1416,26 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
             return pffft_w8_new_setup(N, transform, w8_df, split, max_bytes);
         }
     }
+#if PFFFT_V3_FUSED
+    if (v3_request == 0) {
+        /* the native code has the copy's arithmetic, so the copy gives a
+           setup nothing but the kernels: by the copy's rule, and only where
+           the plan runs one (the others do not read the CPU for it) */
+        PFFFT_Setup* s;
+        pffft_x86_cpu_id id;
+        df = pffft_native_df(N, transform, depth_first, &vendor, &ops);
+        split = pffft_x86_split(N, transform, 4, split, limit, &vendor, &ops, &max_bytes);
+        s = pffft_native_setup(N, transform, df, split, max_bytes, prefetch, 0, 0, &ops);
+        if (s && ri_request == 0
+            && (pffft_ri_plan_kernels(s, PFFFT_FORWARD) || pffft_ri_plan_kernels(s, PFFFT_BACKWARD))
+            && pffft_x86_v3_select(&ops, pffft_array_bytes(N, transform), 0, 0, PFFFT_PREFETCH, &id) > 0
+            && pffft_x86_ri_cpu(&id)) {
+            /* (the copy does not prefetch: without PFFFT_SETUP_PF) */
+            s->kind = PFFFT_SETUP_KIND_NATIVE | PFFFT_SETUP_V3 | PFFFT_SETUP_RI | PFFFT_SETUP_RI_LAST;
+        }
+        return s;
+    }
+#endif
 #if PFFFT_V3
     /* the arithmetic first, whatever the schedule */
     {
@@ -1482,6 +1462,15 @@ pffft_destroy_setup(PFFFT_Setup* setup) {
     pffft_native_destroy_setup(setup);
 }
 
+/* the functions of the 4-lane FMA copy that this build uses */
+#if PFFFT_V3_INCLUDED
+#define PFFFT_V3_TRANSFORM         pffft_v3n_transform
+#define PFFFT_V3_TRANSFORM_ORDERED pffft_v3n_transform_ordered
+#else
+#define PFFFT_V3_TRANSFORM         pffft_v3_transform
+#define PFFFT_V3_TRANSFORM_ORDERED pffft_v3_transform_ordered
+#endif
+
 void
 pffft_transform(const PFFFT_Setup* setup, const float* input, float* output, float* work, pffft_direction_t direction) {
 #if PFFFT_PREFETCH
@@ -1494,7 +1483,7 @@ pffft_transform(const PFFFT_Setup* setup, const float* input, float* output, flo
             pffft_w8_transform(setup, input, output, work, direction);
 #if PFFFT_V3
         } else if (setup->kind & PFFFT_SETUP_V3) {
-            pffft_v3_transform(setup, input, output, work, direction);
+            PFFFT_V3_TRANSFORM(setup, input, output, work, direction);
 #endif
         } else {
             pffft_native_transform_pf(setup, input, output, work, direction); /* PFFFT_SETUP_PF */
@@ -1507,7 +1496,7 @@ pffft_transform(const PFFFT_Setup* setup, const float* input, float* output, flo
         if (setup->kind == PFFFT_SETUP_KIND_W8) {
             pffft_w8_transform(setup, input, output, work, direction);
         } else {
-            pffft_v3_transform(setup, input, output, work, direction); /* PFFFT_SETUP_V3 */
+            PFFFT_V3_TRANSFORM(setup, input, output, work, direction); /* PFFFT_SETUP_V3 */
         }
     } else {
         pffft_native_transform(setup, input, output, work, direction);
@@ -1534,7 +1523,7 @@ pffft_transform_ordered(const PFFFT_Setup* setup, const float* input, float* out
             pffft_w8_transform_ordered(setup, input, output, work, direction);
 #if PFFFT_V3
         } else if (setup->kind & PFFFT_SETUP_V3) {
-            pffft_v3_transform_ordered(setup, input, output, work, direction);
+            PFFFT_V3_TRANSFORM_ORDERED(setup, input, output, work, direction);
 #endif
         } else {
             pffft_native_transform_ordered_pf(setup, input, output, work, direction); /* PFFFT_SETUP_PF */
@@ -1547,7 +1536,7 @@ pffft_transform_ordered(const PFFFT_Setup* setup, const float* input, float* out
         if (setup->kind == PFFFT_SETUP_KIND_W8) {
             pffft_w8_transform_ordered(setup, input, output, work, direction);
         } else {
-            pffft_v3_transform_ordered(setup, input, output, work, direction); /* PFFFT_SETUP_V3 */
+            PFFFT_V3_TRANSFORM_ORDERED(setup, input, output, work, direction); /* PFFFT_SETUP_V3 */
         }
     } else {
         pffft_native_transform_ordered(setup, input, output, work, direction);

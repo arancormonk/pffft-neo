@@ -95,7 +95,7 @@
 
 /* whether a [re | im] kernel runs the last complex pass of the setup
    (PFFFT_SETUP_RI_LAST; see cfftf1_passes_ps() below), an argument of the drivers
-   only where they are compiled (pffft_v3_tu.c: PF_V3_RI): PF_RI_PARAM in a
+   only where they are compiled (PF_V3_RI): PF_RI_PARAM in a
    driver's parameters, PF_RI_ARG(x) in its calls, both empty elsewhere,
    so that the other copies of the drivers are as they were. The including
    file undefines them after its last driver. */
@@ -3211,8 +3211,8 @@ static NEVER_INLINE(void) passf5_il_ip_ps(int ido, v4sf* c, const float* wa1, co
 #error "the [re | im] kernels need the 4-lane SSE vectors"
 #endif
 /*
-  The last complex pass with 256-bit [re | im] kernels (pffft_v3_tu.c only:
-  PF_V3_RI, defined there after the target pragmas; PFFFT_SETUP_RI). In that
+  The last complex pass with 256-bit [re | im] kernels (PF_V3_RI, for
+  PFFFT_SETUP_RI: pffft_v3_impl.h, compiled for AVX2 and FMA). In that
   pass (one complex element per leg, no twiddles) the real and the
   imaginary vector of an element lie next to each other, so one 256-bit
   register holds the element as [re | im]: a 32-byte load or store where
@@ -3478,10 +3478,10 @@ static NEVER_INLINE(void)
    form 0 forward, 1 backward, 2 backward interleaving, by the kernel into
    ri and by the 4-lane loop the dispatch would run instead into loop.
    Returns 0 for a radix this build has no kernel of. */
-int pffft_v3_ri_pass_check(int ip, int l1, int form, const float* in, float* ri, float* loop);
+int PF_PASS_NAME(ri_pass_check)(int ip, int l1, int form, const float* in, float* ri, float* loop);
 
 int
-pffft_v3_ri_pass_check(int ip, int l1, int form, const float* in, float* ri, float* loop) {
+PF_PASS_NAME(ri_pass_check)(int ip, int l1, int form, const float* in, float* ri, float* loop) {
     static const float no_twiddles[2] = {1.0f, 0.0f}; /* not read at ido == 2 */
     const v4sf* x = (const v4sf*)in;
     v4sf *r = (v4sf*)ri, *o = (v4sf*)loop;

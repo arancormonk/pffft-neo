@@ -89,7 +89,10 @@ PFFFT_EXPORT int validate_pffft_simd_ex(FILE* out);
    4-lane FMA transforms, and asks for those as PFFFT_BACKEND_V3 does (so
    NULL where they are not available, and with PFFFT_BACKEND_NO_V3 or
    PFFFT_BACKEND_W8); PFFFT_BACKEND_NO_RI leaves the choice of the backend
-   as it is and never takes the kernels. Both together: NULL. Toggling
+   as it is and never takes the kernels, so that in a build whose native
+   code is fused (PFFFT_V3_FUSED) a setup that only has those transforms
+   for their kernels runs the native code, with the same results. Both
+   together: NULL. Toggling
    them on a setup of the 4-lane FMA transforms with the same schedule
    gives the same results (but for the sign and payload of a NaN); a
    request whose arithmetic or lanes they change (PFFFT_BACKEND_RI forces
@@ -185,23 +188,24 @@ PFFFT_EXPORT int pffft_internal_has_prefetch(void);
 PFFFT_EXPORT int pffft_internal_v3_passes(const PFFFT_Setup* setup);
 PFFFT_EXPORT int pffft_internal_v3_available(void);
 /* 1 if pffft_v3_tu.c compiled the 4-lane FMA transforms (PFFFT_V3_BUILT),
-   else 0: in builds that compile the file (PFFFT_V3_TU). Where pffft.c
-   uses them, as the file's data says; where its baseline code is fused,
-   1 (built, never used) without a reference to the file. */
+   as its data says, else 0: in builds that compile the file (PFFFT_V3_TU) */
 PFFFT_EXPORT int pffft_internal_v3_unit_built(void);
 /* the thresholds of the rule that picks the 4-lane FMA transforms
    (PFFFT_X86_V3_MIN_BYTES, PFFFT_X86_V3_MAX_BYTES: pffft_cpu_x86.h), as
    pffft.c was compiled with them, and 1, where pffft.c uses the copy;
    else 0, and 0 for both */
 PFFFT_EXPORT int pffft_internal_v3_limits(unsigned long long* min_bytes, unsigned long long* max_bytes);
-/* 1 if pffft.c was compiled with PFFFT_V3_HASWELL_EP=1, which keeps the
-   4-lane FMA copy on Haswell-X (Intel family 6 model 3Fh) as on other
-   CPUs, else 0: the policy pffft_x86_v3_select() applies there, in every
-   build, whether or not it has the copy */
+/* 1 if Haswell-X (Intel family 6 model 3Fh) gets the 4-lane FMA copy by the
+   rule for other CPUs, else 0 (PFFFT_V3_ON_HASWELL_X): where pffft.c was
+   compiled with PFFFT_V3_HASWELL_EP=1, or its own baseline has FMA
+   (PFFFT_V3_FUSED). The policy pffft_x86_v3_select() applies there, in
+   every build, whether or not it has the copy */
 PFFFT_EXPORT int pffft_internal_v3_haswell_ep(void);
-/* 1 if pffft.c's own flags enable FMA on x86 (its native code is fused, so
-   it never uses the 4-lane FMA copy, which the build still has), as its
-   compiler predefines it (PFFFT_X86_HAVE_FMA) */
+/* 1 if pffft.c's own flags enable FMA on x86, as its compiler predefines it
+   (PFFFT_X86_HAVE_FMA), else 0. Its native code is then fused, with the
+   arithmetic of the 4-lane FMA transforms, and a setup gets those without a
+   request only where it runs a kernel of the last complex pass
+   (PFFFT_V3_FUSED, pffft_wide_config.h) */
 PFFFT_EXPORT int pffft_internal_baseline_fma(void);
 /* 1 if the setup runs the [re | im] kernels (PFFFT_BACKEND_RI), else 0 */
 PFFFT_EXPORT int pffft_internal_v3_ri(const PFFFT_Setup* setup);

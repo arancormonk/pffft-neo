@@ -258,10 +258,16 @@ mean), and within either code the schedules keep the guarantees above.
 `-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` leave them out; the first two keep the
 8-lane backend, whose 256-bit multiplies set off Haswell-X's transition too. A build whose own
 flags for `src/pffft.c` enable FMA already (`-mfma` or an `-march` level
-with it, MSVC's `/arch:AVX2` and later) never uses them, as its native
-code is fused: `pffft.c` decides from its own predefined macros and does
-not reference the copy, but the archive still carries the unused copy's
-object (`src/pffft_v3_tu.c` compiles it whatever the flags). Options or
+with it, MSVC's `/arch:AVX2` and later; `pffft.c` decides from its own
+predefined macros) has the same arithmetic in its native code. There only
+setups that run the 256-bit last pass described below use these transforms
+by default: complex ones, by the same rule, on Haswell-X too, where the
+native code has packed FMA in any case. As the plan and the schedule decide
+about that pass, a schedule request can change that choice there, but not
+the arithmetic. A project that compiles
+`src/pffft.c` itself, without `src/pffft_v3_tu.c`, gets them too where
+those flags have AVX2 and FMA: `pffft.c` then compiles them itself, which
+adds 20 to 80 KB of code to its object. Options or
 definitions that a parent project sets on `src/pffft.c` or
 `src/pffft_common.c` alone (source-file properties) do not reach the
 prefetching, line-store and 4-lane FMA objects or the tests' copies of
@@ -302,8 +308,8 @@ them, are enabled without a measurement. Cores that split 256-bit
 operations in halves (Zen and Zen+, Hygon, Excavator, Intel's E-core-only
 parts) and other or unknown CPUs keep the SSE loop. The kernels run only in
 setups that use the 4-lane FMA transforms, so on Haswell-X, which does not
-use those by default, only in setups forced to them or in builds with
-`PFFFT_V3_HASWELL_EP=1`.
+use those by default, only in setups forced to them, in builds with
+`PFFFT_V3_HASWELL_EP=1`, or where the library's own flags enable FMA.
 `PFFFT_BACKEND_RI` and `PFFFT_BACKEND_NO_RI` force either: the same
 results within the 4-lane FMA transforms and one schedule, but
 `PFFFT_BACKEND_RI` also forces those transforms, whose last bits differ

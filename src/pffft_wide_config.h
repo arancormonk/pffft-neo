@@ -78,24 +78,49 @@
   unit decides from these alone, never from its own flags (MSVC compiles it
   with /arch:AVX2), so both units agree whatever flags reach either.
 
-  PFFFT_V3: 1 when pffft.c uses the copy, which pffft_new_setup() picks per
-  setup after the CPU check of the 8-lane backend (pffft_cpu_x86.h): where
-  it is built and pffft.c's own baseline code is not fused already
-  (PFFFT_X86_HAVE_FMA, from pffft.c's predefined macros: -mfma and the
-  -march levels that have it with GCC and Clang, /arch:AVX2 and later with
-  MSVC), whose native code is then the same arithmetic. Such a build
-  carries the copy unused: pffft.c references nothing in it, so a static
-  link leaves its object out. Meaningful in pffft.c only.
+  PFFFT_V3: 1 when pffft.c uses a copy, which pffft_new_setup() picks per
+  setup after the CPU check of the 8-lane backend (pffft_cpu_x86.h). The one
+  in pffft_v3_tu.c where that is built. Else, PFFFT_V3_INCLUDED, one that
+  pffft.c compiles itself (pffft_v3_impl.h), where its own baseline has AVX2
+  and FMA and neither PFFFT_DISABLE_V3 nor PFFFT_DISABLE_FMA says no: a
+  project that compiles pffft.c for such a baseline without the other units
+  then has the 256-bit kernels of the last complex pass too. Not where the
+  unit is built: more code in pffft.c changes what GCC specializes in the
+  native code (GCC 16 at -O3: complex 16 forward took 4% longer on a Xeon
+  E5-2697 v3). Meaningful in pffft.c only.
+
+  PFFFT_V3_FUSED: 1 when the native code has the arithmetic of the copy
+  already, as pffft.c's baseline has FMA (PFFFT_X86_HAVE_FMA, from pffft.c's
+  predefined macros: -mfma and the -march levels that have it with GCC and
+  Clang, /arch:AVX2 and later with MSVC). The kernels are then all that the
+  copy adds, so pffft_new_setup() picks it only for setups that run one.
+  Meaningful in pffft.c only.
+
+  PFFFT_V3_ON_HASWELL_X: whether Haswell-X gets the copy by default
+  (pffft_cpu_x86.h): with PFFFT_V3_HASWELL_EP=1, and with PFFFT_V3_FUSED,
+  where the native code has packed FMA in any case.
 */
 #if PFFFT_WIDE && defined(PFFFT_V3_TU) && !defined(PFFFT_DISABLE_V3) && !defined(PFFFT_DISABLE_FMA)
 #define PFFFT_V3_BUILT 1
 #else
 #define PFFFT_V3_BUILT 0
 #endif
-#if PFFFT_V3_BUILT && !defined(PFFFT_X86_HAVE_FMA)
-#define PFFFT_V3 1
+#if PFFFT_WIDE && !PFFFT_V3_BUILT && defined(PFFFT_X86_HAVE_FMA) && defined(__AVX2__) && !defined(PFFFT_DISABLE_V3)    \
+    && !defined(PFFFT_DISABLE_FMA)
+#define PFFFT_V3_INCLUDED 1
 #else
-#define PFFFT_V3 0
+#define PFFFT_V3_INCLUDED 0
+#endif
+#define PFFFT_V3 (PFFFT_V3_BUILT || PFFFT_V3_INCLUDED)
+#if PFFFT_V3 && defined(PFFFT_X86_HAVE_FMA)
+#define PFFFT_V3_FUSED 1
+#else
+#define PFFFT_V3_FUSED 0
+#endif
+#if PFFFT_V3_FUSED || (defined(PFFFT_V3_HASWELL_EP) && PFFFT_V3_HASWELL_EP)
+#define PFFFT_V3_ON_HASWELL_X 1
+#else
+#define PFFFT_V3_ON_HASWELL_X 0
 #endif
 
 #endif /* PFFFT_WIDE_CONFIG_H */

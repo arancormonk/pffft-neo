@@ -288,12 +288,11 @@ else()
     # every function of the 4-lane FMA object is a pffft_v3_* one, which the
     # audit admits after the CPU check, its entries among them, or it has
     # none (no copy: PFFFT_DISABLE_V3 or PFFFT_DISABLE_FMA among the
-    # library's definitions; PFFFT_TEST_V3_UNUSED=1 requires the copy, which
-    # a fused build has unused); GCC's and Clang's coverage
-    # functions aside, which the audit holds to baseline x86-64 (ELF
-    # objects; Clang with -finstrument-functions also emits
-    # <immintrin.h>'s intrinsics out of line there, and in pffft.c's 8-lane
-    # code, which neither check admits)
+    # library's definitions; PFFFT_TEST_REQUIRE_V3=1 requires the copy);
+    # GCC's and Clang's coverage functions aside, which the audit holds to
+    # baseline x86-64 (ELF objects; Clang with -finstrument-functions also
+    # emits <immintrin.h>'s intrinsics out of line there, and in pffft.c's
+    # 8-lane code, which neither check admits)
     if(TARGET pffft_v3_object AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(
             NAME check_v3_names

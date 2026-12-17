@@ -151,6 +151,9 @@ endif()
 if(PFFFT_DISABLE_LINE_STORES)
     target_compile_definitions(PFFFT PRIVATE PFFFT_DISABLE_LINE_STORES=1)
 endif()
+if(PFFFT_DISABLE_V3)
+    target_compile_definitions(PFFFT PRIVATE PFFFT_DISABLE_V3=1)
+endif()
 if(PFFFT_DISABLE_FMA)
     target_compile_definitions(PFFFT PRIVATE PFFFT_DISABLE_FMA=1)
     if(MSVC)
@@ -458,8 +461,9 @@ endif()
 # as for pffft_wide_tu.c. Without IPO (pffft_variant_options()), so that no
 # code moves between this object and the baseline code. On other targets
 # the file has no code. The file compiles the copy whatever pffft.c's
-# flags; pffft.c uses it unless its own baseline code is fused already
-# (PFFFT_V3, src/pffft_wide_config.h), and then references nothing in it.
+# flags; where pffft.c's own baseline code is fused already, only complex
+# transforms with a 256-bit last pass use it (PFFFT_V3_FUSED,
+# src/pffft_wide_config.h).
 if(
     PFFFT_USE_SIMD
     AND PFFFT_ENABLE_WIDE_DISPATCH
