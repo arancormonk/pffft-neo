@@ -53,6 +53,8 @@ jobs:
           - {name: GCC x64, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1", fused: "-march=x86-64-v3"}
           - {name: GCC x64 without prefetching, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64 -DPFFFT_DISABLE_PREFETCH=ON", wide: "1", isa: "1", v3: "1"}
           - {name: Clang x64, os: ubuntu-24.04, args: "-DCMAKE_C_COMPILER=clang -DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1", fused: "-march=x86-64-v3"}
+          - {name: GCC x64 RelWithDebInfo, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64", config: RelWithDebInfo, wide: "1", isa: "1", v3: "1"}
+          - {name: GCC x64 MinSizeRel, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64", config: MinSizeRel, wide: "1", isa: "1", v3: "1"}
           - {name: GCC x64 without a processor name, os: ubuntu-24.04, args: "-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1"}
           - {name: GCC x86-64-v3, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64-v3", wide: "1", v3_unused: "1"}
           - {name: Clang x64 unfused, os: ubuntu-24.04, args: "-DCMAKE_C_COMPILER=clang -DPFFFT_DISABLE_FMA=ON", wide: "1", isa: "1"}

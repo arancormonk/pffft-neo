@@ -89,11 +89,15 @@
 
 #if defined(_MSC_VER) && !defined(__clang__)
 typedef __m256 pffft_v8sf;
-/* the callers in pffft.c may be compiled with legacy SSE encodings: clear
-   the upper halves of the ymm registers before returning to them */
-#define W8_ZEROUPPER() _mm256_zeroupper()
 #else
 typedef __m256 pffft_v8sf __attribute__((aligned(16)));
+#endif
+/* The callers in pffft.c may be compiled with legacy SSE encodings: clear
+   the upper halves of the ymm registers before returning to them. Clang does
+   that by itself, GCC only where it optimizes for speed (-O2 and above). */
+#if (defined(_MSC_VER) && !defined(__clang__)) || (defined(__OPTIMIZE_SIZE__) && !defined(__clang__))
+#define W8_ZEROUPPER() _mm256_zeroupper()
+#else
 #define W8_ZEROUPPER() ((void)0)
 #endif
 
@@ -1145,11 +1149,11 @@ W8_ENTRY(int) pffft_w8_zconvert_zp(const PFFFT_Setup* s, const float* in, float*
     const v4sf* vin = (const v4sf*)in;
     v4sf* vout = (v4sf*)out;
     const float nscaling = scaling / (float)s->N;
-    v4sf vs = LD_PS1(nscaling);
     if (s->transform != PFFFT_REAL) {
         return -1;
     }
     {
+        const v4sf vs = LD_PS1(nscaling);
         /* latch the scaled Nyquist coefficient before zeroing (in may be out);
        it is stored after the vector code, which does not touch float 8 */
         const float nyquist = in[W8_SIMD_SZ] * nscaling;

@@ -75,6 +75,19 @@ if [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]; then
     grep -q 'test_pffft_wide: OK' build/parent-lto/audit.log
   done
 fi
+# The instruction audit of CMake's other optimized build types (-O2, -Os)
+if [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]; then
+  for compiler in gcc clang; do
+    for type in RelWithDebInfo MinSizeRel; do
+      rm -rf build/build-type
+      cmake -S . -B build/build-type -G Ninja -DCMAKE_BUILD_TYPE=$type -DCMAKE_C_COMPILER=$compiler \
+        -DCMAKE_C_FLAGS=-march=x86-64 > /dev/null
+      cmake --build build/build-type --parallel 4 --target PFFFT > /dev/null
+      PFFFT_REQUIRE_ISA_AUDIT=1 ctest --test-dir build/build-type -R '^check_isa_baseline$' \
+        --output-on-failure --no-tests=error
+    done
+  done
+fi
 # The line-store object: left out where CMake names an x86 processor,
 # built for an AArch64 one (the sources decide the rest)
 for processor in x86_64 x86-64 x86-64-v3 AMD64 i686 aarch64; do

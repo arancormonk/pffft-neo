@@ -54,12 +54,10 @@ the library's code: the audit sees it in the objects and covers the linked
 `test_pffft_wide` too. GCC Release builds with `-finstrument-functions` pass;
 Clang then emits the intrinsics of `<immintrin.h>` as functions of their own,
 which fails the audit, so use `-finstrument-functions-after-inlining` with it.
-At -O2
-(RelWithDebInfo) the audit (as on main) can reject safe code (realigned
-frames indexed through a loop, local jump tables), so such builds fail it
-under `PFFFT_REQUIRE_ISA_AUDIT=1`. It has a
-known gap: a tail jump can carry a dirty upper state back to baseline code
-without a finding (issue #5); current GCC and Clang emit `vzeroupper` there.
+On Linux the audit passes with the flags of each of CMake's build types. GCC
+builds at `-O1` or `-Og`, which none of them uses, fail it: GCC adds no
+`vzeroupper` there, and it reaches vectors on the stack through indexes that
+the audit cannot prove aligned.
 
 ```sh
 cmake --preset asan-ubsan-debug
