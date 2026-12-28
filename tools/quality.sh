@@ -94,17 +94,19 @@ if [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]; then
     grep -q 'test_pffft_wide: OK' build/parent-lto/audit.log
   done
 fi
-# The instruction audit of CMake's other optimized build types (-O2, -Os)
+# The instruction audit of CMake's other optimized build types (-O2, -Os).
+# With -fno-builtin-memcpy every memcpy() of the 8-lane code is a call of
+# other code, where GCC adds no vzeroupper at -Os.
 if [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]; then
-  for compiler in gcc clang; do
-    for type in RelWithDebInfo MinSizeRel; do
-      rm -rf build/build-type
-      cmake -S . -B build/build-type -G Ninja -DCMAKE_BUILD_TYPE=$type -DCMAKE_C_COMPILER=$compiler \
-        -DCMAKE_C_FLAGS=-march=x86-64 > /dev/null
-      cmake --build build/build-type --parallel 4 --target PFFFT > /dev/null
-      PFFFT_REQUIRE_ISA_AUDIT=1 ctest --test-dir build/build-type -R '^check_isa_baseline$' \
-        --output-on-failure --no-tests=error
-    done
+  for build in "gcc RelWithDebInfo" "gcc MinSizeRel" "gcc MinSizeRel -fno-builtin-memcpy" "clang RelWithDebInfo" \
+    "clang MinSizeRel"; do
+    read -r compiler type option <<< "$build"
+    rm -rf build/build-type
+    cmake -S . -B build/build-type -G Ninja -DCMAKE_BUILD_TYPE="$type" -DCMAKE_C_COMPILER="$compiler" \
+      "-DCMAKE_C_FLAGS=-march=x86-64 $option" > /dev/null
+    cmake --build build/build-type --parallel 4 --target PFFFT > /dev/null
+    PFFFT_REQUIRE_ISA_AUDIT=1 ctest --test-dir build/build-type -R '^check_isa_baseline$' \
+      --output-on-failure --no-tests=error
   done
 fi
 # The line-store object: left out where CMake names an x86 processor,
