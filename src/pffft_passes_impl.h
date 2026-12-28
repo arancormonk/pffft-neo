@@ -2201,6 +2201,9 @@ split_block_plan(const int* plan, int* block) {
     assert(plan[1] > 2 && plan[1] + 2 <= IFAC_MAX_SIZE);
     block[0] = plan[0] / plan[2];
     block[1] = plan[1] - 1;
+#ifdef W8_ZEROUPPER /* the 8-lane copy: with -fno-builtin memcpy() is a call of other code */
+    W8_ZEROUPPER();
+#endif
     memcpy(block + 2, plan + 3, (size_t)block[1] * sizeof(int));
 }
 
