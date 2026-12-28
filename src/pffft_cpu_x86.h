@@ -367,14 +367,15 @@ pffft_x86_prefetch_passes(const pffft_x86_cpu_ops* ops, unsigned long long bytes
             ones: a transform run alone after other work pays the CPU's
             AVX clock transition, which made such a transform slower
             than the 4-lane code below that size, although back to back
-            8 lanes won from complex 128 points. On the Xeon any packed
-            FMA (at 128 bits as well) or 256-bit packed multiply, after a
-            stretch without one, stalled every core of the package for
-            about 10 us, then ran them at 2.90 instead of 3.10 GHz (6.5%
-            less work per unit of time) until 1.1 to 1.2 ms after the
-            last such instruction, then stalled them for about 10 us
-            again: one transform followed by 11.6 ms of scalar work took
-            about 100 us longer in all than with the 4-lane code.
+            8 lanes won from complex 128 points. On the Xeon one packed
+            FMA (at 128 bits as well) or a run of 256-bit packed
+            floating-point adds, subtracts or multiplies, after a stretch
+            without them, stalled every core of the package for about
+            10 us, then ran them at 2.90 instead of 3.10 GHz (6.5% less
+            work per unit of time) until 1.1 to 1.2 ms after the last
+            such instruction, then stalled them for about 10 us again:
+            one transform followed by 11.6 ms of scalar work took about
+            100 us longer in all than with the 4-lane code.
   inferred  not measured; cores whose documented 256-bit FP datapaths are
             full width and that have no AVX frequency licences, so the
             per-element instruction saving should carry over: the sizes of

@@ -187,14 +187,15 @@ measured class (`src/pffft_cpu_x86.h`), at the sizes of that class's table in
 sweeps (GCC 16 and Clang 23, twice each) found 8 lanes faster back to back at
 complex sizes from 128 points and real ones from 384 to 9600 points. A
 transform run alone after other work, however, pays that CPU's AVX clock
-transition. On the Xeon, any packed FMA (at 128 bits as well) or 256-bit packed
-multiply after a stretch without one stalled the cores of the package for about
-10 µs, ran them at 2.90 instead of 3.10 GHz (6.5% less work per unit of time)
-until 1.1 to 1.2 ms after the last such instruction, and stalled them for about
-10 µs again on the way back. Packed 128-bit multiplies without FMA, scalar FMA
-and 256-bit integer, load and store code did not set it off. (That host runs at
-its all-core turbo bins, with the deep idle states off; its one- and two-core
-bins are 3.6 and 3.3 GHz.) Most of the cost falls on the work after the
+transition. On the Xeon, one packed FMA (at 128 bits as well) or a run of
+256-bit packed floating-point adds, subtracts or multiplies, after a stretch
+without them, stalled the cores of the package for about 10 µs, ran them at 2.90
+instead of 3.10 GHz (6.5% less work per unit of time) until 1.1 to 1.2 ms after
+the last such instruction, and stalled them for about 10 µs again on the way
+back. Packed 128-bit multiplies without FMA, scalar FMA, 256-bit integer, load
+and store code and the 256-bit lane permute tried did not set it off. (That host
+runs at its all-core turbo bins, with the deep idle states off; its one- and
+two-core bins are 3.6 and 3.3 GHz.) Most of the cost falls on the work after the
 transform, so how much of it a caller sees depends on how much work follows: one
 transform followed by 11.6 ms of scalar work took about 100 µs longer in all,
 transform and that work together, than with the 4-lane SSE code (8 lanes at
@@ -243,8 +244,7 @@ forward transforms (GCC), so it took runs of about 300 (complex 2000 points) to
 the package keeps the AVX clock anyway, they saved 8.5 to 18% of that time. `target_compile_definitions(PFFFT PRIVATE
 PFFFT_V3_HASWELL_EP=1)` keeps them on Haswell-X; its default setups otherwise
 get the SSE code's accuracy. Broadwell and later Intel server parts use them as
-other CPUs do, unmeasured. A VEX-encoded copy without FMA, which would not set
-off the transition, is issue #11. Below 512 bytes per array
+other CPUs do, unmeasured. Below 512 bytes per array
 the call into them cost about what they saved, and on the Xeon without
 prefetching they were 3 to 5% slower than the SSE code out of the caches;
 other CPUs were not measured. The choice is made per
@@ -256,7 +256,8 @@ pooled relative RMS error was lower in every case, by 5% in the geometric
 mean), and within either code the schedules keep the guarantees above.
 `-DPFFFT_DISABLE_V3=ON`, `-DPFFFT_DISABLE_FMA=ON` and
 `-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` leave them out; the first two keep the
-8-lane backend, whose 256-bit multiplies set off Haswell-X's transition too. A build whose own
+8-lane backend, whose 256-bit floating-point arithmetic sets off Haswell-X's
+transition too. A build whose own
 flags for `src/pffft.c` enable FMA already (`-mfma` or an `-march` level
 with it, MSVC's `/arch:AVX2` and later; `pffft.c` decides from its own
 predefined macros) has the same arithmetic in its native code. There only
@@ -322,6 +323,20 @@ after `auto`; it refuses `+ri` where the transforms the operation times
 run no kernel (`reorder`, `zconv` and `setup` time none) and reports `+ri`
 only where they run one. With `PFFFT_BENCH_OFFSET=16` in its environment
 it starts every buffer 16 bytes past a 64-byte line (also 32 or 48).
+
+A library built for Haswell-X machines alone can have the 4-lane SSE code
+VEX-encoded without FMA: `"-DCMAKE_C_FLAGS=-mavx -mno-fma"` with GCC or Clang,
+or `target_compile_options(PFFFT PRIVATE -mavx -mno-fma)` in a parent project.
+It then needs a CPU with AVX. On the Xeon its complex transforms of 512 bytes to
+128 KiB per array and its real ones of 512 bytes to 256 KiB took 2.4 to 4.9%
+less time than the default build's, back to back (geometric means of each kind,
+with GCC 16 and Clang 23), with the same bits on every input tried. No clock
+transition was detected in 1628 single transforms of up to 128 KiB per array;
+the 8-lane transforms, complex ones from 20480 points, still set it off. A copy
+of that code to choose at run time was measured and left out: from 512 bytes to
+below 16 KiB per array it took 3.8 to 3.9% less time than the SSE code on the
+Xeon, on a Ryzen 9 5950X it took 9 to 10% longer than the 4-lane FMA transforms,
+and it would add at least 51 KB of code to x86-64 Release builds.
 
 Large real transforms, and complex ones whose plan the depth-first schedule
 does not take (lengths with a factor 5, or with 3s that do not form the
