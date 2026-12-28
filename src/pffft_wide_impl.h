@@ -666,6 +666,7 @@ static ALWAYS_INLINE(void) w8_real_preprocess_impl(int Ncvec, const v4sf* in, v4
     int b, m, dk = Ncvec / W8_SIMD_SZ, L = 2 * Ncvec;
     v4sf y[16], zr[4], zi[4];
     assert(in != out);
+    assert(dk > 0); /* N is a positive multiple of 128 (pffft_wide_supports()): block 0 sets zr and zi */
     for (b = 0; b < dk; ++b) {
         if (ordered) {
             w8_real_load_ordered((const float*)in, y, L, b);
