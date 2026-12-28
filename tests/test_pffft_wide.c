@@ -2151,10 +2151,13 @@ native_decisions(const fake_cpu* cpu, int N, pffft_transform_t t, int backend, i
     const int request = (backend & PFFFT_BACKEND_V3) ? 1 : (backend & PFFFT_BACKEND_NO_V3) ? -1 : 0;
     const int mode = (backend & PFFFT_BACKEND_PREFETCH) ? 1 : (backend & PFFFT_BACKEND_NO_PREFETCH) ? -1 : 0;
     fake_cpu f = *cpu;
-    int select = request > 0 ? -1 : 0;
+    /* in a library without the 4-lane FMA transforms: no setup where they
+       are forced, else a native one */
+    *made = request <= 0;
+    *v3 = 0;
     if (t_v3_enabled) {
         pffft_x86_cpu_ops ops = fake_ops(&f);
-        select = t_v3_select(&ops, bytes, real, request, t_prefetch);
+        int select = t_v3_select(&ops, bytes, real, request, t_prefetch);
         if (select > 0 && request == 0 && t_v3_fused) {
             /* as t_v3_automatic() */
             pffft_x86_cpu_id id;
@@ -2162,11 +2165,11 @@ native_decisions(const fake_cpu* cpu, int N, pffft_transform_t t, int backend, i
             (void)probe(&f, 1, &id);
             select = kernel && !(backend & PFFFT_BACKEND_NO_RI) && pffft_x86_ri_cpu(&id);
         }
+        *made = select >= 0;
+        *v3 = select > 0;
     }
-    *made = select >= 0;
-    *v3 = select > 0;
     f = *cpu;
-    *pf = t_prefetch && select == 0 && mode >= 0 && (mode > 0 || prefetch_of(&f, bytes, real));
+    *pf = t_prefetch && *made && !*v3 && mode >= 0 && (mode > 0 || prefetch_of(&f, bytes, real));
 }
 
 /* the whole setup path reads each CPUID leaf, and XGETBV, once at most,
