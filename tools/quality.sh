@@ -175,7 +175,9 @@ if [[ $pads == ON ]]; then
 fi
 clang-tidy --quiet -p build/consumer tests/consumer/main.c
 clang-tidy --quiet -p build/bench-smoke benchmarks/bench_fft.cpp
-run-clang-tidy -quiet -j 4 -p build/quality
+# The library's code is in headers. Clang's analyzer starts only in functions
+# written in the source file itself, unless told to take those in headers too.
+run-clang-tidy -quiet -j 4 -p build/quality -extra-arg=-Xclang -extra-arg=-analyzer-opt-analyze-headers
 # Cppcheck selects the portable GNU C implementation of the shared code.
 cppcheck --project=build/quality/compile_commands.json -D__GNUC__=4 --std=c99 \
   --enable=warning,performance,portability --error-exitcode=1 -j4
