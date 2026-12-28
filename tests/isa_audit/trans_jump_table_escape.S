@@ -10,7 +10,9 @@
 #  define RODATA32 .section .rodata.a32,"a"
 #endif
 // expect: transition w8_jte
-// a jump table with an entry outside the function is no local dispatch
+// expect: transition w8_jte_other
+// a jump table with an entry outside the function is no local dispatch; what
+// it enters, w8_jte_other, returns with the upper state dirty
 	.text
 	.globl w8_jte
 w8_jte:

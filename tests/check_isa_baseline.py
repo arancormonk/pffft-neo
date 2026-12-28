@@ -23,7 +23,8 @@ align       Every instruction that requires an aligned memory operand, in
             provably access an aligned address: a stack slot whose offset
             is known modulo 32 (tracked from rsp = 8 mod 16 at entry), or
             RIP-relative data whose section alignment and offset (with the
-            relocation applied) suffice. Anything else is reported.
+            relocation applied) suffice. Anything else is reported. Nothing
+            is known where other code enters a function behind its start.
 transition  In the 8-lane backend: no legacy-SSE instruction, no call or
             tail jump to other code and no return to other code while the
             upper halves of the ymm registers may be dirty. Interprocedural:
@@ -31,9 +32,7 @@ transition  In the 8-lane backend: no legacy-SSE instruction, no call or
             function reached by a tail jump returns where the one that
             jumped to it would. Calls and jumps are checked where they go,
             in an object where their relocations say, not only where objdump
-            shows them (not in an ELF object in which an allocated section
-            has the name of another section, which objdump does not tell
-            apart: clang -fno-unique-section-names).
+            shows them.
 
 A fourth, decode, makes the others sound: bytes objdump cannot decode, and
 branches to an address inside a function that is not the start of an
@@ -45,7 +44,13 @@ entries are read from the relocations or the image. Both that proof and the
 stack tracking of the align rule use one model of the registers each
 instruction writes, implicit writes included (written()); an instruction it
 does not know invalidates the proof and everything tracked. Conditional
-branches out of a function are tail exits on their taken edge.
+branches out of a function are tail exits on their taken edge. Proven or not,
+an indirect jump is followed to every start of a block in its function and to
+all that the function's jump tables name (table_entries(), with its limits).
+Not so for an ELF object in which an allocated section has the name of another
+section (clang -fno-unique-section-names), which objdump does not tell apart:
+there the audit reads jump tables for the proofs only, and follows a branch to
+the place that its relocation gives only to find returns.
 
 Code at an address with several names (identical functions folded by the
 linker, aliases) is 8-lane code for the isa rule only if all of its names
@@ -134,6 +139,7 @@ usage: check_isa_baseline.py [--objdump PATH] [--no-fma] [--no-transitions] [--w
        --self-test with --linker (link.exe or lld-link, COFF fixtures) also
        links each fixture into a DLL and audits it by its map.
 """
+import collections
 import contextlib
 import io
 import os
@@ -663,9 +669,13 @@ def reg_bits(name):
     return 0
 
 
+Dispatch = collections.namedtuple("Dispatch", "lea load count kind")
+
+
 def jump_table_dispatch(f, i, incoming=None):
-    """(lea, load, count, kind) of a proven table dispatch ending in the
-    register-indirect jump f.insns[i], or None:
+    """the Dispatch of a proven table dispatch ending in the
+    register-indirect jump f.insns[i] (its lea, its load, the number of
+    entries, the kind of table), or None:
 
         cmp $N, idx; ja/jae default          (adjacent: the bounds check)
         movslq %eJ, %rI / mov %eJ, %eI       (index extensions, optional)
@@ -803,7 +813,7 @@ def jump_table_dispatch(f, i, incoming=None):
         {insn.target for insn in f.insns if insn.target is not None and branch_reloc(insn) is None}
     if any(f.insns[r].addr in targets for r in range(first + 1, i + 1)):
         return None
-    return lea, load, count, kind
+    return Dispatch(lea, load, count, kind)
 
 
 class Context:
@@ -866,9 +876,10 @@ GOT_RELOCS = ("R_X86_64_GOTPCREL", "R_X86_64_GOTPCRELX", "R_X86_64_REX_GOTPCRELX
 
 
 def branch_finder(funcs, kind, syms, secs, exact=False):
-    """goes_to(f, insn): (function, address in it) that a branch or call goes
-    to, direct or through the GOT entry of a symbol; (None, None) where it
-    is not known or in no function: in another object, among others, where
+    """(goes_to, at). at(place): (function, address in it) of a place,
+    (code_key, address); goes_to(f, insn): that of the place a branch or call
+    goes to, direct or through the GOT entry of a symbol. (None, None) where
+    it is not known or in no function: in another object, among others, where
     syms lacks the symbol (tables(): in an ELF section whose name starts
     without a dot), or, unless exact, for what branch_place() does not read:
     ELF relocations of 8 bits, and COFF targets in front of the section,
@@ -887,6 +898,11 @@ def branch_finder(funcs, kind, syms, secs, exact=False):
                 code.setdefault((unit, key[1]), code[(unit, name)])
     starts = {k: [f.addr for f in fs] for k, fs in code.items()}
 
+    def at(place):
+        k, a = place
+        n = bisect.bisect_right(starts.get(k, []), a) - 1
+        return (code[k][n], a) if n >= 0 and a < code[k][n].span_end() else (None, None)
+
     def goes_to(f, insn):
         place, usyms = None, syms.get(f.unit, {})
         if insn.target is not None and exact and kind != "image" and branch_reloc(insn) is not None:
@@ -897,12 +913,8 @@ def branch_finder(funcs, kind, syms, secs, exact=False):
         elif kind != "image" and indirect_exit(insn):
             got = [usyms.get(sym) for _, rtype, sym, _ in insn.relocs if rtype in GOT_RELOCS]
             place = ((f.unit, got[0][0]), got[0][1]) if got and got[0] else None
-        if place is None:
-            return None, None
-        k, a = place
-        n = bisect.bisect_right(starts.get(k, []), a) - 1
-        return (code[k][n], a) if n >= 0 and a < code[k][n].span_end() else (None, None)
-    return goes_to
+        return at(place) if place is not None else (None, None)
+    return goes_to, at
 
 
 def named_place(insn, usyms):
@@ -924,6 +936,154 @@ def named_place(insn, usyms):
             addend += nxt - off
         return sec, value + addend
     return None
+
+
+# the fields of jump tables by their relocation, ELF by name, COFF by number
+# (ADDR64, ADDR32, ADDR32NB, REL32, and GNU's relative one of 64 bits): (size,
+# and for one relative to the table what its relocation counts from, as an
+# offset from the field; None: absolute, or relative to the image)
+TABLE_FIELDS = {"R_X86_64_64": (8, None), "R_X86_64_32": (4, None), "R_X86_64_PC32": (4, 0), "R_X86_64_PC64": (8, 0),
+                1: (8, None), 2: (4, None), 3: (4, None), 4: (4, 4), 14: (8, 8)}
+
+
+def table_entries(funcs, ctx, syms, at, dispatches, targets):
+    """[(function, instruction, function entered, address in it)]: the code
+    that the jump tables of the functions name, and the instruction that
+    names the table, whether the jump through it is proven or not.
+
+    A table begins at a place that an instruction names. In an object it goes
+    on while its fields are relocated, absolute or relative to its start
+    (TABLE_FIELDS); a field that leads out of the object is passed over. In a
+    linked program the fields hold their values: there the instruction is a
+    lea, and the table goes on while its 32-bit values, relative to its
+    start, lead to decoded instructions.
+
+    A proven dispatch says how many fields its table has (dispatches:
+    [(function, index of the jump, Dispatch)]); in a linked program its table
+    has been read (targets: {(id(function), index of the jump): addresses, or
+    None}). Any other table ends at the next place that an instruction names,
+    and counts only if it leads into the function that names it, or into a
+    part of that (.cold). Otherwise it is another function's, right behind the
+    data that the instruction is about, or none: in a linked program other
+    data leads to instructions by chance, such as an array of sizes, so that
+    there only the entries in the function count.
+
+    Limits. Of a linked program only the tables in .text, .rdata and .rodata
+    are read. Of those that no proven dispatch reads, it does not see the
+    ones that are relative to the image (MSVC, whose 8-lane and 4-lane FMA
+    objects are audited themselves) or absolute (code that is not
+    position-independent) or have 64-bit fields (the large code model), nor
+    what follows an entry that leads into an instruction or to code that
+    nothing else reaches (an image audited by its map). A table that is only
+    named by an address in front of it (an index that does not begin at 0) is
+    not seen, nor is any in a COFF archive: objdump does not print the addends
+    in the fields. The transition rule follows the jump to every block start
+    all the same, the align rule only in a function with other entries."""
+    insns = {insn.addr for f in funcs for insn in f.insns} if ctx.kind == "image" else ()
+
+    def field(unit, sec, start, o):
+        """(size, place) of the field at o of a table that begins at start;
+        None behind its end"""
+        if ctx.kind == "image":
+            v = read32(ctx.data, o, signed=True)
+            return (4, ((unit,), start + v)) if v is not None and start + v in insns else None
+        if ctx.kind == "coff-object":
+            data, relocs = ctx.coff.section(sec) if sec > 0 else (b"", {})
+            rtype, sym = relocs.get(o, (None, None))
+            size, relative = TABLE_FIELDS.get(rtype, (0, None))
+            to, value = ctx.coff.symbols.get(sym, (None, 0))
+            addend = int.from_bytes(data[o:o + size], "little", signed=True)
+        else:
+            rtype, sym, addend = ctx.drel.get(unit, {}).get(sec, {}).get(o, (None, None, 0))
+            size, relative = TABLE_FIELDS.get(rtype, (0, None))
+            to, value = syms.get(unit, {}).get(sym, (None, 0))
+        if relative is not None:
+            addend -= relative + o - start
+        return (size, ((unit, to), value + addend)) if size else None
+
+    named = {}                      # {(unit, section, offset): [(function, instruction)]}
+    for f in funcs:
+        for insn in f.insns:
+            place = None
+            if ctx.kind != "image":
+                if insn.relocs and insn.target is None:
+                    place = named_place(insn, syms.get(f.unit, {}))
+            elif insn.mnem.startswith("lea") and insn.mem and insn.mem[1] == "%rip":
+                place = None, insn.addr + insn.size + (imm(insn.mem[0]) if insn.mem[0] else 0)
+            if place is not None:
+                named.setdefault((f.unit, *place), []).append((f, insn))
+    # the lengths of the proven dispatches' tables: not where a linked
+    # program does not hold all fields
+    counts = {(id(f), (d.load if d.kind == "rva" else d.lea).addr): d.count for f, i, d in dispatches
+              if ctx.kind != "image" or targets[id(f), i] is not None}
+    inner = {(unit, sec, start + 4 * k) for (unit, sec, start), users in named.items() for f, insn in users
+             for k in range(1, counts.get((id(f), insn.addr), 1))}      # (no tables of their own)
+    out = [(f, f.insns[i], *at(((f.unit,), a))) for f, i, _ in dispatches if ctx.kind == "image"
+           for a in targets[id(f), i] or ()]
+    for (unit, sec, start), users in named.items():
+        for f, insn in users:
+            count, o, entries = counts.get((id(f), insn.addr)), start, []
+            if count is not None and ctx.kind == "image" or count is None and (unit, sec, start) in inner:
+                continue                                # (read with the dispatch)
+            while o == start or (len(entries) < count if count is not None else (unit, sec, o) not in named):
+                found = field(unit, sec, start, o)
+                if found is None:
+                    break
+                entries.append(at(found[1]))
+                o += found[0]
+            if count is None:
+                # pointers to other functions are no part of it, but can lie
+                # behind it; with none but pointers it is no table
+                entries = [(g, a) for g, a in entries if g is not None and (a != g.addr or same_function(f, g))]
+                own = [(g, a) for g, a in entries if same_function(f, g)]
+                if all(g is f and a == f.addr for g, a in own):
+                    continue
+                entries = own if ctx.kind == "image" else entries
+            out += [(f, insn, g, a) for g, a in entries]
+    return [e for e in dict.fromkeys(out) if e[2] is not None]
+
+
+def same_function(f, g):
+    """whether f and g are one function, or parts of one that a compiler split (.cold)"""
+    return f.name.split(".cold")[0] == g.name.split(".cold")[0]
+
+
+def entered(funcs, goes_to, entries):
+    """what enters functions besides their start and their own direct jumps
+    (entries: table_entries()):
+    {id(function): its instructions that its own jump tables name},
+    {id(function): those behind its start that calls enter, jumps and jump
+    tables of other functions, or its own jumps where they have a relocation},
+    {id(function): [(function, address)], the places in others that its jump
+    tables name},
+    {id(function)} of those that branches of others or jump tables enter.
+    The align rule knows nothing of the second kind. Where a compiler splits
+    a function and one part jumps back into another with an aligned frame
+    (GCC's .cold parts, above all in profile-guided builds), it so reports
+    accesses that are in order."""
+    index = {id(f): index_by_addr(f) for f in funcs}
+    cases, unknown, parts, reached = {}, {}, {}, {id(g) for f, _, g, _ in entries if g is not f}
+    for f, _, g, a in entries:
+        if a not in index[id(g)]:
+            continue
+        if g is f:
+            cases.setdefault(id(f), set()).add(index[id(f)][a])
+            continue
+        parts.setdefault(id(f), []).append((g, a))
+        if a != g.addr:
+            unknown.setdefault(id(g), set()).add(index[id(g)][a])
+    for f in funcs:
+        for insn in f.insns:
+            call = insn.mnem.startswith("call")
+            if call or is_jump(insn):
+                g, a = goes_to(f, insn)
+                if g is None or g is f and not call and branch_reloc(insn) is None:
+                    continue                        # (dataflow() follows it)
+                if g is not f:
+                    reached.add(id(g))
+                if a != g.addr and a in index[id(g)]:
+                    unknown.setdefault(id(g), set()).add(index[id(g)][a])
+    return cases, unknown, parts, reached
 
 
 def read32(data, a, signed=False):
@@ -1034,6 +1194,14 @@ def indirect_exit(insn):
     """an indirect jump through a RIP-relative pointer (the import table, a
     GOT entry): it leaves the function"""
     return insn.ops.startswith("*") and "(%rip)" in insn.ops
+
+
+def through_table(insn):
+    """whether an indirect jump can be one through a jump table: through a
+    register, or through memory that a register addresses, not through a
+    pointer at a fixed place. (A limit: a retpoline with a jump table, which
+    takes -mindirect-branch and -fjump-tables, is a direct jump to a thunk.)"""
+    return insn.mem[1] != "%rip" if insn.mem else insn.ops.startswith("*%")
 
 
 def prune_unreachable(funcs, ctx, redecode=None):
@@ -1790,20 +1958,30 @@ def block_starts(func, addr_index):
     return sorted(starts) or list(range(len(func.insns)))
 
 
-def dataflow(func, entry, transfer, join, start=0):
+def dataflow(func, entry, transfer, join, start=0, cases=None, unknown=()):
     """forward data flow over the instructions from one of them on; returns
-    the state before each"""
+    the state before each. cases: the instructions that jump tables name; if
+    given, every jump that can be one through a table leads to them and to
+    the block starts, also a jump through memory. unknown: instructions that
+    are entered with nothing known, the empty state. A state None from
+    transfer leads nowhere."""
     addr_index = index_by_addr(func)
-    blocks = block_starts(func, addr_index)
+    blocks = sorted({*block_starts(func, addr_index), *(cases or ())})
     before = [None] * len(func.insns)
     if not func.insns:
         return before
     before[start] = entry
-    work = [start]
+    for i in unknown:
+        before[i] = {}
+    work = [start, *unknown]
     while work:
         i = work.pop()
-        out = transfer(func.insns[i], before[i])
-        for s in successors(func, i, addr_index, blocks):
+        insn = func.insns[i]
+        out = transfer(insn, before[i])
+        if out is None:
+            continue
+        table = cases is not None and is_jump(insn) and indirect(insn) and through_table(insn)
+        for s in blocks if table else successors(func, i, addr_index, blocks):
             new = out if before[s] is None else join(before[s], out)
             if new != before[s]:
                 before[s] = new
@@ -2011,10 +2189,27 @@ def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=Non
         ctx.incoming = incoming_targets(funcs, ctx.kind, syms)
         findings += decode_findings(funcs)
         dead = set() if linked else unreferenced(objdump, path, funcs, local)
-    # the functions whose branches lead to known places: not those of an
-    # object with sections of one name, which objdump does not tell apart
-    # (clang -fno-unique-section-names)
+    # the functions whose branches and jump tables lead to known places: not
+    # those of an object with sections of one name, which objdump does not
+    # tell apart (clang -fno-unique-section-names)
     placed = [f for f in funcs if ctx.kind == "image" or "shared names" not in secs.get(f.unit, {})]
+    goes_to, at = branch_finder(funcs, ctx.kind, every, secs, exact=True)
+    plt = linkage_table(funcs) if linked else {}
+    dispatches, targets = [], {}    # {(id(function), index of a jump): addresses of its proven table}
+    for f in funcs:
+        for i, insn in enumerate(f.insns):
+            if is_jump(insn) and insn.ops.startswith("*%"):
+                d = jump_table_dispatch(f, i, ctx.incoming_for(f))
+                if d is None:
+                    continue
+                dispatches.append((f, i, d))
+                c = ctx
+                if c.kind == "elf-object":
+                    c = Context("elf-object", syms=syms.get(f.unit, {}), drel=ctx.drel.get(f.unit, {}))
+                    c.incoming = ctx.incoming
+                targets[id(f), i] = table_targets(f, i, c)
+    entries = table_entries(placed, ctx, every, at, dispatches, targets)
+    cases, unknown, parts, reached = entered(placed, goes_to, entries)
     by_name = {}
     for f in funcs:
         for a in f.aliases:
@@ -2040,7 +2235,16 @@ def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=Non
         if not needs:
             continue
         entry = {"rsp": frozenset({8, 24})}
-        before = dataflow(f, entry, stack_transfer, stack_join)
+        flows = [dataflow(f, entry, stack_transfer, stack_join)]
+        if id(f) in cases or id(f) in unknown:
+            # once more, with what tables and other code enter. An access must
+            # be proven in both, so that one which only such an entry reaches
+            # stays not proven. This one ends at calls that do not return: an
+            # unknown state in a cold part must not run into the code behind
+            def transfer(insn, st, f=f):
+                stops = insn.mnem.startswith("call") and no_return(f, insn, plt)
+                return None if stops else stack_transfer(insn, st)
+            flows.append(dataflow(f, entry, transfer, stack_join, 0, cases.get(id(f), ()), unknown.get(id(f), ())))
         usyms, usecs = syms.get(f.unit, {}), secs.get(f.unit, {})
         for i, a in needs:
             insn = f.insns[i]
@@ -2055,8 +2259,9 @@ def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=Non
                     salign, off = t
                     ok = salign >= a and off % a == 0
                     why = f"RIP-relative offset {off:#x} in a 2**{salign.bit_length() - 1} section"
-            elif mem_base and not index and before[i] is not None:
-                st = before[i].get(reg(mem_base), TOP)
+            elif mem_base and not index and flows[0][i] is not None:
+                sts = [before[i].get(reg(mem_base), TOP) for before in flows if before[i] is not None]
+                st = TOP if TOP in sts else frozenset().union(*sts)
                 if st is TOP:
                     why = f"{mem_base} not a tracked stack address"
                 else:
@@ -2069,25 +2274,17 @@ def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=Non
 
     if check_transitions:
         def local_jt(f, i):
-            c = ctx
-            if c.kind == "elf-object":
-                c = Context("elf-object", syms=syms.get(f.unit, {}), drel=ctx.drel.get(f.unit, {}))
-                c.incoming = ctx.incoming
-            t = table_targets(f, i, c)
+            t = targets.get((id(f), i))
             return t is not None and all(f.addr <= a < f.span_end() for a in t)
         live = [f for f in funcs if (f.unit, f.name) not in dead]
-        plt = linkage_table(funcs) if linked else {}
         found = transitions(live, by_name, local_jt, plt)
         # by places: first the returns, by the symbols that the proofs go by,
-        # then the whole rule, by all symbols. The second does not stand in for
-        # the first: a function that more code is found to call returns less
-        # often to code out of sight
-        goes_to = branch_finder(funcs, ctx.kind, every, secs, exact=True)
-        known = {id(f) for f in live}.union(
-            id(g) for f in placed for insn in f.insns if is_jump(insn) or insn.mnem.startswith("call")
-            for g in goes_to(f, insn)[:1] if g is not f)
-        for more in (transitions_by_place(live, branch_finder(funcs, ctx.kind, syms, secs), local_jt, plt),
-                     transitions_by_place([f for f in placed if id(f) in known], goes_to, local_jt, plt, whole=True)):
+        # then the whole rule, by all symbols and jump tables. The second does
+        # not stand in for the first: a function that more code is found to
+        # call returns less often to code out of sight
+        known = {id(f) for f in live} | reached
+        for more in (transitions_by_place(live, branch_finder(funcs, ctx.kind, syms, secs)[0], local_jt, plt),
+                     transitions_by_place([f for f in placed if id(f) in known], goes_to, local_jt, plt, cases, parts)):
             reported = {(f.unit, f.name, insn.addr) for _, f, insn, _ in found}
             found += [x for x in more if (x[1].unit, x[1].name, x[2].addr) not in reported]
         findings += found
@@ -2183,7 +2380,7 @@ def transitions(funcs, by_name, local_jt=lambda f, i: False, plt=None):
     return list(findings.values())
 
 
-def transitions_by_place(funcs, goes_to, local_jt=lambda f, i: False, plt=None, whole=False):
+def transitions_by_place(funcs, goes_to, local_jt=lambda f, i: False, plt=None, cases=None, parts=None):
     """the findings of the transition rule that transitions() misses, which
     joins a function's callers and knows what a branch names, not where it
     goes. Here it leads to a place, an address in a function (goes_to:
@@ -2197,16 +2394,20 @@ def transitions_by_place(funcs, goes_to, local_jt=lambda f, i: False, plt=None, 
 
     Returns: an 8-lane function reached by a tail jump returns to the caller
     of the function that jumped. The entries whose returns leave the 8-lane
-    code are followed: the places that other code calls (clean, by contract),
-    the starts of the functions that nothing in sight calls or that other
-    code names in a call or jump not followed (from another member of an
-    archive), and through their tail jumps.
+    code are followed: the places that other code calls, jumps to or names in
+    a jump table (clean, by contract), the starts of the functions that
+    nothing in sight calls or that other code names in a call or jump not
+    followed (from another member of an archive), and through their tail
+    jumps.
 
-    whole: legacy SSE code, and calls and jumps that leave the 8-lane code,
-    are findings too, on every path from those entries, and from the start of
-    every 8-lane function, entered clean (functions that only call each other
-    have no other entry)."""
-    plt = plt or {}
+    With cases and parts (entered()), legacy SSE code, and calls and jumps
+    that leave the 8-lane code, are findings too: on every path from those
+    entries, and from the start of every 8-lane function, entered clean
+    (functions that only call each other have no other entry). A jump through
+    a table then goes to the cases that the function's tables name, and, like
+    a tail jump, into parts of other functions."""
+    whole = cases is not None       # (the rule, not the returns alone)
+    plt, cases, parts = plt or {}, cases or {}, parts or {}
     wide = [f for f in funcs if f.wide_flow]
     by_id, index = {id(f): f for f in wide}, {id(f): index_by_addr(f) for f in wide}
     exits, order = {}, []           # {(function, address, state): states}, its keys
@@ -2245,7 +2446,8 @@ def transitions_by_place(funcs, goes_to, local_jt=lambda f, i: False, plt=None, 
                 return frozenset() if no_return(f, insn, plt) else s
             return frozenset(x for k in enter(g, a, s) for x in exits[k])
 
-        before = dataflow(f, frozenset({key[2]}), transfer, lambda a, b: a | b, index[key[0]][key[1]])
+        before = dataflow(f, frozenset({key[2]}), transfer, lambda a, b: a | b, index[key[0]][key[1]],
+                          cases.get(key[0], ()) if whole else None)
         for i, insn in enumerate(f.insns):
             s = before[i]
             if not s or not (insn.mnem in RET or is_jump(insn)):
@@ -2254,11 +2456,13 @@ def transitions_by_place(funcs, goes_to, local_jt=lambda f, i: False, plt=None, 
                 if stays(f, i):
                     continue
                 g, a = code_at(f, insn)
-                if g is not None:
-                    tails += enter(g, a, s)
-                    out.update(x for k in enter(g, a, s) for x in exits[k])
-                    continue
-                if no_return(f, insn, plt):
+                places = [(g, a)] if g is not None else []
+                if indirect(insn) and through_table(insn):
+                    places += [place for place in parts.get(key[0], ()) if id(place[0]) in index]
+                keys = [k for place in places for k in enter(*place, s)]
+                tails += keys
+                out.update(x for k in keys for x in exits[k])
+                if g is not None or no_return(f, insn, plt):
                     continue
             out |= s                                # a return, or a jump to other code
         return before, out, tails
@@ -2276,6 +2480,9 @@ def transitions_by_place(funcs, goes_to, local_jt=lambda f, i: False, plt=None, 
                     enter(g, a, "C")
                 if a == g.addr or insn.mnem.startswith("call"):
                     called.add(id(g))               # (else a part that jumps back)
+        for g, a in parts.get(id(f), ()):
+            if id(g) in index and not f.wide_flow:
+                enter(g, a, "C")
     for f in wide:
         if f.insns and (id(f) not in called or not f.wide_isa or named.intersection(f.aliases)):
             enter(f, f.insns[0].addr, "C")
@@ -2753,14 +2960,23 @@ def self_test_linkage_table(objdump, cc, cc_args, tmp):
 
 
 def self_test_linked(objdump, cc, cc_args, allowed, tmp):
-    """a linked program (ELF) whose sections share a name (GNU ld's --unique;
-    skipped with a linker that has no such option): their addresses tell them
-    apart, so that a call behind another function's first return is followed"""
+    """linked programs (ELF):
+    - whose sections share a name (GNU ld's --unique; skipped with a linker
+      that has no such option): their addresses tell them apart, so that a
+      call behind another function's first return is followed;
+    - with a jump table at the end of its section, shorter than the bounds
+      check allows (the index has one bit): what there is of it is read"""
+    frame = "push %rbp\nmov %rsp, %rbp\nand $-32, %rsp\n"
     names = {"w8_cleans": "vzeroupper\nret\nvaddps %ymm0, %ymm0, %ymm0\nret",
              "w8_calls_behind": "call w8_cleans+4\naddss %xmm1, %xmm1\nvzeroupper\nret"}
+    short = {"w8_short": frame + "and $1, %ecx\ncmp $2, %ecx\nja 3f\nmov %ecx, %ecx\nlea 4f(%rip), %rdx\n"
+                                 "movslq (%rdx,%rcx,4), %rax\nadd %rdx, %rax\njmp *%rax\n1:\nmov %rsp, %rdi\n2:\n"
+                                 "vmovaps %ymm0, (%rdi)\n3:\nvzeroupper\nleave\nret\n"
+                                 '.section .rodata,"a"\n4:\n.long 1b-4b\n.long 2b-4b'}
     status = 0
     for label, functions, options, expect in (
-            ("sections of one name", names, ["-Wl,--unique=.text"], [("transition", "w8_calls_behind")]),):
+            ("sections of one name", names, ["-Wl,--unique=.text"], [("transition", "w8_calls_behind")]),
+            ("a table shorter than its bound", short, [], [("align", "w8_short")])):
         objs, path = [], os.path.join(tmp, "linked")
         for name, code in functions.items():
             objs.append(os.path.join(tmp, name + ".o"))
