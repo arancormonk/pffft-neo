@@ -23,8 +23,10 @@ align       Every instruction that requires an aligned memory operand, in
             provably access an aligned address: a stack slot whose offset
             is known modulo 32 (tracked from rsp = 8 mod 16 at entry), or
             RIP-relative data whose section alignment and offset (with the
-            relocation applied) suffice. Anything else is reported. Nothing
-            is known where other code enters a function behind its start.
+            relocation applied) suffice. Anything else is reported, also
+            an address with a segment's base (FS, GS), an absolute one, and
+            one that a relocation sets otherwise. Nothing is known where
+            other code enters a function behind its start.
 transition  In the 8-lane backend: no legacy-SSE instruction, no call or
             tail jump to other code and no return to other code while the
             upper halves of the ymm registers may be dirty. Interprocedural:
@@ -35,22 +37,27 @@ transition  In the 8-lane backend: no legacy-SSE instruction, no call or
             shows them.
 
 A fourth, decode, makes the others sound: bytes objdump cannot decode, and
-branches to an address inside a function that is not the start of an
-instruction it decoded (code hidden in another instruction's bytes), are
-findings. An indirect jump counts as a local jump table only when the
-dispatch is proven (a bounds check, the table's address, the load and the
+branches and jump tables to an address inside a function that is not the
+start of an instruction it decoded (code hidden in another instruction's
+bytes), are findings. An indirect jump counts as a local jump table only when
+the dispatch is proven (a bounds check, the table's address, the load and the
 jump register, in a straight line no branch from any function enters); its
-entries are read from the relocations or the image. Both that proof and the
-stack tracking of the align rule use one model of the registers each
-instruction writes, implicit writes included (written()); an instruction it
-does not know invalidates the proof and everything tracked. Conditional
-branches out of a function are tail exits on their taken edge. Proven or not,
-an indirect jump is followed to every start of a block in its function and to
+entries are read from the relocations or the image. A proven dispatch is a
+finding where the code may not follow the proof: a jump table enters it
+behind its first instruction, or it loads from another address, or has
+another bound, than the one read (table_findings()). Proven or not, an
+indirect jump is followed to every start of a block in its function and to
 all that the function's jump tables name (table_entries(), with its limits).
 Not so for an ELF object in which an allocated section has the name of another
 section (clang -fno-unique-section-names), which objdump does not tell apart:
 there the audit reads jump tables for the proofs only, and follows a branch to
 the place that its relocation gives only to find returns.
+
+The proof of a dispatch and the stack tracking of the align rule use one
+model of the registers each instruction writes, implicit writes included
+(written()); an instruction it does not know invalidates the proof and
+everything tracked. Conditional branches out of a function are tail exits on
+their taken edge.
 
 Code at an address with several names (identical functions folded by the
 linker, aliases) is 8-lane code for the isa rule only if all of its names
@@ -309,6 +316,10 @@ for _r, _b in (("al", "rax"), ("bl", "rbx"), ("cl", "rcx"), ("dl", "rdx"), ("sil
 for _r in GPR64:
     GPR_ALIAS[_r] = _r
 MEM = re.compile(r"(?:%[a-z]s:)?(-?0x[0-9a-f]+|-?\d+)?\((%[a-z0-9]+)?(?:,(%[a-z0-9]+)(?:,(\d))?)?\)")
+# an address that has a base of its own (FS, GS), and one that is a
+# displacement alone, which MEM does not match
+SEGMENT = re.compile(r"%[fg]s:")
+ABSOLUTE = re.compile(r"(?:^|,)(?:%[a-z]s:)?-?(?:0x[0-9a-f]+|\d+)(?:,|$)")
 
 ALIGNED_VEX = {"vmovaps", "vmovapd", "vmovdqa", "vmovdqa32", "vmovdqa64", "vmovntps",
                "vmovntpd", "vmovntdq", "vmovntdqa"}
@@ -322,7 +333,7 @@ UNALIGNED_LEGACY = {"movups", "movupd", "movdqu", "lddqu", "movss", "movsd", "mo
 
 def alignment_required(insn):
     """bytes of alignment the memory operand must have, or 0"""
-    if insn.mem is None:
+    if insn.mem is None and not ABSOLUTE.search(insn.ops):
         return 0
     m = insn.mnem
     if insn.enc in ("vex", "evex"):
@@ -669,13 +680,14 @@ def reg_bits(name):
     return 0
 
 
-Dispatch = collections.namedtuple("Dispatch", "lea load count kind")
+Dispatch = collections.namedtuple("Dispatch", "lea load count kind check first")
 
 
 def jump_table_dispatch(f, i, incoming=None):
     """the Dispatch of a proven table dispatch ending in the
     register-indirect jump f.insns[i] (its lea, its load, the number of
-    entries, the kind of table), or None:
+    entries, the kind of table, its bounds check, the index of its first
+    instruction), or None:
 
         cmp $N, idx; ja/jae default          (adjacent: the bounds check)
         movslq %eJ, %rI / mov %eJ, %eI       (index extensions, optional)
@@ -706,7 +718,7 @@ def jump_table_dispatch(f, i, incoming=None):
         return None
     x, b, idx = reg(t), None, None
     add = load = lea = count = kind = None
-    first = None
+    first = check = None
     extended = False
     q = i - 1
     while q >= 0 and i - q <= 24:
@@ -718,6 +730,7 @@ def jump_table_dispatch(f, i, incoming=None):
             if cmp is None or not cmp.mnem.startswith("cmp") or len(cops) != 2 \
                     or not cops[0].startswith("$") or reg(cops[1]) != idx:
                 return None
+            check = cmp
             bits = reg_bits(cops[1])
             if bits == 0:
                 return None
@@ -813,7 +826,7 @@ def jump_table_dispatch(f, i, incoming=None):
         {insn.target for insn in f.insns if insn.target is not None and branch_reloc(insn) is None}
     if any(f.insns[r].addr in targets for r in range(first + 1, i + 1)):
         return None
-    return Dispatch(lea, load, count, kind)
+    return Dispatch(lea, load, count, kind, check, first)
 
 
 class Context:
@@ -1012,10 +1025,10 @@ def table_entries(funcs, ctx, syms, at, dispatches, targets):
                 place = None, insn.addr + insn.size + (imm(insn.mem[0]) if insn.mem[0] else 0)
             if place is not None:
                 named.setdefault((f.unit, *place), []).append((f, insn))
-    # the lengths of the proven dispatches' tables: not where a linked
-    # program does not hold all fields
+    # the lengths of the proven dispatches' tables: not where a relocation
+    # sets the bound, nor where a linked program does not hold all fields
     counts = {(id(f), (d.load if d.kind == "rva" else d.lea).addr): d.count for f, i, d in dispatches
-              if ctx.kind != "image" or targets[id(f), i] is not None}
+              if (targets[id(f), i] is not None if ctx.kind == "image" else not d.check.relocs)}
     inner = {(unit, sec, start + 4 * k) for (unit, sec, start), users in named.items() for f, insn in users
              for k in range(1, counts.get((id(f), insn.addr), 1))}      # (no tables of their own)
     out = [(f, f.insns[i], *at(((f.unit,), a))) for f, i, _ in dispatches if ctx.kind == "image"
@@ -1046,6 +1059,36 @@ def table_entries(funcs, ctx, syms, at, dispatches, targets):
 def same_function(f, g):
     """whether f and g are one function, or parts of one that a compiler split (.cold)"""
     return f.name.split(".cold")[0] == g.name.split(".cold")[0]
+
+
+def table_findings(kind, dispatches, entries):
+    """findings where code may not do what the audit takes for proven of its
+    jump tables: a proven dispatch (dispatches: [(function, index of the jump,
+    Dispatch)]) that loads from elsewhere than the table's address, or whose
+    bound or load has a value that the object does not hold; an entry of any
+    table (entries: table_entries()) that enters a proven dispatch behind its
+    first instruction, with an index that nothing bounds, or an instruction
+    behind its start"""
+    out, starts, inside = {}, {}, {}
+
+    def found(f, insn, what):
+        out[id(f), insn.addr, what] = ("decode", f, insn, what)
+
+    for f, i, d in dispatches:
+        if SEGMENT.search(d.load.ops) or reg_bits(d.load.mem[1]) != 64:
+            found(f, f.insns[i], "jump table loaded through a segment or a 32-bit address")
+        elif kind != "image" and (d.check.relocs or (d.kind == "rel" and d.load.relocs)):
+            found(f, f.insns[i], "jump table whose bound or load a relocation sets")
+        inside.update(((id(f), insn.addr), f.insns[i]) for insn in f.insns[d.first + 1:i + 1])
+    for f, insn, g, a in entries:
+        if id(g) not in starts:
+            starts[id(g)] = {x.addr for x in g.insns}
+        if a not in starts[id(g)]:
+            found(f, insn, f"jump table entry {a:#x}, not the start of a decoded instruction")
+        elif (id(g), a) in inside:
+            found(g, inside[id(g), a],
+                  f"jump table dispatch that a table of {f.name} enters behind its first instruction")
+    return list(out.values())
 
 
 def entered(funcs, goes_to, entries):
@@ -1098,7 +1141,7 @@ def table_targets(f, i, ctx):
     d = jump_table_dispatch(f, i, ctx.incoming_for(f))
     if d is None:
         return None
-    lea, load, count, kind = d
+    lea, load, count, kind = d[:4]
     disp = imm(load.mem[0]) if load.mem[0] else 0
     if ctx.kind == "image":
         lea_to = lea.addr + lea.size + (imm(lea.mem[0]) if lea.mem[0] else 0)
@@ -2005,7 +2048,10 @@ def imm(text):
     return v
 
 
-def stack_transfer(insn, state):
+def stack_transfer(insn, state, final=False):
+    """the tracked registers behind an instruction, {register: its values
+    modulo 32, or TOP}. final: of a linked program, whose instructions hold
+    their values, also where it keeps the relocations"""
     st = dict(state)
     m, ops = insn.mnem, [o.strip() for o in split_operands(insn.ops)]
 
@@ -2039,6 +2085,8 @@ def stack_transfer(insn, state):
         return st
     if len(ops) == 2 and reg(ops[1]):
         dst = reg(ops[1])
+        if insn.relocs and not final and m in ("sub", "subq", "add", "addq", "and", "andq", "lea", "leaq"):
+            st[dst] = TOP; return st          # by a value that the object does not hold
         if m in ("sub", "subq", "add", "addq") and ops[0].startswith("$"):
             d = imm(ops[0][1:])
             shift(dst, -d if m.startswith("sub") else d); return st
@@ -2209,6 +2257,7 @@ def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=Non
                     c.incoming = ctx.incoming
                 targets[id(f), i] = table_targets(f, i, c)
     entries = table_entries(placed, ctx, every, at, dispatches, targets)
+    findings += table_findings(ctx.kind, dispatches, entries)
     cases, unknown, parts, reached = entered(placed, goes_to, entries)
     by_name = {}
     for f in funcs:
@@ -2234,8 +2283,8 @@ def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=Non
         needs = [(i, a) for i, a in needs if a and (w or a >= 32)]
         if not needs:
             continue
-        entry = {"rsp": frozenset({8, 24})}
-        flows = [dataflow(f, entry, stack_transfer, stack_join)]
+        entry, final = {"rsp": frozenset({8, 24})}, ctx.kind == "image"
+        flows = [dataflow(f, entry, lambda insn, st: stack_transfer(insn, st, final), stack_join)]
         if id(f) in cases or id(f) in unknown:
             # once more, with what tables and other code enter. An access must
             # be proven in both, so that one which only such an entry reaches
@@ -2243,15 +2292,17 @@ def check_file(objdump, path, allowed_wide, check_transitions=True, map_file=Non
             # unknown state in a cold part must not run into the code behind
             def transfer(insn, st, f=f):
                 stops = insn.mnem.startswith("call") and no_return(f, insn, plt)
-                return None if stops else stack_transfer(insn, st)
+                return None if stops else stack_transfer(insn, st, final)
             flows.append(dataflow(f, entry, transfer, stack_join, 0, cases.get(id(f), ()), unknown.get(id(f), ())))
         usyms, usecs = syms.get(f.unit, {}), secs.get(f.unit, {})
         for i, a in needs:
             insn = f.insns[i]
-            disp, mem_base, index, _ = insn.mem
+            disp, mem_base, index, _ = insn.mem or (None, None, None, None)
             d = imm(disp) if disp else 0
             ok, why = False, ""
-            if mem_base == "%rip":
+            if insn.mem is None or SEGMENT.search(insn.ops) or (insn.relocs and not final and mem_base != "%rip"):
+                why = "an absolute, segment or relocated address"
+            elif mem_base == "%rip":
                 t = rip_target(insn, usyms, usecs, linked or map_file is not None)
                 if t is None:
                     why = "RIP-relative target not resolved"
@@ -2964,11 +3015,14 @@ def self_test_linked(objdump, cc, cc_args, allowed, tmp):
     - whose sections share a name (GNU ld's --unique; skipped with a linker
       that has no such option): their addresses tell them apart, so that a
       call behind another function's first return is followed;
+    - that keep their relocations: their values are in the instructions, and
+      prove what they prove;
     - with a jump table at the end of its section, shorter than the bounds
       check allows (the index has one bit): what there is of it is read"""
     frame = "push %rbp\nmov %rsp, %rbp\nand $-32, %rsp\n"
     names = {"w8_cleans": "vzeroupper\nret\nvaddps %ymm0, %ymm0, %ymm0\nret",
              "w8_calls_behind": "call w8_cleans+4\naddss %xmm1, %xmm1\nvzeroupper\nret"}
+    kept = {"w8_masked": "and $w8_mask, %rdi\nvmovaps %ymm0, w8_zero(%rdi)\nvzeroupper\nret"}
     short = {"w8_short": frame + "and $1, %ecx\ncmp $2, %ecx\nja 3f\nmov %ecx, %ecx\nlea 4f(%rip), %rdx\n"
                                  "movslq (%rdx,%rcx,4), %rax\nadd %rdx, %rax\njmp *%rax\n1:\nmov %rsp, %rdi\n2:\n"
                                  "vmovaps %ymm0, (%rdi)\n3:\nvzeroupper\nleave\nret\n"
@@ -2976,6 +3030,7 @@ def self_test_linked(objdump, cc, cc_args, allowed, tmp):
     status = 0
     for label, functions, options, expect in (
             ("sections of one name", names, ["-Wl,--unique=.text"], [("transition", "w8_calls_behind")]),
+            ("kept relocations", kept, ["-Wl,--emit-relocs", "-Wl,--defsym=w8_mask=-32", "-Wl,--defsym=w8_zero=0"], []),
             ("a table shorter than its bound", short, [], [("align", "w8_short")])):
         objs, path = [], os.path.join(tmp, "linked")
         for name, code in functions.items():
@@ -2987,7 +3042,7 @@ def self_test_linked(objdump, cc, cc_args, allowed, tmp):
                                  *options, *objs, "-o", path], capture_output=True).returncode == 0
         if functions is names and (not linked or [name for name, _, _ in section_headers(objdump, path)].count(".text") != 2):
             print("skip linked, sections of one name (the linker has no --unique)")
-        elif not linked:
+        elif not linked or functions is kept and not any(insn.relocs for f in parse(objdump, path) for insn in f.insns):
             print(f"FAIL linked, {label}: not linked so"); status = 1
         else:
             status |= compare("linked, " + label, expect, check_file(objdump, path, allowed), list(functions))
