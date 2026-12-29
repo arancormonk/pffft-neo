@@ -1436,7 +1436,7 @@ pffft_w8_new_setup(int N, pffft_transform_t transform, int depth_first, int spli
        checked the size for PFFFT_DF_AUTO */
     if (transform == PFFFT_COMPLEX && depth_first != PFFFT_DF_OFF) {
         int ifac[IFAC_MAX_SIZE];
-        cffti1_factors(N / W8_SIMD_SZ, ifac);
+        cffti1_factors(N / W8_SIMD_SZ, W8_SIMD_SZ, ifac);
         if (cfft_df_top(ifac, W8_DF_TOP)) {
             s->df_levels = 1
                            + cfft_df_deep(ifac, N / W8_SIMD_SZ / 16, W8_DF_TOP,

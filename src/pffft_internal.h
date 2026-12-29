@@ -151,22 +151,24 @@ PFFFT_EXPORT int pffft_internal_split_levels(const PFFFT_Setup* setup);
    another number. The split limits of a transform are
    indexed by the PFFFT_SPLIT_CPU_* kinds of pffft_split_select.h, from
    _SPLIT_MAX_BYTES_REAL and _SPLIT_MAX_BYTES_COMPLEX on. */
-#define PFFFT_PASS_CONFIG_TERMINAL_RADIX8              0
-#define PFFFT_PASS_CONFIG_INPLACE_FIRST_PASS           1
-#define PFFFT_PASS_CONFIG_DEPTH_FIRST                  2
-#define PFFFT_PASS_CONFIG_SPLIT                        3
-#define PFFFT_PASS_CONFIG_COUNT                        4
-#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES         0
-#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_INTEL   1
-#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_AMD     2
-#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_ARM_A53 3
-#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_WIDE    4
-#define PFFFT_PASS_LIMIT_DEPTH_FIRST_LEAF_BYTES        5
-#define PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_REAL          6  /* + PFFFT_SPLIT_CPU_* */
-#define PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_COMPLEX       10 /* + PFFFT_SPLIT_CPU_* */
-#define PFFFT_PASS_LIMIT_REAL_RADIX6_MAX_BYTES         14
-#define PFFFT_PASS_LIMIT_REAL_RADIX6_MAX_BYTES_WIDE    15
-#define PFFFT_PASS_LIMIT_COUNT                         16
+#define PFFFT_PASS_CONFIG_TERMINAL_RADIX8                 0
+#define PFFFT_PASS_CONFIG_INPLACE_FIRST_PASS              1
+#define PFFFT_PASS_CONFIG_DEPTH_FIRST                     2
+#define PFFFT_PASS_CONFIG_SPLIT                           3
+#define PFFFT_PASS_CONFIG_COUNT                           4
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES            0
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_INTEL      1
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_AMD        2
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_ARM_A53    3
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_WIDE       4
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_LEAF_BYTES           5
+#define PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_REAL             6  /* + PFFFT_SPLIT_CPU_* */
+#define PFFFT_PASS_LIMIT_SPLIT_MAX_BYTES_COMPLEX          10 /* + PFFFT_SPLIT_CPU_* */
+#define PFFFT_PASS_LIMIT_REAL_RADIX6_MAX_BYTES            14
+#define PFFFT_PASS_LIMIT_REAL_RADIX6_MAX_BYTES_WIDE       15
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE 16
+#define PFFFT_PASS_LIMIT_DEPTH_FIRST_THREE_FAR_BYTES_WIDE 17
+#define PFFFT_PASS_LIMIT_COUNT                            18
 PFFFT_EXPORT int pffft_internal_pass_config(int which);
 PFFFT_EXPORT unsigned long long pffft_internal_pass_limit(int which);
 

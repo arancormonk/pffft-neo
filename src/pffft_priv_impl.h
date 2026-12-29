@@ -202,7 +202,7 @@ pffft_df_levels(int N, int depth_first) {
     if (depth_first == PFFFT_DF_OFF) {
         return 0;
     }
-    cffti1_factors(N / SIMD_SZ, ifac);
+    cffti1_factors(N / SIMD_SZ, SIMD_SZ, ifac);
     for (k = 0, m = 1; k < ifac[1]; ++k) {
         m *= ifac[2 + k];
     }

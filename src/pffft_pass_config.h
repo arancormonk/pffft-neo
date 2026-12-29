@@ -36,8 +36,11 @@
     whole buffer once per pass. The last passes, on sub-transforms of at
     most PFFFT_DEPTH_FIRST_LEAF_BYTES bytes, still alternate between two
     buffers (pffft_passes_impl.h has the details). Spectra keep their
-    layout, real transforms are not changed. Forward results keep their
-    bits, backward ones differ in the last bits.
+    layout, real transforms are not changed. Against the other schedule of
+    the same plan, forward results keep their bits and backward ones differ
+    in the last bits. (A build without this switch has another plan at some
+    sizes with 8 lanes, PFFFT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE below, and
+    so other last bits there.)
 
   PFFFT_SPLIT
     Real transforms, and complex ones whose plan the depth-first schedule
@@ -205,6 +208,22 @@
    16 KiB; at 3 * 2^k 4 to 7% less from 96 KiB to 1.5 MiB, 1% more at 6
    MiB.
 
+   PFFFT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE and ..._THREE_FAR_BYTES_WIDE: the
+   plan of an 8-lane complex transform whose lanes have 3 * 4^k points (N =
+   384, 1536, 6144, 24576, ...) is 3, 4, ..., 4, which cannot run depth
+   first; 4, ..., 4, 3, 4 can. A transform of 1536 points or more takes that
+   plan where its buffer reaches PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE and has at
+   most the first of these many bytes or more than the second. On Zen 3
+   (Ryzen 9 5950X, GCC 16 and Clang 23, means over transform modes and
+   orders of the library's functions) it takes 9 to 12% fewer cycles at 48,
+   192 and 768 KiB on a core of its own, and from 3% fewer to 3% more with
+   the same work on the core's second thread (eight modes, six orders). At 3
+   MiB it takes 2 to 7% and 4 to 9% more (six modes, four orders), hence the
+   gap between the two limits. Beyond the last-level cache it takes 7 to 8%
+   fewer at 12 MiB and less than half at 48 MiB (four modes, two orders). The
+   gain is the schedule's: breadth first the two plans take the same time to
+   within 2%. A plan that ends with 2, 6 instead had no consistent advantage.
+
    PFFFT_DEPTH_FIRST_LEAF_BYTES: a leaf is the sub-transform that the last
    passes finish between its part of the buffer and scratch of the same
    size, at least two passes. The depth-first passes go on until the leaf
@@ -245,6 +264,12 @@
 #endif
 #ifndef PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE
 #define PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE (32 * 1024)
+#endif
+#ifndef PFFFT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE
+#define PFFFT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE (1024 * 1024)
+#endif
+#ifndef PFFFT_DEPTH_FIRST_THREE_FAR_BYTES_WIDE
+#define PFFFT_DEPTH_FIRST_THREE_FAR_BYTES_WIDE (8 * 1024 * 1024)
 #endif
 #ifndef PFFFT_DEPTH_FIRST_LEAF_BYTES
 #define PFFFT_DEPTH_FIRST_LEAF_BYTES 16384
@@ -506,6 +531,9 @@
 #endif
 #if (PFFFT_DEPTH_FIRST_MIN_BYTES) < 0 || (PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE) < 0 || (PFFFT_DEPTH_FIRST_LEAF_BYTES) < 0
 #error "PFFFT_DEPTH_FIRST_MIN_BYTES, ..._MIN_BYTES_WIDE and ..._LEAF_BYTES must not be negative"
+#endif
+#if (PFFFT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE) < 0 || (PFFFT_DEPTH_FIRST_THREE_FAR_BYTES_WIDE) < 0
+#error "PFFFT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE and ..._THREE_FAR_BYTES_WIDE must not be negative"
 #endif
 #if (PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL) < 0 || (PFFFT_DEPTH_FIRST_MIN_BYTES_AMD) < 0                                   \
     || (PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53) < 0

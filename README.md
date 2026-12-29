@@ -338,9 +338,10 @@ below 16 KiB per array it took 3.8 to 3.9% less time than the SSE code on the
 Xeon, on a Ryzen 9 5950X it took 9 to 10% longer than the 4-lane FMA transforms,
 and it would add at least 51 KB of code to x86-64 Release builds.
 
-Large real transforms, and complex ones whose plan the depth-first schedule
-does not take (lengths with a factor 5, or with 3s that do not form the
-last radix-6 pass), are split (`PFFFT_SPLIT` in `src/pffft_pass_config.h`):
+Large real transforms, and with 4 lanes complex ones whose plan the
+depth-first schedule does not take (lengths with a factor 5, or with 3s that
+do not form the last radix-6 pass), are split (`PFFFT_SPLIT` in
+`src/pffft_pass_config.h`):
 the transform runs as a few transforms of contiguous blocks, each finished
 while it is in the cache, plus one pass over the whole buffer, instead of
 sweeping the whole buffer once per pass. `pffft_new_setup()` splits arrays

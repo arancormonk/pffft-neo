@@ -1279,6 +1279,58 @@ test_wide_plan(void) {
     pffft_destroy_setup(s);
 }
 
+/* The plans of forced 8-lane complex setups of N = 8 3 4^k points: 3, 4, ...,
+   4 for the shortest one, below the depth-first threshold and between the
+   two limits of the other plan, 4, ..., 4, 3, 4, which runs depth first,
+   elsewhere. With the default limits: 6144, 24576 and 98304 points and those
+   from 1572864 on. */
+static void
+test_wide_plan_three(void) {
+    const unsigned long long from = pffft_internal_pass_limit(PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_WIDE),
+                             max = pffft_internal_pass_limit(PFFFT_PASS_LIMIT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE),
+                             beyond = pffft_internal_pass_limit(PFFFT_PASS_LIMIT_DEPTH_FIRST_THREE_FAR_BYTES_WIDE),
+                             leaf = pffft_internal_pass_limit(PFFFT_PASS_LIMIT_DEPTH_FIRST_LEAF_BYTES);
+    const int can = pffft_internal_pass_config(PFFFT_PASS_CONFIG_DEPTH_FIRST);
+    int N, led_count = 0, other_count = 0;
+    for (N = 384; N <= (t_emulated ? 24576 : 1572864); N *= 4) {
+        const unsigned long long bytes = 8ull * (unsigned long long)N;
+        const int led = can && N >= 1536 && bytes >= from && (bytes <= max || bytes > beyond);
+        PFFFT_Setup* s = pffft_internal_new_setup(N, PFFFT_COMPLEX, PFFFT_BACKEND_W8);
+        const int* f;
+        int count = 0, k, prod = 1, same = 1, forced;
+        check(s != NULL, "wide plan, 3 4^k: setup", N, 0);
+        if (!s) {
+            continue;
+        }
+        f = pffft_internal_plan(s, &count);
+        for (k = 0; k < count; ++k) {
+            same = same && f[k] == (k == (led ? count - 2 : 0) ? 3 : 4);
+            prod *= f[k];
+        }
+        check(same && prod == N / 8, "wide plan, 3 4^k: factors", N, led);
+        /* two passes make sixteen slices of N / 128 elements; radix-4 passes
+           go on within a slice until it is a leaf, of at most 'leaf' bytes or,
+           if forced, of the last two passes alone */
+        for (forced = 0; forced < 2; ++forced) {
+            PFFFT_Setup* d =
+                pffft_internal_new_setup(N, PFFFT_COMPLEX, PFFFT_BACKEND_W8 | (forced ? PFFFT_BACKEND_DEPTH_FIRST : 0));
+            int want = 0, m = N / 128;
+            if (led) {
+                for (want = 1; m > 12 && (forced || 64ull * (unsigned long long)m > leaf); m /= 4) {
+                    ++want;
+                }
+            }
+            check(d && pffft_internal_depth_first_levels(d) == want, "wide plan, 3 4^k: depth", N,
+                  d ? pffft_internal_depth_first_levels(d) : -1);
+            pffft_destroy_setup(d);
+        }
+        led_count += led;
+        other_count += !led;
+        pffft_destroy_setup(s);
+    }
+    printf("8-lane plans of 3 4^k points per lane: %d start with radix 4, %d with radix 3\n", led_count, other_count);
+}
+
 /* ---------------- backend selection ---------------- */
 
 static void
@@ -3409,6 +3461,7 @@ main(int argc, char** argv) {
     test_split_limits(have_wide);
     if (have_wide) {
         test_wide_plan();
+        test_wide_plan_three();
         test_alignment();
     }
     test_alignment_native();

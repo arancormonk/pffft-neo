@@ -379,11 +379,15 @@ typedef struct {
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_AMD
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE
+#undef PFFFT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE
+#undef PFFFT_DEPTH_FIRST_THREE_FAR_BYTES_WIDE
 #include "pffft_pass_config.h"
 static const t_thr_case t_thr_case_1 =
     T_THR_CAPTURE("thresholds, default", 8LL << 20, 512LL << 10, 16LL << 20, 512LL << 10);
 /* and the 8-lane one */
 static const long long t_wide_default = (long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE);
+static const long long t_three_max_default = (long long)(PFFFT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE);
+static const long long t_three_far_default = (long long)(PFFFT_DEPTH_FIRST_THREE_FAR_BYTES_WIDE);
 
 #undef PFFFT_PASS_CONFIG_H
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES
@@ -727,6 +731,8 @@ main(void) {
         fails += t_check_df_case(t_df_cases[i]);
     }
     fails += t_ll("thresholds, default", "PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE", t_wide_default, 32LL << 10);
+    fails += t_ll("thresholds, default", "PFFFT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE", t_three_max_default, 1LL << 20);
+    fails += t_ll("thresholds, default", "PFFFT_DEPTH_FIRST_THREE_FAR_BYTES_WIDE", t_three_far_default, 8LL << 20);
     for (i = 0; i < sizeof(t_thr_cases) / sizeof(t_thr_cases[0]); ++i) {
         fails += t_check_thr_case(t_thr_cases[i]);
     }

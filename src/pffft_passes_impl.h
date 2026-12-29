@@ -2728,21 +2728,41 @@ rffti1_ps(int n, float* wa, int* ifac, const twiddle_roots* roots) {
 } /* rffti1 */
 #endif
 
-/* the factors of the complex plan of n, as cffti1_ps stores them in ifac;
-   returns their number */
+/* the factors of the complex plan of n vector pairs of 'lanes' floats, as
+   cffti1_ps stores them in ifac; returns their number */
 #if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
 static int
-cffti1_factors(int n, int* ifac) {
+cffti1_factors(int n, int lanes, int* ifac) {
+    int nf;
 #if PFFFT_TERMINAL_RADIX8
     static const int ntryh[] = {5, 3, 4, 2, 0};
-    decompose(n, ifac, ntryh);
+    (void)decompose(n, ifac, ntryh);
     /* radix 6 wherever there is a 3 (see terminal_merge_plan) */
-    return terminal_merge_plan(ifac, 1);
+    nf = terminal_merge_plan(ifac, 1);
 #else
     static const int ntryh_large[] = {5, 3, 8, 4, 2, 0};
     static const int ntryh_default[] = {5, 3, 4, 2, 0};
-    return decompose(n, ifac, (n == 8) ? ntryh_large : ntryh_default);
+    nf = decompose(n, ifac, (n == 8) ? ntryh_large : ntryh_default);
 #endif
+#if PFFFT_DEPTH_FIRST
+    if (lanes == 8 && nf > 3 && ifac[2] == 3 && ifac[3] == 4 && ifac[nf + 1] == 4) {
+        /* n = 3 * 4^k: 3, 4, ..., 4. With the 3 before the last 4 the plan
+           starts with radix-4 passes, two of them and two more passes at
+           least, as the depth-first schedule needs: so at the sizes where
+           that schedule gains (pffft_pass_config.h) */
+        const unsigned long long bytes = (unsigned long long)n * (unsigned)lanes * 2 * sizeof(float);
+        const unsigned long long from = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE);
+        const unsigned long long max = (unsigned long long)(PFFFT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE);
+        const unsigned long long beyond = (unsigned long long)(PFFFT_DEPTH_FIRST_THREE_FAR_BYTES_WIDE);
+        if (bytes >= from && (bytes <= max || bytes > beyond)) {
+            ifac[2] = 4;
+            ifac[nf] = 3;
+        }
+    }
+#else
+    (void)lanes;
+#endif
+    return nf;
 }
 
 /* roots: as in rffti1_ps */
@@ -2771,10 +2791,12 @@ cffti1_ps(int n, float* wa, int* ifac, const twiddle_roots* roots) {
      PFFFT_TERMINAL_RADIX8 == 1: the default try-list for every n, then
      terminal_merge_plan: a list 2, ..., 3, ... becomes ..., 6 with one 3
      fewer, else 2, ..., 4 becomes ..., 8 (n == 8 still gives the single
-     pass 8), which saves one sweep over the data. */
+     pass 8), which saves one sweep over the data. With 8 lanes, a list 3,
+     4, ..., 4 becomes 4, ..., 4, 3, 4 at the sizes where the depth-first
+     schedule, which such a plan can take, gains (cffti1_factors). */
     const int step = roots->N / n;
     int k1, j, ii;
-    int nf = cffti1_factors(n, ifac);
+    int nf = cffti1_factors(n, (int)(sizeof(v4sf) / sizeof(float)), ifac);
 
     int i = 1;
     int l1 = 1;
@@ -4016,7 +4038,8 @@ static NEVER_INLINE(void)
    tmp is scratch for 2*n vectors. The passes alternate between x and tmp,
    so an odd number of them starts with one in place: a radix-4 pass, as a
    plan that starts with radix-4 passes has no other factor before its
-   last one (cffti1_factors). */
+   last one (4, ..., 4, 8 or 6) or its last two (4, ..., 4, 3, 4), and a
+   leaf has at least two (cffti1_factors). */
 static void
 cfft_df_leaf_ps(int n, v4sf* x, v4sf* tmp, int k1, int iw, const float* wa, const int* ifac, int isign PF_RI_PARAM) {
     const v4sf* result;

@@ -699,6 +699,54 @@ test_depth_first_size(int backend, int N, int forced) {
     return 1;
 }
 
+/* The same for a length whose scratch may not fit on every system's stack:
+   every transform has a work buffer. The forward spectra have the bits of
+   the breadth-first schedule's; the results of both directions are compared
+   with the reference DFT up to 2^17 points, above with the breadth-first
+   ones. */
+static int
+test_depth_first_long(int backend, int N, int forced) {
+    PFFFT_Setup* df = pffft_internal_new_setup(N, PFFFT_COMPLEX, backend | (forced ? PFFFT_BACKEND_DEPTH_FIRST : 0));
+    PFFFT_Setup* bf = pffft_internal_new_setup(N, PFFFT_COMPLEX, backend | PFFFT_BACKEND_BREADTH_FIRST);
+    const int runs = df && pffft_internal_depth_first_levels(df);
+    if (runs && (!bf || pffft_internal_depth_first_levels(bf))) {
+        report_failure("no breadth-first setup for a depth-first size", N, 1, 1);
+    } else if (runs) {
+        float *x = alloc_buf(2 * N), *y = alloc_buf(2 * N), *z = alloc_buf(2 * N), *work = alloc_buf(2 * N);
+        const int dft = N <= 1 << 17;
+        cld *in = dft ? alloc_reference(N) : NULL, *ref = alloc_reference(N);
+        int k, dir;
+        for (k = 0; k < 2 * N; ++k) {
+            x[k] = (float)urand();
+        }
+        for (dir = 0; dir < 2; ++dir) {
+            const pffft_direction_t direction = dir ? PFFFT_BACKWARD : PFFFT_FORWARD;
+            pffft_transform_ordered(df, x, y, work, direction);
+            pffft_transform_ordered(bf, x, z, work, direction);
+            if (dft) {
+                to_cld(N, x, 1, in);
+                ref_dft(N, in, ref, dir ? +1 : -1);
+            } else {
+                to_cld(N, z, 1, ref);
+            }
+            check_err(dir ? "backward, depth first" : "forward, depth first", N, 1, rel_err(N, y, ref, 1), 1,
+                      dir ? &worst_bwd : &worst_fwd);
+            if (!dir && !same_bits(y, z, 2 * N)) {
+                report_failure("depth-first transform_ordered != breadth-first (forward)", N, 1, 1);
+            }
+        }
+        pffft_aligned_free(x);
+        pffft_aligned_free(y);
+        pffft_aligned_free(z);
+        pffft_aligned_free(work);
+        free(in);
+        free(ref);
+    }
+    pffft_destroy_setup(df);
+    pffft_destroy_setup(bf);
+    return runs;
+}
+
 /* whether the complex plan of N on 'backend' allows the depth-first
    schedule: its first 'top' passes (1 with 4 lanes, 2 with 8) radix 4,
    and two more after them */
@@ -2340,6 +2388,28 @@ main(int argc, char** argv) {
                     }
                     if (t && !from_thr) {
                         report_failure("8 lanes: scheduled depth first below the threshold", auto_sizes[k], 1, 0);
+                    }
+                }
+                /* 3 4^k points per lane, by the threshold and with the
+                   smallest leaves: by the threshold the leaves of the
+                   first are 4, 3, 4; the last one, whose leaves of 192
+                   elements come in an order of 64 regions, only by the
+                   threshold. Which of them have a plan that starts with
+                   radix 4 is up to pffft_pass_config.h (test_pffft_wide
+                   checks it) */
+                for (k = 0; k < 8 && max_n >= 4096; ++k) {
+                    static const int three_sizes[] = {6144, 24576, 98304, 1572864};
+                    const int n = three_sizes[k / 2], forced = k % 2;
+                    const int from_thr = 8ULL * n + 1 > t_df_min_bytes_wide;
+                    int t;
+                    if (n > 1 << 20 && forced) {
+                        continue;
+                    }
+                    t = n < 1 << 16 ? test_depth_first_size(PFFFT_BACKEND_W8, n, forced)
+                                    : test_depth_first_long(PFFFT_BACKEND_W8, n, forced);
+                    N += t;
+                    if (t_depth_first && !t && (forced || from_thr) && depth_first_plan(PFFFT_BACKEND_W8, n)) {
+                        report_failure("8 lanes: not scheduled depth first", n, 1, forced);
                     }
                 }
                 printf("8-lane backend, depth-first schedule: tested %d COMPLEX sizes\n", N);

@@ -532,6 +532,8 @@ pffft_internal_pass_limit(int which) {
         PFFFT_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53),
         (unsigned long long)(PFFFT_REAL_RADIX6_MAX_BYTES),
         (unsigned long long)(PFFFT_REAL_RADIX6_MAX_BYTES_WIDE),
+        (unsigned long long)(PFFFT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE),
+        (unsigned long long)(PFFFT_DEPTH_FIRST_THREE_FAR_BYTES_WIDE),
     };
 #undef PFFFT_SPLIT_LIMIT
     return which >= 0 && which < PFFFT_PASS_LIMIT_COUNT ? limits[which] : 0;
@@ -1078,7 +1080,7 @@ pffft_split_plan(int N, pffft_transform_t transform, int lanes, int* first, int*
     if (n <= 0) {
         return 0;
     }
-    nf = transform == PFFFT_REAL ? rffti1_factors(n, lanes, ifac) : cffti1_factors(n, ifac);
+    nf = transform == PFFFT_REAL ? rffti1_factors(n, lanes, ifac) : cffti1_factors(n, lanes, ifac);
     for (k = 0, m = 1; k < nf; ++k) {
         m *= ifac[2 + k];
     }

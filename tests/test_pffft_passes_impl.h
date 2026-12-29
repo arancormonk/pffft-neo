@@ -41,6 +41,30 @@ T_NAME(radix6)(int n, int cplx) {
 }
 #endif
 
+/* whether the complex plan of n = 3 4^k is 4, ..., 4, 3, 4 and not 3, 4, ...,
+   4: with 8 lanes, the depth-first schedule and at least four passes, for
+   buffers of 64 n bytes that reach that schedule's threshold and are not
+   between the two limits of this plan (pffft_pass_config.h) */
+static int
+T_NAME(radix4_led)(int n, int cplx) {
+#if PFFFT_DEPTH_FIRST
+    if (T_LANES == 8 && cplx && n >= 192 && n % 3 == 0) {
+        const unsigned long long bytes = 64ULL * (unsigned long long)n;
+        const unsigned long long from = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE);
+        const unsigned long long max = (unsigned long long)(PFFFT_DEPTH_FIRST_THREE_MAX_BYTES_WIDE);
+        const unsigned long long beyond = (unsigned long long)(PFFFT_DEPTH_FIRST_THREE_FAR_BYTES_WIDE);
+        int m = n / 3;
+        while (m % 4 == 0) {
+            m /= 4;
+        }
+        return m == 1 && bytes >= from && !(bytes > max && bytes <= beyond);
+    }
+#endif
+    (void)n;
+    (void)cplx;
+    return 0;
+}
+
 /* E(n): FFTPACK's factor list for the per-lane length n (the try-lists of
    rffti1_ps and cffti1_ps), then the plan rule restated here. The factors
    go to f[0..]; returns their number. */
@@ -52,6 +76,13 @@ T_NAME(expected_plan)(int n, int cplx, int* f) {
     int nf = T_FN(decompose)(n, ifac, cplx ? cplx_try : real_try), k;
     for (k = 0; k < nf; ++k) {
         f[k] = ifac[2 + k];
+    }
+    if (T_NAME(radix4_led)(n, cplx)) {
+        /* the same factors, the 3 before the last 4 */
+        for (k = 0; k < nf; ++k) {
+            f[k] = k == nf - 2 ? 3 : 4;
+        }
+        return nf;
     }
 #if PFFFT_TERMINAL_RADIX8
     /* a 2 first and, for a plan within the radix-6 limit, a 3: drop
@@ -278,11 +309,8 @@ T_NAME(test_plan_rule)(void) {
             fails += T_NAME(check_plan)(n, cplx, ifac, ifac[1]);
         }
     }
-#if PFFFT_TERMINAL_RADIX8
     /* longer lists, the rule alone (no twiddles computed) */
     for (cplx = 1; cplx >= 0; --cplx) {
-        static const int cplx_try[] = {5, 3, 4, 2, 0};
-        static const int real_try[] = {4, 2, 3, 5, 0};
         int k, m;
         for (k = 1; k <= 24; ++k) {
             for (m = 1; m <= 5; m += 2) { /* 2^k, 3*2^k, 5*2^k above nmax */
@@ -291,13 +319,11 @@ T_NAME(test_plan_rule)(void) {
                 if (n <= nmax || n > (1 << 24)) {
                     continue;
                 }
-                T_FN(decompose)(n, ifac, cplx ? cplx_try : real_try);
-                nf = T_FN(terminal_merge_plan)(ifac, T_NAME(radix6)(n, cplx));
+                nf = cplx ? T_FN(cffti1_factors)(n, T_LANES, ifac) : T_FN(rffti1_factors)(n, T_LANES, ifac);
                 fails += T_NAME(check_plan)(n, cplx, ifac, nf);
             }
         }
     }
-#endif
     t_free(wa);
     return fails;
 }
