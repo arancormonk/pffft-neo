@@ -134,6 +134,131 @@ T_NAME(check_plan)(int n, int cplx, const int* ifac, int nf) {
     return fails;
 }
 
+/* cffti1_ps (cplx) or rffti1_ps for the per-lane length n alone, with the
+   roots of that order */
+static void
+T_NAME(init_plan)(int n, int cplx, float* wa, int* ifac) {
+    T_FN(twiddle_roots) roots;
+    T_FN(twiddle_roots_begin)(&roots, n);
+    if (cplx) {
+        T_FN(cffti1_ps)(n, wa, ifac, &roots);
+    } else {
+        T_FN(rffti1_ps)(n, wa, ifac, &roots);
+    }
+    T_FN(twiddle_roots_end)(&roots);
+}
+
+/* one root: twiddle_root() has the bits of twiddle_cos_sin() for the same
+   angle, with its table (roots) and without (bare), and with 'ld' those of
+   the long double evaluation */
+static int
+T_NAME(check_root)(const T_FN(twiddle_roots) * roots, const T_FN(twiddle_roots) * bare, int m, int ld) {
+    float c, s, tc, ts, bc, bs, lc, ls;
+    T_FN(twiddle_cos_sin)(m, roots->N, &c, &s);
+    T_FN(twiddle_root)(roots, m, &tc, &ts);
+    T_FN(twiddle_root)(bare, m, &bc, &bs);
+    lc = c;
+    ls = s;
+    if (ld) {
+        t_twiddle_ld(m, roots->N, &lc, &ls);
+    }
+    if (t_bits(c) == t_bits(tc) && t_bits(s) == t_bits(ts) && t_bits(c) == t_bits(bc) && t_bits(s) == t_bits(bs)
+        && t_bits(c) == t_bits(lc) && t_bits(s) == t_bits(ls)) {
+        return 0;
+    }
+    printf("  (root %d of order %d: %a %a, from the table %a %a, without it %a %a, long double %a %a)\n", m, roots->N,
+           (double)c, (double)s, (double)tc, (double)ts, (double)bc, (double)bs, (double)lc, (double)ls);
+    return 1;
+}
+
+/* The roots of one order N, from the last to the first and again, when the
+   table has them: every one of them or, for a large N, those around each
+   multiple of N/8, a stride of others and, with a 'hard' root (0: none), that
+   one and the seven that have its two values. The table is there for the
+   multiples of 4, but where the values are kept as floats only under
+   rounding to nearest. */
+static int
+T_NAME(check_roots)(int N, int hard) {
+    T_FN(twiddle_roots) roots, bare;
+    const int around = 3, large = N > 1 << 16, stride = large ? N / 4096 + 1 : 1;
+    int fails = 0, m, k, bad = 0;
+    T_FN(twiddle_roots_begin)(&roots, N);
+    fails += T_CHECK((roots.v != NULL)
+                     == (N % 4 == 0 && (sizeof(*roots.v) > sizeof(float) || fegetround() == FE_TONEAREST)));
+    bare = roots;
+    bare.v = NULL;
+    for (m = N - 1; m >= 0 && bad < 5; m -= stride) {
+        bad += T_NAME(check_root)(&roots, &bare, m, large);
+    }
+    for (m = 0; m < N && bad < 5; m += stride) {
+        bad += T_NAME(check_root)(&roots, &bare, m, large);
+    }
+    for (k = 0; large && k <= 8 && bad < 5; ++k) {
+        for (m = (int)((long long)k * N / 8) - around; m <= (int)((long long)k * N / 8) + around; ++m) {
+            bad += m >= 0 && m < N ? T_NAME(check_root)(&roots, &bare, m, 1) : 0;
+        }
+    }
+    for (k = 0; hard && k < 4; ++k) {
+        bad += T_NAME(check_root)(&roots, &bare, k * (N / 4) + hard, 1);
+        bad += T_NAME(check_root)(&roots, &bare, (k + 1) * (N / 4) - hard, 1);
+    }
+    fails += bad;
+    T_FN(twiddle_roots_end)(&roots);
+    fails += T_CHECK(roots.v == NULL);
+    return fails;
+}
+
+/* the values of an angle are evaluated once: the eight roots that have them
+   take what the table holds, here others than the angle's */
+static int
+T_NAME(check_roots_kept)(void) {
+    static const float want[8][2] = {{0.75f, 0.25f},   {0.25f, 0.75f},   {-0.25f, 0.75f}, {-0.75f, 0.25f},
+                                     {-0.75f, -0.25f}, {-0.25f, -0.75f}, {0.25f, -0.75f}, {0.75f, -0.25f}};
+    static const int m[8] = {5, 11, 21, 27, 37, 43, 53, 59};
+    T_FN(twiddle_roots) roots;
+    float c, s;
+    int fails = 0, k;
+    T_FN(twiddle_roots_begin)(&roots, 64);
+    fails += T_CHECK(roots.v != NULL);
+    if (!roots.v) {
+        return fails;
+    }
+    T_FN(twiddle_root)(&roots, m[3], &c, &s);
+    fails += T_CHECK(roots.v[2 * 5] != 0 && roots.v[2 * 5 + 1] != 0 && roots.v[2 * 4] == 0 && roots.v[2 * 6] == 0);
+    roots.v[2 * 5] = 0.75f;
+    roots.v[2 * 5 + 1] = 0.25f;
+    for (k = 0; k < 8; ++k) {
+        T_FN(twiddle_root)(&roots, m[k], &c, &s);
+        fails += T_CHECK(t_bits(c) == t_bits(want[k][0]) && t_bits(s) == t_bits(want[k][1]));
+    }
+    T_FN(twiddle_roots_end)(&roots);
+    return fails;
+}
+
+static int
+T_NAME(test_roots)(void) {
+    /* the order and a root of it that plain double gives another float for
+       (t_test_twiddles()) */
+    static const int large[][2] = {{1 << 17, 0},        {98304, 0},    {1 << 26, 0},
+                                   {56687040, 3504925}, {48828120, 0}, {3 << 24, 0}};
+    const int saved = fegetround();
+    int fails = T_NAME(check_roots_kept)(), N;
+    size_t i, k;
+    for (k = 0; k < t_twiddle_mode_count; ++k) {
+        if (t_twiddle_modes[k] >= 0 && fesetround(t_twiddle_modes[k]) != 0) {
+            continue; /* not supported here */
+        }
+        for (N = 1; N <= 1024; ++N) {
+            fails += T_NAME(check_roots)(N, 0);
+        }
+        for (i = 0; i < sizeof(large) / sizeof(large[0]); ++i) {
+            fails += T_NAME(check_roots)(large[i][0], large[i][1]);
+        }
+        (void)fesetround(saved);
+    }
+    return fails;
+}
+
 /* the plan of every per-lane length: cffti1_ps and rffti1_ps against E(n) */
 static int
 T_NAME(test_plan_rule)(void) {
@@ -149,11 +274,7 @@ T_NAME(test_plan_rule)(void) {
             if (!t_is_235(n)) {
                 continue;
             }
-            if (cplx) {
-                T_FN(cffti1_ps)(n, wa, ifac);
-            } else {
-                T_FN(rffti1_ps)(n, wa, ifac);
-            }
+            T_NAME(init_plan)(n, cplx, wa, ifac);
             fails += T_NAME(check_plan)(n, cplx, ifac, ifac[1]);
         }
     }
@@ -946,7 +1067,7 @@ T_NAME(test_driver_routes)(void) {
         T_V* p;
         size_t i;
         int ok;
-        T_FN(cffti1_ps)(n, wa, ifac);
+        T_NAME(init_plan)(n, 1, wa, ifac);
         t_fill(x, len);
         /* forward: the reference with x, w1, w2 distinct */
         p = T_FN(cfftf1_il_ps)(n, (const T_V*)x, (T_V*)w1, (T_V*)w2, wa, ifac, -1);
@@ -1018,6 +1139,7 @@ T_NAME(run_backend_tests)(void) {
     fails += T_CHECK(sizeof(T_V) == T_LANES * sizeof(float));
     fails += T_NAME(test_plan_rule)();
     fails += t_test_twiddles(T_FN(twiddle_cos_sin));
+    fails += T_NAME(test_roots)();
     fails += T_NAME(test_real_odd_radix)();
 #if PFFFT_TERMINAL_RADIX8
     fails += T_NAME(test_radix8_complex)();

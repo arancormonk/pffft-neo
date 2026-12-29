@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
- * Exercise both allocations inside each setup, including retry and cleanup,
- * and the files that setups open: the CPU files of the Arm CPU probe.
+ * Exercise the allocations inside each setup, including retry and cleanup:
+ * the setup and its twiddles, without which there is no setup, and the table
+ * of roots, freed before the setup is returned, without which the setup is
+ * the same. And the files that setups open: the CPU files of the Arm CPU probe.
  *
  * usage: test_setup_alloc [FIXTURE CLASS]
  * Each run is a fresh process, so the probe has not scanned yet. Setups
@@ -101,8 +103,10 @@ t_path(const char* path, char* moved, size_t size) {
 // GNU ld --wrap requires these exact external names.
 // NOLINTBEGIN(bugprone-reserved-identifier,misc-use-internal-linkage)
 void* __real_malloc(size_t size);
+void* __real_calloc(size_t count, size_t size);
 void __real_free(void* ptr);
 void* __wrap_malloc(size_t size);
+void* __wrap_calloc(size_t count, size_t size);
 void __wrap_free(void* ptr);
 long __real_syscall(long number, ...);
 long __wrap_syscall(long number, ...);
@@ -145,13 +149,33 @@ __wrap_syscall(long number, ...) {
     return result;
 }
 
+static int in_calloc; /* a C library's calloc() may call malloc() for the same block */
+
 void*
 __wrap_malloc(size_t size) {
     void* ptr;
+    if (in_calloc) {
+        return __real_malloc(size);
+    }
     if (++calls == fail_at) {
         return NULL;
     }
     ptr = __real_malloc(size);
+    if (ptr) {
+        ++live;
+    }
+    return ptr;
+}
+
+void*
+__wrap_calloc(size_t count, size_t size) {
+    void* ptr;
+    if (++calls == fail_at) {
+        return NULL;
+    }
+    in_calloc = 1;
+    ptr = __real_calloc(count, size);
+    in_calloc = 0;
     if (ptr) {
         ++live;
     }
@@ -449,7 +473,7 @@ check_first_scan(void) {
         needed = T_PROBE && t_class_needed(n, t);
         calls = 0;
         s = pffft_new_setup(n, t);
-        assert(s && calls == 2); /* the setup's two allocations, none of the scan */
+        assert(s && calls == 3); /* the setup's three allocations, none of the scan */
         if (!scanned && needed) {
             assert(cpu_opens > before); /* the list at least */
             scanned = 1;
@@ -596,9 +620,61 @@ check_cpu_files(const char* fixture, int expected) {
     return 0;
 }
 
+#define T_MAX_FLOATS 1024
+
+/* the forward transform of n fixed floats, for comparing setups */
+static void
+t_spectrum(const PFFFT_Setup* s, int n, float* out) {
+    float in[T_MAX_FLOATS] __attribute__((aligned(16))) = {0}, work[T_MAX_FLOATS] __attribute__((aligned(16)));
+    int k;
+    assert(n <= T_MAX_FLOATS);
+    for (k = 0; k < n; ++k) {
+        in[k] = (float)((k * 37 + 11) % 101) - 50.0f;
+    }
+    pffft_transform_ordered(s, in, out, work, PFFFT_FORWARD);
+}
+
+/* The allocations of one kind of setup: each of the first two failing gives
+   no setup and leaves nothing behind; the third is the table of roots: its
+   failure gives the setup, with the same results. Returns 0 where the build
+   or CPU has no such setup. */
+static int
+check_allocations(int n, pffft_transform_t transform, int backend, int lanes) {
+    float ref[T_MAX_FLOATS] __attribute__((aligned(16))), out[T_MAX_FLOATS] __attribute__((aligned(16)));
+    const int floats = transform == PFFFT_REAL ? n : 2 * n;
+    PFFFT_Setup* s;
+    int point;
+    calls = 0;
+    fail_at = 0;
+    s = pffft_internal_new_setup(n, transform, backend);
+    if (!s) {
+        assert(calls == 0 && live == live0);
+        return 0;
+    }
+    assert(calls == 3 && live == live0 + 2 && (lanes == 0 || pffft_setup_simd_size(s) == lanes));
+    t_spectrum(s, floats, ref);
+    pffft_destroy_setup(s);
+    assert(live == live0);
+    for (point = 1; point <= 3; ++point) {
+        calls = 0;
+        fail_at = point;
+        s = pffft_internal_new_setup(n, transform, backend);
+        fail_at = 0;
+        assert((s != NULL) == (point == 3) && calls == point);
+        if (s) {
+            assert(live == live0 + 2);
+            t_spectrum(s, floats, out);
+            assert(memcmp(out, ref, (size_t)floats * sizeof(float)) == 0);
+            pffft_destroy_setup(s);
+        }
+        assert(live == live0);
+    }
+    return 1;
+}
+
 int
 main(int argc, char** argv) {
-    int n, point;
+    int n, t;
     if (argc == 3) {
         /* a fixture system: only builds with the probe read it (77: skipped) */
         char* end = NULL;
@@ -613,38 +689,20 @@ main(int argc, char** argv) {
     assert(argc == 1);
     (void)argv;
     live0 = live;
-    /* unsplit real setups without line stores, which never ask for the
-       class, so that the
-       checks of the CPU files below start before the first scan */
+    /* breadth-first setups without line stores (T_FORCED), which never ask
+       for the class, so that the checks of the CPU files below start before
+       the first scan */
     for (n = 256; n <= 512; n *= 2) {
-        for (point = 1; point <= 2; ++point) {
-            PFFFT_Setup* s;
-            calls = 0;
-            fail_at = point;
-            s = pffft_internal_new_setup(n, PFFFT_REAL,
-                                         PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_NO_LINES);
-            assert(!s && calls == point && live == live0);
-            calls = 0;
-            fail_at = 0;
-            s = pffft_internal_new_setup(n, PFFFT_REAL,
-                                         PFFFT_BACKEND_AUTO | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_NO_LINES);
-            assert(s && calls == 2);
-            pffft_destroy_setup(s);
-            assert(live == live0);
-            /* the 8-lane backend, where available: its failures are reported too,
-         without falling back to (and allocating for) the 4-lane setup */
-            calls = 0;
-            fail_at = 0;
-            s = pffft_internal_new_setup(n, PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_NO_SPLIT);
-            if (s) {
-                assert(calls == 2 && pffft_setup_simd_size(s) == 8);
-                pffft_destroy_setup(s);
-                assert(live == live0);
-                calls = 0;
-                fail_at = point;
-                s = pffft_internal_new_setup(n, PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_NO_SPLIT);
-                assert(!s && calls == point && live == live0);
-            }
+        for (t = 0; t < 2; ++t) {
+            const pffft_transform_t transform = t ? PFFFT_COMPLEX : PFFFT_REAL;
+            /* the default choice and the 4-lane (or one-lane) backend */
+            const int found = check_allocations(n, transform, PFFFT_BACKEND_AUTO | T_FORCED, 0);
+            const int native = check_allocations(n, transform, PFFFT_BACKEND_NATIVE | T_FORCED, pffft_simd_size());
+            assert(found && native);
+            /* the 8-lane backend, where available: its failures are reported
+               too, without falling back to (and allocating for) the 4-lane
+               setup */
+            (void)check_allocations(n, transform, PFFFT_BACKEND_W8 | T_FORCED, 8);
         }
     }
     /* this system */

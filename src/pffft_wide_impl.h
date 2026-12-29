@@ -1416,6 +1416,7 @@ W8_ENTRY(PFFFT_Setup*)
 
 pffft_w8_new_setup(int N, pffft_transform_t transform, int depth_first, int split, unsigned long long split_max_bytes) {
     PFFFT_Setup* s;
+    twiddle_roots roots;
     int k, m;
 #if !defined(PFFFT_WIDE_SEPARATE)
     assert(pffft_wide_supports(N, transform)); /* checked by the caller */
@@ -1461,23 +1462,26 @@ pffft_w8_new_setup(int N, pffft_transform_t transform, int depth_first, int spli
     }
 #endif
 
+    twiddle_roots_begin(&roots, N);
     for (k = 0; k < s->Ncvec; ++k) {
         int i = k / W8_SIMD_SZ;
         int j = k % W8_SIMD_SZ;
         for (m = 0; m < W8_SIMD_SZ - 1; ++m) {
             /* exp(-2*pi*i*(m+1)*k/N), with (m+1)*k < N */
             float c, sn;
-            twiddle_cos_sin((m + 1) * k, N, &c, &sn);
+            twiddle_root(&roots, (m + 1) * k, &c, &sn);
             s->e[(2 * (i * (W8_SIMD_SZ - 1) + m) + 0) * W8_SIMD_SZ + j] = c;
             s->e[(2 * (i * (W8_SIMD_SZ - 1) + m) + 1) * W8_SIMD_SZ + j] = -sn;
         }
     }
 
     if (transform == PFFFT_REAL) {
-        rffti1_ps(N / W8_SIMD_SZ, s->twiddle, s->ifac);
+        rffti1_ps(N / W8_SIMD_SZ, s->twiddle, s->ifac, &roots);
     } else {
-        cffti1_ps(N / W8_SIMD_SZ, s->twiddle, s->ifac);
+        cffti1_ps(N / W8_SIMD_SZ, s->twiddle, s->ifac, &roots);
     }
+    W8_ZEROUPPER(); /* free() */
+    twiddle_roots_end(&roots);
 
     /* pffft_wide_supports() guarantees the decomposition */
     for (k = 0, m = 1; k < s->ifac[1]; ++k) {

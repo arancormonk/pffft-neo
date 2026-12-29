@@ -2419,12 +2419,10 @@ decompose(int n, int* ifac, const int* ntryh) {
   rounding to float, which matters under directed rounding.
 */
 #include <float.h>
-#if !defined(PF_TWIDDLE_DOUBLE)
 #if defined(__aarch64__) && defined(__linux__) && defined(LDBL_MANT_DIG) && LDBL_MANT_DIG == 113
 #define PF_TWIDDLE_DOUBLE 1
 #else
 #define PF_TWIDDLE_DOUBLE 0
-#endif
 #endif
 #if PF_TWIDDLE_DOUBLE
 #include <fenv.h>
@@ -2500,6 +2498,103 @@ twiddle_cos_sin(int m, int n, float* c, float* s) {
             sx = -t;
             break;
         default: break;
+    }
+    *c = (float)cx;
+    *s = (float)sx;
+}
+
+/*
+  The roots of unity exp(2*pi*i*m/N) of one setup. cos() and sin() take
+  nearly all of a setup's time, and the setup of a transform of N points
+  needs about N (complex) or N/2 (real) roots: those between the lanes, of
+  order N, and those of the passes over n = N / lanes elements, which are
+  the roots of order N with m a multiple of the lanes. twiddle_cos_sin()
+  takes each of them from an angle in the first octant, of which there are
+  N/8 + 1. twiddle_root() does the same with the same values, but keeps them,
+  so that each is evaluated once.
+
+  v: the cosine and the sine of these angles, 0 until they are there: in
+  long double, whose rounding to float comes last, as in twiddle_cos_sin();
+  with PF_TWIDDLE_DOUBLE as floats that it has rounded to nearest, which
+  gives a negative value the negative float (long double would take most of
+  the time there). NULL where each root is evaluated by itself: under another
+  rounding mode in that case; where N is no multiple of 4 (one lane only), so
+  that the quarters of the circle have different angles; and without the
+  memory, which is no failure.
+*/
+#if PF_TWIDDLE_DOUBLE
+#define PF_TWIDDLE_T      float
+#define PF_TWIDDLE_KEEP() (fegetround() == FE_TONEAREST)
+#else
+#define PF_TWIDDLE_T      long double
+#define PF_TWIDDLE_KEEP() 1
+#endif
+typedef struct {
+    PF_TWIDDLE_T* v;
+    int N;
+} twiddle_roots;
+
+static void
+twiddle_roots_begin(twiddle_roots* roots, int N) {
+    roots->N = N;
+    roots->v = NULL;
+    if (N % 4 == 0 && PF_TWIDDLE_KEEP()) {
+        roots->v = (PF_TWIDDLE_T*)calloc((size_t)N / 8 + 1, 2 * sizeof(PF_TWIDDLE_T));
+    }
+}
+
+static void
+twiddle_roots_end(twiddle_roots* roots) {
+    free(roots->v);
+    roots->v = NULL;
+}
+
+/* the values of the angle 2*pi*k/N, 0 <= k <= N/8 */
+static void
+twiddle_octant(int k, int N, PF_TWIDDLE_T* v) {
+#if PF_TWIDDLE_DOUBLE
+    twiddle_cos_sin(k, N, &v[0], &v[1]);
+#else
+    const long double x = 1.570796326794896619231321691639751442L * (long double)(4L * k) / N;
+    v[0] = cosl(x);
+    v[1] = sinl(x);
+#endif
+}
+
+/* cos and sin of 2*pi*m/N, 0 <= m < N */
+static void
+twiddle_root(const twiddle_roots* roots, int m, float* c, float* s) {
+    const int quarter = roots->N / 4;
+    int q = 0, k = m, upper, swapped;
+    PF_TWIDDLE_T *v, cx, sx;
+    if (!roots->v) {
+        twiddle_cos_sin(m, roots->N, c, s);
+        return;
+    }
+    if (k >= 2 * quarter) {
+        k -= 2 * quarter;
+        q = 2;
+    }
+    if (k >= quarter) {
+        k -= quarter;
+        ++q;
+    }
+    upper = k > roots->N / 8; /* pi/2 - angle is in [0, pi/4) */
+    k = upper ? quarter - k : k;
+    v = roots->v + 2 * (size_t)k;
+    if (v[0] == 0) {
+        twiddle_octant(k, roots->N, v);
+    }
+    /* (tests, not a switch: a jump table in the 8-lane setup would fail the
+       instruction audit) */
+    swapped = (q & 1) ^ upper;
+    cx = v[swapped];
+    sx = v[!swapped];
+    if (q == 1 || q == 2) {
+        cx = -cx;
+    }
+    if (q >= 2) {
+        sx = -sx;
     }
     *c = (float)cx;
     *s = (float)sx;
@@ -2603,8 +2698,10 @@ rffti1_factors(int n, int lanes, int* ifac) {
 #endif
 }
 
+/* roots: those of the transform, of an order that n divides */
 static void
-rffti1_ps(int n, float* wa, int* ifac) {
+rffti1_ps(int n, float* wa, int* ifac, const twiddle_roots* roots) {
+    const int step = roots->N / n;
     int k1, j, ii;
     const int nf = rffti1_factors(n, (int)(sizeof(v4sf) / sizeof(float)), ifac);
     int is = 0;
@@ -2622,7 +2719,7 @@ rffti1_ps(int n, float* wa, int* ifac) {
             for (ii = 3; ii <= ido; ii += 2) {
                 i += 2;
                 fi += 1;
-                twiddle_cos_sin(fi * ld, n, &wa[i - 2], &wa[i - 1]); /* fi*ld < n */
+                twiddle_root(roots, fi * ld * step, &wa[i - 2], &wa[i - 1]); /* fi*ld < n */
             }
             is += ido;
         }
@@ -2648,8 +2745,9 @@ cffti1_factors(int n, int* ifac) {
 #endif
 }
 
+/* roots: as in rffti1_ps */
 static void
-cffti1_ps(int n, float* wa, int* ifac) {
+cffti1_ps(int n, float* wa, int* ifac, const twiddle_roots* roots) {
     /* Radix 8 is used only as the pass with one element per leg, the last
      one, where it needs no twiddles. As a twiddled pass in an earlier
      position it is slower: on x86-64, the passes alone (without the
@@ -2674,6 +2772,7 @@ cffti1_ps(int n, float* wa, int* ifac) {
      terminal_merge_plan: a list 2, ..., 3, ... becomes ..., 6 with one 3
      fewer, else 2, ..., 4 becomes ..., 8 (n == 8 still gives the single
      pass 8), which saves one sweep over the data. */
+    const int step = roots->N / n;
     int k1, j, ii;
     int nf = cffti1_factors(n, ifac);
 
@@ -2694,7 +2793,7 @@ cffti1_ps(int n, float* wa, int* ifac) {
             for (ii = 4; ii <= idot; ii += 2) {
                 i += 2;
                 fi += 1;
-                twiddle_cos_sin(fi * ld, n, &wa[i - 1], &wa[i]); /* fi*ld < n */
+                twiddle_root(roots, fi * ld * step, &wa[i - 1], &wa[i]); /* fi*ld < n */
             }
             if (ip > 16) {
                 wa[i1 - 1] = wa[i - 1];

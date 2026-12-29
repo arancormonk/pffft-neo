@@ -573,7 +573,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     target_link_options(
         test_setup_alloc
-        PRIVATE -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=syscall
+        PRIVATE
+            -Wl,--wrap=malloc
+            -Wl,--wrap=calloc
+            -Wl,--wrap=free
+            -Wl,--wrap=syscall
     )
     target_compile_options(test_setup_alloc PRIVATE -fno-lto)
     add_test(NAME test_setup_alloc COMMAND test_setup_alloc)

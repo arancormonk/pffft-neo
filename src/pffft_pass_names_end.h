@@ -46,6 +46,11 @@
 #undef rfftb1_ps
 #undef decompose
 #undef twiddle_cos_sin
+#undef twiddle_octant
+#undef twiddle_roots
+#undef twiddle_roots_begin
+#undef twiddle_roots_end
+#undef twiddle_root
 #undef terminal_merge_plan
 #undef rffti1_ps
 #undef rffti1_factors

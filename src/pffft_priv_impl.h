@@ -248,6 +248,7 @@ pffft_split_levels(const int* ifac, pffft_transform_t transform, int split, unsi
 SETUP_STRUCT*
 FUNC_NEW_SETUP(int N, pffft_transform_t transform, int depth_first, int split, unsigned long long split_max_bytes) {
     SETUP_STRUCT* s = 0;
+    twiddle_roots roots;
     int k, m;
     /* validate N for negative values or potential int overflow */
     if (N <= 0 || N > PFFFT_MAX_N) {
@@ -303,6 +304,7 @@ FUNC_NEW_SETUP(int N, pffft_transform_t transform, int depth_first, int split, u
     }
 #endif
 
+    twiddle_roots_begin(&roots, N);
 #if (SIMD_SZ > 1) /* scalar builds have no per-lane twiddles */
     for (k = 0; k < s->Ncvec; ++k) {
         int i = k / SIMD_SZ;
@@ -310,7 +312,7 @@ FUNC_NEW_SETUP(int N, pffft_transform_t transform, int depth_first, int split, u
         for (m = 0; m < SIMD_SZ - 1; ++m) {
             /* exp(-2*pi*i*(m+1)*k/N), with (m+1)*k < N */
             float c, sn;
-            twiddle_cos_sin((m + 1) * k, N, &c, &sn);
+            twiddle_root(&roots, (m + 1) * k, &c, &sn);
             s->e[(2 * (i * 3 + m) + 0) * SIMD_SZ + j] = c;
             s->e[(2 * (i * 3 + m) + 1) * SIMD_SZ + j] = -sn;
         }
@@ -318,10 +320,11 @@ FUNC_NEW_SETUP(int N, pffft_transform_t transform, int depth_first, int split, u
 #endif
 
     if (transform == PFFFT_REAL) {
-        rffti1_ps(N / SIMD_SZ, s->twiddle, s->ifac);
+        rffti1_ps(N / SIMD_SZ, s->twiddle, s->ifac, &roots);
     } else {
-        cffti1_ps(N / SIMD_SZ, s->twiddle, s->ifac);
+        cffti1_ps(N / SIMD_SZ, s->twiddle, s->ifac, &roots);
     }
+    twiddle_roots_end(&roots);
 
     /* check that N is decomposable with allowed prime factors */
     for (k = 0, m = 1; k < s->ifac[1]; ++k) {

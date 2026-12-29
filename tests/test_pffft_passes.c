@@ -67,7 +67,16 @@
 #define T_DEFAULT_SPLIT_LIMITS 0
 #endif
 
+/* the cosines that the library's code compiled here evaluates are counted:
+   test_setup_evaluations() */
+static int t_cosines = 0;
+#undef cos
+#undef cosl
+#define cos(x)  (++t_cosines, (cos)(x))
+#define cosl(x) (++t_cosines, (cosl)(x))
 #include "pffft_impl.h"
+#undef cos
+#undef cosl
 
 #if (PFFFT_TERMINAL_RADIX8 != 0 && PFFFT_TERMINAL_RADIX8 != 1)                                                         \
     || (PFFFT_INPLACE_FIRST_PASS != 0 && PFFFT_INPLACE_FIRST_PASS != 1)
@@ -258,7 +267,7 @@ t_twiddle_ld(int m, int n, float* c, float* s) {
     *s = (float)sx;
 }
 
-/* the rounding modes of t_test_twiddles(): the default (-1) and, only in
+/* the rounding modes of the twiddle tests: the default (-1) and, only in
    the build with strict floating-point semantics (T_STRICT_FP:
    -frounding-math, /fp:strict), where the compiler keeps the rounding
    mode of run time, the directed ones the C library has. Only this list
@@ -379,6 +388,108 @@ t_test_twiddles(void (*fn)(int, int, float*, float*)) {
 #else
 #define T_TEST_W8 0
 #endif
+
+/* The twiddles of a whole setup against t_twiddle_ld(), bit for bit: those
+   between the lanes, exp(-2 pi i (m + 1) k / N) for the lanes m + 1 of the
+   vector pairs k, and those of every pass, by the plan the setup has. The
+   passes of a real transform start their legs at the second element and
+   leave the last one or two values of a leg unset, as FFTPACK does; the
+   complex ones have every element (and one more pair, which nothing
+   reads). */
+static int
+t_check_setup_twiddles(const PFFFT_Setup* s, const char* backend) {
+    const int N = s->N, lanes = pffft_setup_simd_size(s), n = N / lanes, cplx = s->transform == PFFFT_COMPLEX;
+    const float* wa = s->twiddle;
+    int fails = 0, k, m, j, f, i, l1 = 1, bad = 0;
+    float c, sn;
+    for (k = 0; lanes > 1 && k < s->Ncvec; ++k) {
+        for (m = 0; m < lanes - 1; ++m) {
+            const float* e = s->e + (size_t)(2 * (k / lanes * (lanes - 1) + m)) * lanes + k % lanes;
+            t_twiddle_ld((m + 1) * k, N, &c, &sn);
+            bad += t_bits(e[0]) != t_bits(c) || t_bits(e[lanes]) != t_bits(-sn);
+        }
+    }
+    for (f = 0; f < s->ifac[1] - (cplx ? 0 : 1); ++f) {
+        const int ip = s->ifac[2 + f], ido = n / (l1 * ip);
+        for (j = 1; j < ip; ++j) {
+            const int first = cplx ? 0 : 1, count = cplx ? ido : (ido - 1) / 2;
+            for (i = 0; i < count; ++i) {
+                t_twiddle_ld((first + i) * j * l1, n, &c, &sn);
+                bad += t_bits(wa[2 * i]) != t_bits(c) || t_bits(wa[2 * i + 1]) != t_bits(sn);
+            }
+            wa += cplx ? 2 * ido : ido;
+        }
+        l1 *= ip;
+    }
+    if (bad) {
+        printf("  (%s %s N = %d: %d twiddles differ)\n", backend, cplx ? "complex" : "real", N, bad);
+    }
+    fails += T_CHECK(bad == 0);
+    return fails;
+}
+
+/* Whole setups in each mode of t_twiddle_modes, to 2048 points and some
+   larger ones, in the others than the default to 512. Every valid size must
+   have its native setup and, where the CPU has the 8-lane backend, every one
+   that is a multiple of 64 (complex) or 128 (real) its 8-lane one, which is
+   checked in the other modes only where it is compiled here, with the same
+   strict semantics. */
+static int
+test_setup_twiddles(void) {
+    static const int large[] = {65536, 98304, 122880, 1 << 20};
+    const int saved = fegetround();
+    PFFFT_Setup* s = pffft_internal_new_setup(64, PFFFT_COMPLEX, PFFFT_BACKEND_W8);
+    const int wide = s != NULL;
+    int fails = T_CHECK(wide || !t_require_wide()), t, b, i;
+    size_t k;
+    if (s) {
+        pffft_destroy_setup(s);
+    }
+    for (k = 0; k < t_twiddle_mode_count; ++k) {
+        const int mode = t_twiddle_modes[k], all = mode < 0;
+        const int below = all ? 2048 : 512, sizes = below + (all ? (int)(sizeof(large) / sizeof(large[0])) : 0);
+        if (mode >= 0 && fesetround(mode) != 0) {
+            continue; /* not supported here */
+        }
+        for (t = 0; t < 2; ++t) {
+            const pffft_transform_t type = t ? PFFFT_REAL : PFFFT_COMPLEX;
+            for (b = 0; b < (all || T_TEST_W8 ? 2 : 1); ++b) {
+                for (i = 0; i < sizes; ++i) {
+                    const int n = i < below ? i + 1 : large[i - below];
+                    if (!pffft_is_valid_size(n, type) || (b && (!wide || n % (t ? 128 : 64) != 0))) {
+                        continue;
+                    }
+                    s = pffft_internal_new_setup(n, type, b ? PFFFT_BACKEND_W8 : PFFFT_BACKEND_NATIVE);
+                    fails += T_CHECK(s && pffft_setup_simd_size(s) == (b ? 8 : SIMD_SZ));
+                    if (s) {
+                        fails += t_check_setup_twiddles(s, b ? "8-lane" : "native");
+                        pffft_destroy_setup(s);
+                    }
+                }
+            }
+        }
+        (void)fesetround(saved);
+    }
+    return fails;
+}
+
+/* a setup evaluates each angle of the first octant at most once: 33 for 256
+   complex points, which need 255 roots between the lanes and more in the
+   passes */
+static int
+test_setup_evaluations(void) {
+    int fails = 0, b;
+    for (b = 0; b < (T_TEST_W8 ? 2 : 1); ++b) {
+        PFFFT_Setup* s;
+        t_cosines = 0;
+        s = pffft_internal_new_setup(256, PFFFT_COMPLEX, b ? PFFFT_BACKEND_W8 : PFFFT_BACKEND_NATIVE);
+        if (s) { /* (an 8-lane one where the CPU has it) */
+            fails += T_CHECK(t_cosines > 0 && t_cosines <= 256 / 8 + 1);
+            pffft_destroy_setup(s);
+        }
+    }
+    return fails;
+}
 
 /* the public API, each backend */
 #define T_SETUP             PFFFT_Setup
@@ -609,17 +720,19 @@ t_wide_testable(int* fails) {
     return 0;
 }
 
-/* --twiddles: only twiddle_cos_sin() against the long double evaluation
-   of every backend here (all rounding modes in the T_STRICT_FP build),
-   with the 8-lane one required as by the full test */
+/* --twiddles: only twiddle_cos_sin(), twiddle_root() and the twiddles of
+   setups against the long double evaluation, for every backend here (all
+   rounding modes in the T_STRICT_FP build), with the 8-lane one required as
+   by the full test */
 static int
 test_twiddles_only(void) {
-    int fails = t_test_twiddles(twiddle_cos_sin);
+    int fails = t_test_twiddles(twiddle_cos_sin) + test_roots_native();
     if (t_wide_testable(&fails)) {
 #if T_TEST_W8
-        fails += t_test_twiddles(pffft_w8_twiddle_cos_sin);
+        fails += t_test_twiddles(pffft_w8_twiddle_cos_sin) + test_roots_w8();
 #endif
     }
+    fails += test_setup_twiddles() + test_setup_evaluations();
     printf("%s\n", fails ? "twiddle check(s) failed" : "all twiddle checks passed");
     return fails ? 1 : 0;
 }
@@ -646,6 +759,7 @@ main(int argc, char** argv) {
         fails += run_backend_tests_w8();
 #endif
     }
+    fails += test_setup_twiddles() + test_setup_evaluations();
     fails += test_public_round_trip();
 #if defined(PFFFT_WIDE) && PFFFT_WIDE
     fails += test_public_inplace_misaligned();
