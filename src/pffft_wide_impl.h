@@ -934,8 +934,8 @@ W8_ENTRY(void) pffft_w8_zreorder(const PFFFT_Setup* setup, const float* in, floa
         if (direction == PFFFT_FORWARD) {
             float sr[4], si[4];
             for (m = 0; m < 4; ++m) { /* block 0's Z lanes 0: X[L/2 + L*m] */
-                sr[m] = *(const float*)(vin + 8 + 2 * m);
-                si[m] = *(const float*)(vin + 9 + 2 * m);
+                sr[m] = in[(8 + 2 * m) * W8_SIMD_SZ];
+                si[m] = in[(9 + 2 * m) * W8_SIMD_SZ];
             }
             if (W8_CLANG) {
                 w8_real_reorder_block(in, out, L, 0, 1);
