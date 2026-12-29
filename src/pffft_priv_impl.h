@@ -710,10 +710,15 @@ static ALWAYS_INLINE(void) pffft_real_load_ordered(const v4sf* in, v4sf* block, 
 #undef PFFFT_REAL_FINALIZE
 #undef PFFFT_REAL_PREPROCESS
 
+/* The steps alternate between the output and the scratch buffer, and the
+   buffer of the first one is chosen so that the last one writes the output.
+   In place that would make an unordered transform with an even number of
+   passes start in its own input: those have a function of their own
+   (pffft_transform_complex_inplace, pffft_transform_real_inplace). */
 void
 FUNC_TRANSFORM_INTERNAL(const SETUP_STRUCT* setup, const float* finput, float* foutput, v4sf* scratch,
                         pffft_direction_t direction, int ordered) {
-    int k, Ncvec = setup->Ncvec;
+    int Ncvec = setup->Ncvec;
     int nf_odd = (setup->ifac[1] & 1);
 
     /* temporary buffer is allocated on the stack if the scratch pointer is NULL */
@@ -772,16 +777,6 @@ FUNC_TRANSFORM_INTERNAL(const SETUP_STRUCT* setup, const float* finput, float* f
         }
     }
 
-    if (buff[ib] != voutput) {
-        /* extra copy required -- this situation should only happen when finput == foutput */
-        assert(finput == foutput);
-        for (k = 0; k < Ncvec; ++k) {
-            v4sf a = buff[ib][2 * k], b = buff[ib][2 * k + 1];
-            voutput[2 * k] = a;
-            voutput[2 * k + 1] = b;
-        }
-        ib = !ib;
-    }
     assert(buff[ib] == voutput);
 }
 
@@ -820,7 +815,7 @@ static NEVER_INLINE(void) pffft_transform_real_ordered(const SETUP_STRUCT* setup
    alignment/prologue on the real transform's small dispatch wrapper too. */
 static NEVER_INLINE(void) pffft_transform_complex_ordered(const SETUP_STRUCT* setup, const float* input, float* output,
                                                           v4sf* scratch, pffft_direction_t direction) {
-    int k, Ncvec = setup->Ncvec;
+    int Ncvec = setup->Ncvec;
     int ib = setup->ifac[1] & 1;
     int stack_allocate = scratch ? 1 : Ncvec * 2;
     VLA_ARRAY_ON_STACK(v4sf, scratch_on_stack, stack_allocate);
@@ -846,12 +841,7 @@ static NEVER_INLINE(void) pffft_transform_complex_ordered(const SETUP_STRUCT* se
         PF_RI_TAIL_OL(PF_RI_OF(setup), Ncvec, buff[ib], buff[!ib], 2, 1, 0, setup->twiddle, setup->ifac, +1, voutput);
         ib = 0;
     }
-    if (buff[ib] != voutput) {
-        assert(input == output);
-        for (k = 0; k < 2 * Ncvec; ++k) {
-            voutput[k] = buff[ib][k];
-        }
-    }
+    assert(buff[ib] == voutput);
 }
 
 /* Unordered complex transforms in place with an even number of passes. At
@@ -877,6 +867,31 @@ static NEVER_INLINE(void) pffft_transform_complex_inplace(const SETUP_STRUCT* se
         FUNC_CPLX_PREPROCESS(Ncvec, vdata, vdata, (v4sf*)setup->e);
         PF_RI_TAIL_OL(PF_RI_OF(setup), Ncvec, vdata, work, 2, 1, 0, setup->twiddle, setup->ifac, +1, vdata);
     }
+}
+
+/* Unordered real transforms in place with an even number of passes. The passes
+   cannot run in place, so they start in the scratch buffer and end in the
+   data; the step between them and the spectrum can, forward after them and
+   backward before them (pffft_real_impl.h). */
+static NEVER_INLINE(void)
+    pffft_transform_real_inplace(const SETUP_STRUCT* setup, float* data, v4sf* scratch, pffft_direction_t direction) {
+    int Ncvec = setup->Ncvec;
+    int stack_allocate = scratch ? 1 : Ncvec * 2;
+    VLA_ARRAY_ON_STACK(v4sf, scratch_on_stack, stack_allocate);
+    v4sf* vdata = (v4sf*)data;
+    v4sf* work = scratch ? scratch : scratch_on_stack;
+    const v4sf* res;
+
+    assert(VALIGNED(data) && !(setup->ifac[1] & 1));
+    if (direction == PFFFT_FORWARD) {
+        res = rfftf1_ps(Ncvec * 2, vdata, work, vdata, setup->twiddle, setup->ifac);
+        FUNC_REAL_FINALIZE(Ncvec, vdata, vdata, (v4sf*)setup->e);
+    } else {
+        FUNC_REAL_PREPROCESS(Ncvec, vdata, vdata, (v4sf*)setup->e);
+        res = rfftb1_ps(Ncvec * 2, vdata, work, vdata, setup->twiddle, setup->ifac);
+    }
+    assert(res == vdata);
+    (void)res; /* otherwise unused when assertions are disabled */
 }
 
 #if PFFFT_DEPTH_FIRST && !defined(PFFFT_PREFETCH_TU_PART) /* (no depth-first setup prefetches) */
@@ -919,7 +934,8 @@ static NEVER_INLINE(void) pffft_transform_complex_df(const SETUP_STRUCT* setup, 
 
 #if PFFFT_SPLIT
 /* the end of a transform of a split setup: dst, if it is not the output,
-   copied there (in-place transforms at one parity, see below) */
+   copied there (ordered real transforms in place at one parity, and complex
+   ones without PFFFT_INPLACE_FIRST_PASS, see below) */
 static void
 pffft_split_store(int Ncvec, const v4sf* dst, v4sf* out) {
     int k;
@@ -933,10 +949,11 @@ pffft_split_store(int Ncvec, const v4sf* dst, v4sf* out) {
 /* Real transforms of a split setup (pffft_passes_impl.h), ordered or not
    with the finalize and preprocess of that order. The steps alternate
    between the output and the scratch buffer, and the buffers are chosen
-   so that the last one writes the output, except where an in-place
-   transform would make a step that needs two buffers (the deinterleave,
-   the preprocess) write its own input: when the number of steps is odd;
-   then one copy at the end. */
+   so that the last one writes the output. In place, at one parity of the
+   steps, the first one would write its own input. An unordered preprocess
+   can do that. A forward transform starts in the scratch buffer then, and
+   its passes end in the output, where an unordered finalize runs in place.
+   The ordered ones need two buffers: one copy at the end. */
 static NEVER_INLINE(void) pffft_transform_real_split(const SETUP_STRUCT* setup, const float* input, float* output,
                                                      v4sf* scratch, pffft_direction_t direction, int ordered) {
     const int Ncvec = setup->Ncvec, n = 2 * Ncvec, levels = -setup->df_levels;
@@ -950,14 +967,14 @@ static NEVER_INLINE(void) pffft_transform_real_split(const SETUP_STRUCT* setup, 
     const v4sf* e = (const v4sf*)setup->e;
     v4sf* out = (v4sf*)output;
     v4sf* work = scratch ? scratch : scratch_on_stack;
-    v4sf* a = (!odd && vin != out) ? out : work;
+    v4sf* a = (!odd && (vin != out || (direction == PFFFT_BACKWARD && !ordered))) ? out : work;
     v4sf* b = a == out ? work : out;
     v4sf *res, *dst;
 
     assert(VALIGNED(input) && VALIGNED(output));
     if (direction == PFFFT_FORWARD) {
         res = rfftf_split_ps(n, vin, a, b, setup->twiddle, setup->ifac, levels);
-        dst = res == a ? b : a;
+        dst = ordered && res == out ? work : out;
         if (ordered) {
             pffft_real_finalize_ordered(Ncvec, res, dst, e);
         } else {
@@ -971,6 +988,7 @@ static NEVER_INLINE(void) pffft_transform_real_split(const SETUP_STRUCT* setup, 
         }
         dst = rfftb_split_ps(n, a, b, setup->twiddle, setup->ifac, levels);
     }
+    assert(ordered || dst == out);
     pffft_split_store(Ncvec, dst, out);
 }
 
@@ -1007,6 +1025,24 @@ pffft_cplx_split_first_fwd_ip(int p, int m, v4sf* c, const float* wa) {
     } else {
         assert(p == 5);
         passf5_il_ip_ps(idot, c, wa, wa + idot, wa + 2 * idot, wa + 3 * idot, -1.f);
+    }
+}
+#endif
+
+#if PFFFT_INPLACE_FIRST_PASS
+/* the backward pass of the first factor in place (passfR_ip_ps) */
+static void
+pffft_cplx_split_first_bwd_ip(int p, int m, v4sf* c, const float* wa) {
+    const int idot = 2 * m;
+    if (p == 4) {
+        passf4_ip_ps(idot, c, wa, wa + idot, wa + 2 * idot, +1.f);
+    } else if (p == 2) {
+        passf2_ip_ps(idot, c, wa, +1.f);
+    } else if (p == 3) {
+        passf3_ip_ps(idot, c, wa, wa + idot, +1.f);
+    } else {
+        assert(p == 5);
+        passf5_ip_ps(idot, c, wa, wa + idot, wa + 2 * idot, wa + 3 * idot, +1.f);
     }
 }
 #endif
@@ -1088,10 +1124,10 @@ static NEVER_INLINE(void) pffft_cplx_split_interleave(int p, int m, const v4sf* 
    finalize reads them in natural order (pffft_cplx_impl.h,
    PFFFT_CPLX_GATHER); backward: the preprocess, the first pass, the
    blocks, and a sweep that interleaves them into natural order. The
-   buffers are chosen as for real transforms; the in-place exceptions are
-   the forward transforms at one parity of the steps, unless the first
-   pass can run in place (PFFFT_INPLACE_FIRST_PASS), and the ordered
-   backward ones at the other: one copy at the end. */
+   buffers are chosen as for real transforms. In place, at one parity of
+   the steps, the first pass runs in place (PFFFT_INPLACE_FIRST_PASS;
+   without it, one copy at the end): in forward transforms, and in ordered
+   backward ones, whose preprocess cannot. */
 static NEVER_INLINE(void) pffft_transform_complex_split(const SETUP_STRUCT* setup, const float* input, float* output,
                                                         v4sf* scratch, pffft_direction_t direction, int ordered) {
     const int Ncvec = setup->Ncvec, p = setup->ifac[2], m = Ncvec / p, levels = -setup->df_levels;
@@ -1131,8 +1167,10 @@ static NEVER_INLINE(void) pffft_transform_complex_split(const SETUP_STRUCT* setu
             pffft_cplx_finalize_split(Ncvec, p, res, dst, e);
         }
     } else {
-        /* preprocess into a, first pass, the blocks, the interleave. The
-           unordered preprocess may run in place, the ordered one not. */
+        /* preprocess into a, the first pass into b, the blocks, the
+           interleave. The unordered preprocess may run in place, the
+           ordered one not: then the first pass does, so that the steps
+           after it end in the output. */
         a = odd_bwd || (ordered && vin == out) ? work : out;
         b = a == out ? work : out;
         if (ordered) {
@@ -1140,6 +1178,13 @@ static NEVER_INLINE(void) pffft_transform_complex_split(const SETUP_STRUCT* setu
         } else {
             FUNC_CPLX_PREPROCESS(Ncvec, vin, a, e);
         }
+#if PFFFT_INPLACE_FIRST_PASS
+        if (a == work && !odd_bwd) {
+            pffft_cplx_split_first_bwd_ip(p, m, a, setup->twiddle);
+            b = a;
+            a = out;
+        } else
+#endif
         {
             /* the backward pass of the first factor: the passes of a plan
                of that factor alone, as cfftf1_tail_ol_ps runs them */
@@ -1150,7 +1195,11 @@ static NEVER_INLINE(void) pffft_transform_complex_split(const SETUP_STRUCT* setu
         dst = res == a ? b : a;
         pffft_cplx_split_interleave(p, m, res, dst);
     }
+#if PFFFT_INPLACE_FIRST_PASS
+    assert(dst == out);
+#else
     pffft_split_store(Ncvec, dst, out);
+#endif
 }
 #endif /* PFFFT_SPLIT */
 
@@ -1515,14 +1564,17 @@ pffft_transform_internal_nosimd(const SETUP_STRUCT* setup, const float* input, f
             ib = (cfftf1_ps(Ncvec, input, buff[ib], buff[!ib], setup->twiddle, &setup->ifac[0], -1) == buff[0] ? 0 : 1);
         }
         if (ordered) {
-            FUNC_ZREORDER(setup, buff[ib], buff[!ib], PFFFT_FORWARD);
-            ib = !ib;
+            /* in place where the passes end in the output (an in-place transform
+         with an even number of them): this reordering can */
+            FUNC_ZREORDER(setup, buff[ib], output, PFFFT_FORWARD);
+            ib = 0;
         }
     } else {
-        if (input == buff[ib]) {
+        if (input == buff[ib] && !ordered) {
             ib = !ib; /* may happen when finput == foutput */
         }
         if (ordered) {
+            /* (this reordering can run in place too) */
             FUNC_ZREORDER(setup, input, buff[!ib], PFFFT_BACKWARD);
             input = buff[!ib];
         }
@@ -1534,8 +1586,8 @@ pffft_transform_internal_nosimd(const SETUP_STRUCT* setup, const float* input, f
     }
     if (buff[ib] != output) {
         int k;
-        /* extra copy required -- this situation should happens only when finput == foutput */
-        assert(input == output);
+        /* extra copy required: an unordered transform in place with an odd number of passes */
+        assert(input == output && !ordered);
         for (k = 0; k < Ncvec; ++k) {
             float a = buff[ib][2 * k], b = buff[ib][2 * k + 1];
             output[2 * k] = a;
@@ -1712,8 +1764,12 @@ pffft_zconvolve_zp_nosimd(const SETUP_STRUCT* s, const float* x, const float* hz
 static ALWAYS_INLINE(void) pffft_transform_unordered_body(const SETUP_STRUCT* setup, const float* input, float* output,
                                                           float* work, pffft_direction_t direction) {
 #if SIMD_SZ == 4
-    if (input == output && setup->transform == PFFFT_COMPLEX && !(setup->ifac[1] & 1)) {
-        pffft_transform_complex_inplace(setup, output, (v4sf*)work, direction);
+    if (input == output && !(setup->ifac[1] & 1)) {
+        if (setup->transform == PFFFT_COMPLEX) {
+            pffft_transform_complex_inplace(setup, output, (v4sf*)work, direction);
+        } else {
+            pffft_transform_real_inplace(setup, output, (v4sf*)work, direction);
+        }
         return;
     }
 #endif

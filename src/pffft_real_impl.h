@@ -58,7 +58,13 @@
 
 /* Intentionally included twice, with PFFFT_REAL_ORDERED set to 0 and 1.
    Both layouts use the same arithmetic, including the DC/Nyquist boundary
-   terms. Ordered transforms load/store the final spectrum directly. */
+   terms. Ordered transforms load/store the final spectrum directly.
+
+   The unordered variants may run in place (in == out): they read each block
+   before they write it, and the one vector of the next block's input that a
+   block's output replaces (finalize), or of the last block's that its own
+   replaces (preprocess), has been read before. The ordered ones may not:
+   finalize writes, and preprocess reads, the places of other blocks. */
 
 static NEVER_INLINE(void) PFFFT_REAL_FINALIZE(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
     int k, dk = Ncvec / SIMD_SZ; /* number of 4x4 matrix blocks */
@@ -77,8 +83,8 @@ static NEVER_INLINE(void) PFFFT_REAL_FINALIZE(int Ncvec, const v4sf* in, v4sf* o
 
     cr.v = in[0];
     ci.v = in[Ncvec * 2 - 1];
-    assert(in != out);
 #if PFFFT_REAL_ORDERED
+    assert(in != out);
     FUNC_REAL_FINALIZE_4X4(&zero, &zero, in + 1, e, first);
     pffft_real_store_ordered(first, out, dk, 0, &previous1, &previous3);
 #else
@@ -147,10 +153,10 @@ static NEVER_INLINE(void) PFFFT_REAL_PREPROCESS(int Ncvec, const v4sf* in, v4sf*
     v4sf block[8];
     const v4sf* first = block;
     pffft_real_load_ordered(in, block, dk, 0);
+    assert(in != out);
 #else
     const v4sf* first = in;
 #endif
-    assert(in != out);
     for (k = 0; k < 4; ++k) {
         Xr.f[k] = ((const float*)first)[8 * k];
         Xi.f[k] = ((const float*)first)[8 * k + 4];

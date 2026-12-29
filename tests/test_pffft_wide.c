@@ -3317,7 +3317,7 @@ cleanup:
 }
 
 #ifdef T_STACK_TEST
-/* What the 8-lane transforms and the reorder may take of a thread's stack
+/* What the transforms and the reorder may take of a thread's stack
    when the caller gives the work buffer (pffft.h: threads usually have a
    small stack), without optimization too, where every inlined copy of a
    function keeps stack space of its own. Runs before other threads: glibc may
@@ -3326,15 +3326,23 @@ cleanup:
 
 static void*
 stack_main(void* arg) {
-    static const int sizes[] = {128, 1920, 16384}; /* floats per array */
+    /* floats per array: with the largest, a scratch buffer on the stack in
+       place of the one that is given would not fit */
+    static const int sizes[] = {128, 1920, 16384, 32768};
+    /* the 8-lane transforms, also breadth first at every size, and the native
+       and 4-lane FMA ones breadth first */
+    static const int backends[] = {PFFFT_BACKEND_W8, PFFFT_BACKEND_W8 | PFFFT_BACKEND_BREADTH_FIRST,
+                                   PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_BREADTH_FIRST,
+                                   PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3 | PFFFT_BACKEND_BREADTH_FIRST};
     int* bad = (int*)arg;
     size_t i;
-    int cplx, mode;
+    int kind, mode;
     for (i = 0; i < sizeof sizes / sizeof sizes[0]; ++i) {
         const size_t bytes = sizeof(float) * (size_t)sizes[i];
-        for (cplx = 0; cplx < 2; ++cplx) {
+        for (kind = 0; kind < 2 * (t_v3_enabled ? 4 : 3); ++kind) {
+            const int cplx = kind & 1;
             PFFFT_Setup* s = pffft_internal_new_setup(cplx ? sizes[i] / 2 : sizes[i], cplx ? PFFFT_COMPLEX : PFFFT_REAL,
-                                                      PFFFT_BACKEND_W8);
+                                                      backends[kind >> 1]);
             float* x = (float*)pffft_aligned_malloc(bytes);
             float* y = (float*)pffft_aligned_malloc(bytes);
             float* work = (float*)pffft_aligned_malloc(bytes);
@@ -3344,6 +3352,8 @@ stack_main(void* arg) {
                     const pffft_direction_t d = mode ? PFFFT_BACKWARD : PFFFT_FORWARD;
                     pffft_transform(s, x, y, work, d);
                     pffft_transform_ordered(s, x, y, work, d);
+                    pffft_transform(s, y, y, work, d);
+                    pffft_transform_ordered(s, y, y, work, d);
                     pffft_zreorder(s, x, y, d);
                 }
             } else {
@@ -3373,7 +3383,7 @@ test_stack(void) {
         printf("no threads with %d KiB of stack here: not tested\n", STACK_LIMIT / 1024);
     } else {
         /* a crash from here on: they need more */
-        printf("the 8-lane transforms in a thread with %d KiB of stack\n", STACK_LIMIT / 1024);
+        printf("transforms in a thread with %d KiB of stack\n", STACK_LIMIT / 1024);
         (void)fflush(stdout);
         if (pthread_create(&thread, &attr, stack_main, &bad) != 0) {
             check(0, "stack: pthread_create", 0, 0);

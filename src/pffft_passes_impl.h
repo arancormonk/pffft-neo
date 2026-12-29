@@ -1071,6 +1071,7 @@ static ALWAYS_INLINE(void) radb3_dc(int ido, int l1, int k, const v4sf* RESTRICT
     static const float taur = (float)-0.5;                    /* cos(2*pi/3)   */
     static const float taui_2 = (float)1.7320508075688772935; /* 2*sin(2*pi/3) = sqrt(3) */
     v4sf cr2, ci3, tr2;
+    assert(ido > 0); /* the radices of the passes to come, multiplied */
     tr2 = VLD(cc, ido - 1 + (3 * k + 1) * ido);
     tr2 = VADD(tr2, tr2);
     cr2 = SVMADD(taur, tr2, VLD(cc, 3 * k * ido));
@@ -1727,6 +1728,7 @@ static ALWAYS_INLINE(void) radb5_dc(int ido, int l1, int k, const v4sf* RESTRICT
     static const float tr12 = (float)-0.80901699437494742410; /* cos(4*pi/5) = -(sqrt(5)+1)/4 */
     static const float ti12 = (float)0.58778525229247312917;  /* sin(4*pi/5) */
     v4sf ci4, ci5, cr2, cr3, ti4, ti5, tr2, tr3;
+    assert(ido > 0); /* as in radb3_dc() */
     ti5 = VADD(VLD(cc, cc_idx(1, 3, k)), VLD(cc, cc_idx(1, 3, k)));
     ti4 = VADD(VLD(cc, cc_idx(1, 5, k)), VLD(cc, cc_idx(1, 5, k)));
     tr2 = VADD(VLD(cc, cc_idx(ido, 2, k)), VLD(cc, cc_idx(ido, 2, k)));

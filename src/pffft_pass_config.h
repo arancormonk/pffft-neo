@@ -294,9 +294,11 @@
    A split adds a sweep over the buffer (forward: the blocks are gathered
    first; backward: their results are put back in place), which costs more
    than it saves while the breadth-first schedule's two buffers still fit
-   in the last-level cache. A split in-place transform also copies its
-   result once when the plan's pass count is odd (with one level), which
-   the breadth-first one does not. Where an array is larger than the
+   in the last-level cache. An ordered real split transform in place also
+   copies its result once when the plan's pass count is odd (with one
+   level), which the breadth-first one does not; when the limits below were
+   measured, the unordered real and the ordered backward complex ones did
+   so too. Where an array is larger than the
    limit by a whole first factor, so that a block is too, the blocks are
    split once more. Measured against the breadth-first schedule of the
    same setup, in every mode (forward and backward, ordered or not, in

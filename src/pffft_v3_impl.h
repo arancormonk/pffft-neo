@@ -62,6 +62,7 @@
 #define pffft_cplx_finalize_split_ordered PF_PASS_NAME(cplx_finalize_split_ordered)
 #define pffft_cplx_split_first_fwd        PF_PASS_NAME(cplx_split_first_fwd)
 #define pffft_cplx_split_first_fwd_ip     PF_PASS_NAME(cplx_split_first_fwd_ip)
+#define pffft_cplx_split_first_bwd_ip     PF_PASS_NAME(cplx_split_first_bwd_ip)
 #define pffft_cplx_split_gather           PF_PASS_NAME(cplx_split_gather)
 #define pffft_cplx_split_interleave       PF_PASS_NAME(cplx_split_interleave)
 #define pffft_real_finalize_ordered       PF_PASS_NAME(real_finalize_ordered)
@@ -74,6 +75,7 @@
 #define pffft_transform_real_ordered      PF_PASS_NAME(transform_real_ordered)
 #define pffft_transform_complex_ordered   PF_PASS_NAME(transform_complex_ordered)
 #define pffft_transform_complex_inplace   PF_PASS_NAME(transform_complex_inplace)
+#define pffft_transform_real_inplace      PF_PASS_NAME(transform_real_inplace)
 #define pffft_transform_complex_df        PF_PASS_NAME(transform_complex_df)
 #define pffft_transform_real_split        PF_PASS_NAME(transform_real_split)
 #define pffft_transform_complex_split     PF_PASS_NAME(transform_complex_split)
@@ -113,6 +115,7 @@ void FUNC_CPLX_PREPROCESS(int n, const v4sf* in, v4sf* out, const v4sf* e);
 #undef pffft_cplx_finalize_split_ordered
 #undef pffft_cplx_split_first_fwd
 #undef pffft_cplx_split_first_fwd_ip
+#undef pffft_cplx_split_first_bwd_ip
 #undef pffft_cplx_split_gather
 #undef pffft_cplx_split_interleave
 #undef pffft_real_finalize_ordered
@@ -125,6 +128,7 @@ void FUNC_CPLX_PREPROCESS(int n, const v4sf* in, v4sf* out, const v4sf* e);
 #undef pffft_transform_real_ordered
 #undef pffft_transform_complex_ordered
 #undef pffft_transform_complex_inplace
+#undef pffft_transform_real_inplace
 #undef pffft_transform_complex_df
 #undef pffft_transform_real_split
 #undef pffft_transform_complex_split

@@ -772,13 +772,15 @@ static W8_INLINE(void) w8_real_load(const float* in, int L, int b, int ordered, 
    (fkr, fki) of k = 8b+t sits at in[16b-1+2t], in[16b+2t]. The results are
    Y_0..Y_3 and Z_m = conj(Y_(7-m)) = X[(L-k) + L*m]. Block 0's lane 0 is
    special: k = 0 has no imaginary part, F(N/2) goes next to F(0), and the
-   caller stores the X[L/2 + L*m]. */
-static W8_INLINE(void) w8_real_finalize_block(const v4sf* in, float* out, int L, int b, const v4sf* e, int ordered) {
+   caller stores the X[L/2 + L*m]. before: in + 16b - 1 (in for block 0), or
+   in place a copy of that vector, which the block before has overwritten. */
+static W8_INLINE(void)
+    w8_real_finalize_block(const v4sf* in, const v4sf* before, float* out, int L, int b, const v4sf* e, int ordered) {
     const v4sf zero = VZERO();
     w8_input ar[8], ai[8];
     v4sf xr[8], xi[8];
     int t;
-    ar[0] = w8_read(b ? in + 16 * b - 1 : in);
+    ar[0] = w8_read(before);
     ai[0] = w8_read(b ? in + 16 * b : &zero);
     W8_UNROLL
     for (t = 1; t < 8; ++t) {
@@ -843,15 +845,29 @@ static W8_INLINE(void)
     }
 }
 
-static W8_INLINE(void) w8_real_finalize_impl(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e, int ordered) {
+/* inplace: out is in, unordered */
+static W8_INLINE(void)
+    w8_real_finalize_impl(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e, int ordered, int inplace) {
     float *fout = (float*)out, sub[W8_SIMD_SZ]; /* X[L/2 + L*m]: 4 real parts, 4 imaginary ones */
     int b, m, dk = Ncvec / W8_SIMD_SZ, L = 2 * Ncvec;
-    assert(in != out);
     _mm256_storeu_ps(sub, w8_real_subnyquist_fwd(VLD(in, 2 * Ncvec - 1)));
     /* block 0 apart, for a loop without tests of b; there always is one (pffft_wide_supports()) */
-    w8_real_finalize_block(in, fout, L, 0, e, ordered);
-    for (b = 1; b < dk; ++b) {
-        w8_real_finalize_block(in, fout, L, b, e, ordered);
+    if (inplace) {
+        /* a block reads the last vector of the block before it */
+        v4sf last = VLD(in, 15);
+        assert(in == out && !ordered);
+        w8_real_finalize_block(in, in, fout, L, 0, e, 0);
+        for (b = 1; b < dk; ++b) {
+            const v4sf next = VLD(in, 16 * b + 15);
+            w8_real_finalize_block(in, &last, fout, L, b, e, 0);
+            last = next;
+        }
+    } else {
+        assert(in != out);
+        w8_real_finalize_block(in, in, fout, L, 0, e, ordered);
+        for (b = 1; b < dk; ++b) {
+            w8_real_finalize_block(in, in + 16 * b - 1, fout, L, b, e, ordered);
+        }
     }
     W8_ZEROUPPER();
     /* The X[L/2 + L*m] take lane 0 of block 0's Z_m, which only duplicates
@@ -866,10 +882,13 @@ static W8_INLINE(void) w8_real_finalize_impl(int Ncvec, const v4sf* in, v4sf* ou
     }
 }
 
+/* unordered also in place: a block reads its input before it writes, and the
+   vector it writes in front of its own place is one that the block before it
+   has read */
 static W8_INLINE(void) w8_real_preprocess_impl(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e, int ordered) {
     int b, dk = Ncvec / W8_SIMD_SZ, L = 2 * Ncvec;
     v4sf zr[4], zi[4];
-    assert(in != out);
+    assert(in != out || !ordered);
     /* block 0, which sets zr and zi, apart as in w8_real_finalize_impl */
     w8_real_preprocess_block((const float*)in, out, L, 0, e, ordered, zr, zi);
     for (b = 1; b < dk; ++b) {
@@ -879,11 +898,15 @@ static W8_INLINE(void) w8_real_preprocess_impl(int Ncvec, const v4sf* in, v4sf* 
 }
 
 static NEVER_INLINE(void) w8_real_finalize(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
-    w8_real_finalize_impl(Ncvec, in, out, e, 0);
+    w8_real_finalize_impl(Ncvec, in, out, e, 0, 0);
+}
+
+static NEVER_INLINE(void) w8_real_finalize_ip(int Ncvec, v4sf* data, const v4sf* e) {
+    w8_real_finalize_impl(Ncvec, data, data, e, 0, 1);
 }
 
 static NEVER_INLINE(void) w8_real_finalize_ordered(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
-    w8_real_finalize_impl(Ncvec, in, out, e, 1);
+    w8_real_finalize_impl(Ncvec, in, out, e, 1, 0);
 }
 
 static NEVER_INLINE(void) w8_real_preprocess(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
@@ -965,7 +988,7 @@ W8_ENTRY(void) pffft_w8_zreorder(const PFFFT_Setup* setup, const float* in, floa
 
 static NEVER_INLINE(void) pffft_w8_transform_internal(const PFFFT_Setup* setup, const float* finput, float* foutput,
                                                       v4sf* scratch, pffft_direction_t direction, int ordered) {
-    int k, Ncvec = setup->Ncvec;
+    int Ncvec = setup->Ncvec;
     int nf_odd = (setup->ifac[1] & 1);
     const v4sf* e = (const v4sf*)setup->e;
 
@@ -1015,17 +1038,31 @@ static NEVER_INLINE(void) pffft_w8_transform_internal(const PFFFT_Setup* setup, 
         }
     }
 
-    if (buff[ib] != voutput) {
-        /* extra copy required -- this situation should only happen when finput == foutput */
-        assert(finput == foutput);
-        for (k = 0; k < Ncvec; ++k) {
-            v4sf a = VLD(buff[ib], 2 * k), b = VLD(buff[ib], 2 * k + 1);
-            VST(voutput, 2 * k, a);
-            VST(voutput, 2 * k + 1, b);
-        }
-        ib = !ib;
-    }
     assert(buff[ib] == voutput);
+}
+
+/* unordered real transforms in place with an even number of passes: as
+   pffft_transform_real_inplace of the 4-lane code */
+static NEVER_INLINE(void)
+    pffft_w8_transform_real_inplace(const PFFFT_Setup* setup, float* data, v4sf* scratch, pffft_direction_t direction) {
+    int Ncvec = setup->Ncvec;
+    int stack_allocate = scratch ? 1 : Ncvec * 2;
+    VLA_ARRAY_ON_STACK(v4sf, scratch_on_stack, stack_allocate);
+    const v4sf* e = (const v4sf*)setup->e;
+    v4sf* vdata = (v4sf*)data;
+    v4sf* work = scratch ? scratch : scratch_on_stack;
+    const v4sf* res;
+
+    assert(W8_ALIGNED16(data) && !(setup->ifac[1] & 1));
+    if (direction == PFFFT_FORWARD) {
+        res = rfftf1_ps(Ncvec * 2, vdata, work, vdata, setup->twiddle, setup->ifac);
+        w8_real_finalize_ip(Ncvec, vdata, e);
+    } else {
+        w8_real_preprocess(Ncvec, vdata, vdata, e);
+        res = rfftb1_ps(Ncvec * 2, vdata, work, vdata, setup->twiddle, setup->ifac);
+    }
+    assert(res == vdata);
+    (void)res; /* otherwise unused when assertions are disabled */
 }
 
 /* ordered real transforms with the reorder fused into finalize/preprocess */
@@ -1061,7 +1098,7 @@ static NEVER_INLINE(void) pffft_w8_transform_real_ordered(const PFFFT_Setup* set
 static NEVER_INLINE(void)
     pffft_w8_transform_complex_ordered(const PFFFT_Setup* setup, const float* input, float* output, v4sf* scratch,
                                        pffft_direction_t direction) {
-    int k, Ncvec = setup->Ncvec;
+    int Ncvec = setup->Ncvec;
     int ib = setup->ifac[1] & 1;
     int stack_allocate = scratch ? 1 : Ncvec * 2;
     VLA_ARRAY_ON_STACK(v4sf, scratch_on_stack, stack_allocate);
@@ -1084,12 +1121,8 @@ static NEVER_INLINE(void)
         cfftf1_tail_ol_ps(Ncvec, buff[ib], buff[!ib], 2, 1, 0, setup->twiddle, setup->ifac, +1, voutput);
         ib = 0;
     }
-    if (buff[ib] != voutput) {
-        assert(input == output);
-        for (k = 0; k < 2 * Ncvec; ++k) {
-            VST(voutput, k, VLD(buff[ib], k));
-        }
-    }
+    assert(buff[ib] == voutput);
+    (void)ib;
 }
 
 #if PFFFT_DEPTH_FIRST
@@ -1146,16 +1179,18 @@ static NEVER_INLINE(void) pffft_w8_transform_real_split(const PFFFT_Setup* setup
     const v4sf* e = (const v4sf*)setup->e;
     v4sf* out = (v4sf*)output;
     v4sf* work = scratch ? scratch : scratch_on_stack;
-    v4sf* a = (!odd && vin != out) ? out : work;
+    v4sf* a = (!odd && (vin != out || (direction == PFFFT_BACKWARD && !ordered))) ? out : work;
     v4sf* b = a == out ? work : out;
     v4sf *res, *dst;
 
     assert(W8_ALIGNED16(input) && W8_ALIGNED16(output));
     if (direction == PFFFT_FORWARD) {
         res = rfftf_split_ps(n, vin, a, b, setup->twiddle, setup->ifac, levels);
-        dst = res == a ? b : a;
+        dst = ordered && res == out ? work : out;
         if (ordered) {
             w8_real_finalize_ordered(Ncvec, res, dst, e);
+        } else if (res == out) {
+            w8_real_finalize_ip(Ncvec, out, e);
         } else {
             w8_real_finalize(Ncvec, res, dst, e);
         }
@@ -1167,6 +1202,7 @@ static NEVER_INLINE(void) pffft_w8_transform_real_split(const PFFFT_Setup* setup
         }
         dst = rfftb_split_ps(n, a, b, setup->twiddle, setup->ifac, levels);
     }
+    assert(ordered || dst == out);
     if (dst != out) {
         for (k = 0; k < 2 * Ncvec; ++k) {
             VST(out, k, VLD(dst, k));
@@ -1206,7 +1242,11 @@ pffft_w8_transform(const PFFFT_Setup* setup, const float* input, float* output, 
         return;
     }
 #endif
-    pffft_w8_transform_internal(setup, input, output, (v4sf*)work, direction, 0);
+    if (input == output && setup->transform == PFFFT_REAL && !(setup->ifac[1] & 1)) {
+        pffft_w8_transform_real_inplace(setup, output, (v4sf*)work, direction);
+    } else {
+        pffft_w8_transform_internal(setup, input, output, (v4sf*)work, direction, 0);
+    }
     W8_ZEROUPPER();
 }
 
