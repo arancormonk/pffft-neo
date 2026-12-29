@@ -669,6 +669,24 @@ pffft_internal_x86_probe(void) {
     return PFFFT_WIDE;
 }
 
+int
+pffft_internal_wide_policy(void) {
+    int policy = 0;
+#if defined(PFFFT_WIDE_INFERRED)
+    policy |= PFFFT_WIDE_POLICY_INFERRED;
+#endif
+#if defined(PFFFT_WIDE_UNKNOWN_CPUS)
+    policy |= PFFFT_WIDE_POLICY_UNKNOWN_CPUS;
+#endif
+#if defined(PFFFT_WIDE_ALL_SIZES)
+    policy |= PFFFT_WIDE_POLICY_ALL_SIZES;
+#endif
+#if defined(PFFFT_DISABLE_FMA)
+    policy |= PFFFT_WIDE_POLICY_UNFUSED;
+#endif
+    return policy;
+}
+
 #if !PFFFT_WIDE
 /* the line-store mode of the PFFFT_BACKEND_* flags: 1 forced on, -1 off, 0
    as pffft_new_setup() picks it (only builds without the 8-lane backend
@@ -1273,9 +1291,9 @@ pffft_wide_cpu_class_of(const pffft_x86_cpu_ops* ops, unsigned long long* l2, in
         cls = PFFFT_X86_WIDE_ZEN3;
     }
 #elif !defined(PFFFT_WIDE_INFERRED)
-    /* not measured: 4 lanes unless the build opts in */
+    /* real transforms: 4 lanes unless the build opts in */
     if (cls == PFFFT_X86_WIDE_INFERRED) {
-        cls = PFFFT_X86_WIDE_OFF;
+        cls = PFFFT_X86_WIDE_COMPLEX;
     }
 #endif
     if (cls == PFFFT_X86_WIDE_INFERRED) {
@@ -1412,7 +1430,7 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
         if (backend == PFFFT_BACKEND_W8 && cls < 0) {
             return NULL;
         }
-        if (w8 || (cls >= 0 && pffft_wide_default(N, transform, cls, l2))) {
+        if (w8 || (cls >= 0 && pffft_wide_default(N, transform, cls, vendor, l2, PFFFT_W8_NEED_FMA))) {
             /* an allocation failure is reported, not retried with the other backend */
             split = pffft_x86_split(N, transform, 8, split, limit, &vendor, &ops, &max_bytes);
             return pffft_w8_new_setup(N, transform, w8_df, split, max_bytes);

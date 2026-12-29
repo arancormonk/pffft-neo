@@ -5,8 +5,9 @@
 
 /*
   Whether pffft_new_setup() uses the 8-lane AVX2 backend at a size, from the
-  CPU class of pffft_x86_wide_class() and, for the inferred class, the L2
-  size; and the depth-first threshold of the 4-lane backend by CPU vendor.
+  CPU class of pffft_x86_wide_class(), the CPU vendor and, for real
+  transforms of the inferred class, the L2 size; and the depth-first
+  threshold of the 4-lane backend by CPU vendor.
   Static; pffft.c and the tests include this file.
 */
 
@@ -67,6 +68,29 @@ pffft_wide_in_table(const int* sizes, int count, int N) {
     return 0;
 }
 
+/* The largest array, 8 N bytes, that complex transforms run with 8 lanes on
+   the CPUs that were not measured here (pffft_cpu_x86.h). These are upstream
+   PFFFT's limits, above which it splits a transform into blocks that fit the
+   cache, with 4 lanes, but for two: on Granite Rapids it splits from 1 MiB
+   on (here 131072 points run depth first, which its 8 lanes do not), and
+   AMD families after 1Fh, unknown yet, have the lower limit there. Of the
+   110 sizes to 1 MiB that the 8-lane backend supports, 104 are in the table
+   of the measured Zen 3 desktop CPU and 108 in that of Zen 4, of the 91 from
+   there to 8 MiB 88 and 78. */
+#define PFFFT_WIDE_COMPLEX_MAX_BYTES     1048576u
+#define PFFFT_WIDE_COMPLEX_MAX_BYTES_AMD 8388608u
+
+/* fused: whether the 8-lane code has fused multiply-adds (no
+   PFFFT_DISABLE_FMA). Without them the backward error at 384 points is 5.05%
+   above that of the 4 lanes, where a new default may cost 5%
+   (tools/accuracy_compare.py). */
+static int
+pffft_wide_complex_rule(int N, int vendor, int fused) {
+    return pffft_wide_supports(N, PFFFT_COMPLEX) && (fused || N != 384)
+           && (unsigned)N * 8u
+                  <= (vendor == PFFFT_X86_VENDOR_AMD ? PFFFT_WIDE_COMPLEX_MAX_BYTES_AMD : PFFFT_WIDE_COMPLEX_MAX_BYTES);
+}
+
 /* Bytes the inferred class may need at N: input, output, work and the
    setup's twiddles, one buffer each. Keeping them in L2 is a conservative
    rule for CPUs that were not measured: it stays where the instruction
@@ -86,18 +110,19 @@ typedef struct {
 } pffft_wide_tables_t;
 
 /* nonzero if the 8-lane backend is the default at N for a CPU of class cls
-   (PFFFT_X86_WIDE_*) with an L2 of l2_bytes (0: unknown). The tables are
+   (PFFFT_X86_WIDE_*) and vendor (PFFFT_X86_VENDOR_*) with an L2 of l2_bytes
+   (0: unknown), and with fused multiply-adds or not. The tables are
    looked up by class, not chosen in a switch: MSVC without optimization
    (/Od) compiles a switch of six or more dense cases to a jump table that
    keeps its index in a stack slot, which the instruction audit cannot prove
    (tests/check_isa_baseline.py), so the MSVC x64 Debug image audit fails on
    the table's bytes. */
 static int
-pffft_wide_default(int N, pffft_transform_t transform, int cls, unsigned long long l2_bytes) {
+pffft_wide_default(int N, pffft_transform_t transform, int cls, int vendor, unsigned long long l2_bytes, int fused) {
     static const pffft_wide_tables_t tables[] = {
         [PFFFT_X86_WIDE_OFF] = {0, 0, 0, 0},
-        [PFFFT_X86_WIDE_INFERRED] = {pffft_wide_inferred_real_sizes, pffft_wide_inferred_complex_sizes,
-                                     PFFFT_WIDE_INFERRED_REAL_COUNT, PFFFT_WIDE_INFERRED_COMPLEX_COUNT},
+        /* complex sizes of this class and of PFFFT_X86_WIDE_COMPLEX: by rule */
+        [PFFFT_X86_WIDE_INFERRED] = {pffft_wide_inferred_real_sizes, 0, PFFFT_WIDE_INFERRED_REAL_COUNT, 0},
         [PFFFT_X86_WIDE_ZEN3] = {pffft_wide_zen3_real_sizes, pffft_wide_zen3_complex_sizes, PFFFT_WIDE_ZEN3_REAL_COUNT,
                                  PFFFT_WIDE_ZEN3_COMPLEX_COUNT},
         [PFFFT_X86_WIDE_ZEN4] = {pffft_wide_zen4_real_sizes, pffft_wide_zen4_complex_sizes, PFFFT_WIDE_ZEN4_REAL_COUNT,
@@ -112,6 +137,9 @@ pffft_wide_default(int N, pffft_transform_t transform, int cls, unsigned long lo
     };
     const int real = transform == PFFFT_REAL;
     const pffft_wide_tables_t* t;
+    if (!real && (cls == PFFFT_X86_WIDE_COMPLEX || cls == PFFFT_X86_WIDE_INFERRED)) {
+        return pffft_wide_complex_rule(N, vendor, fused);
+    }
     if (cls < 0 || cls >= (int)(sizeof(tables) / sizeof(tables[0]))) {
         return 0;
     }

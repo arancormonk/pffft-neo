@@ -271,6 +271,17 @@ pffft_x86_l2_bytes(const pffft_x86_cpu_ops* ops, const pffft_x86_cpu_id* id) {
     return 0;
 }
 
+/* Intel's family 6 models without big cores */
+static const unsigned char pffft_x86_intel_atom[] = {
+    0x1C, 0x26, 0x27, 0x35, 0x36,             /* Bonnell, Saltwell */
+    0x37, 0x4A, 0x4C, 0x4D, 0x5A, 0x5D, 0x75, /* Silvermont, Airmont */
+    0x57, 0x85,                               /* Knights Landing, Knights Mill */
+    0x5C, 0x5F, 0x7A,                         /* Goldmont, Goldmont Plus */
+    0x86, 0x96, 0x9C,                         /* Tremont */
+    0xBE,                                     /* Gracemont (Alder Lake-N) */
+    0xAF, 0xB6, 0xDD,                         /* Crestmont, Darkmont */
+};
+
 /*
   Output prefetching of the 4-lane SSE passes (PFFFT_PREFETCH,
   pffft_passes_impl.h): 1 if a transform whose arrays have 'bytes' bytes
@@ -298,16 +309,6 @@ pffft_x86_l2_bytes(const pffft_x86_cpu_ops* ops, const pffft_x86_cpu_id* id) {
   the threshold of the smallest level-1 cache considered (16 KiB).
 */
 #if !defined(PFFFT_PREFETCH) || PFFFT_PREFETCH /* the tests include this file without it */
-static const unsigned char pffft_x86_intel_atom[] = {
-    0x1C, 0x26, 0x27, 0x35, 0x36,             /* Bonnell, Saltwell */
-    0x37, 0x4A, 0x4C, 0x4D, 0x5A, 0x5D, 0x75, /* Silvermont, Airmont */
-    0x57, 0x85,                               /* Knights Landing, Knights Mill */
-    0x5C, 0x5F, 0x7A,                         /* Goldmont, Goldmont Plus */
-    0x86, 0x96, 0x9C,                         /* Tremont */
-    0xBE,                                     /* Gracemont (Alder Lake-N) */
-    0xAF, 0xB6, 0xDD,                         /* Crestmont, Darkmont */
-};
-
 static int
 pffft_x86_prefetch_passes(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int real) {
     unsigned r[4], max_leaf, family, model, k;
@@ -376,19 +377,38 @@ pffft_x86_prefetch_passes(const pffft_x86_cpu_ops* ops, unsigned long long bytes
             such instruction, then stalled them for about 10 us again:
             one transform followed by 11.6 ms of scalar work took about
             100 us longer in all than with the 4-lane code.
-  inferred  not measured; cores whose documented 256-bit FP datapaths are
-            full width and that have no AVX frequency licences, so the
-            per-element instruction saving should carry over: the sizes of
-            the stricter inferred table, within an L2 working-set limit.
-  off       everything else: 4 lanes. ISA support alone does not tell how
-            fast 256-bit arithmetic, lane-crossing permutes or the caches
-            are; this includes 128-bit datapaths (Zen, Zen+, Hygon,
-            Excavator, Atom cores), hybrid parts (a thread may run on its
-            E-cores), the other Intel server parts, unknown models and
-            future families.
+  complex   not measured here: 8 lanes for complex transforms, by the rule of
+            pffft_wide_select.h, and 4 for real ones. Every Intel and AMD
+            CPU with AVX2 but those above and below: AMD from Zen 2 on,
+            Intel's client cores from Haswell on, hybrid ones included, its
+            server cores from Ice Lake on, and the models and families of
+            both that are not known yet. Upstream PFFFT, whose 8-lane
+            complex transforms take the same steps, has them on these CPUs
+            too. It measured them against its 4-lane code: ordered
+            transforms were 24 to 48% faster in the mean per CPU and
+            compiler and at least 6.6% at each length, unordered ones 20 to
+            53% and 1.1% (Core i7-8700B, Coffee Lake; Xeon 8573C, Emerald
+            Rapids, and 6975P-C, Granite Rapids; EPYC 7763, 9V74 and 9V45,
+            Zen 3 to 5). On a hybrid CPU a thread may
+            run on an E-core, which splits 256-bit operations; what 8 lanes
+            take there is not known.
+  inferred  the CPUs of the class 'complex' whose real transforms may take 8
+            lanes too, if the build asks for it (PFFFT_WIDE_INFERRED):
+            cores whose documented 256-bit FP datapaths are full width and
+            that have no AVX frequency licences, so the per-element
+            instruction saving should carry over: the real sizes of the
+            stricter inferred table, within an L2 working-set limit. Not
+            for hybrid parts nor Intel's servers.
+  off       4 lanes: cores that split a 256-bit operation into two halves
+            (Zen, Zen+, Excavator, Intel's CPUs with E-cores alone), the
+            older Intel server cores, whose clock drops with 256-bit
+            arithmetic as measured on Haswell-X (Broadwell, models 4Fh and
+            56h, Skylake to Cooper Lake, 55h; Xeons with a client's core
+            have its model), and other vendors.
 
   Family/model ranges from LLVM llvm/lib/TargetParser/Host.cpp (main, 2026),
-  cross-checked with AMD's family/model table and Linux intel-family.h.
+  cross-checked with AMD's family/model table and Linux intel-family.h and
+  arch/x86/kernel/cpu/amd.c.
 */
 #define PFFFT_X86_WIDE_OFF            0
 #define PFFFT_X86_WIDE_INFERRED       1
@@ -397,7 +417,8 @@ pffft_x86_prefetch_passes(const pffft_x86_cpu_ops* ops, unsigned long long bytes
 #define PFFFT_X86_WIDE_ZEN3_DESKTOP   4 /* measured */
 #define PFFFT_X86_WIDE_ZEN3_SERVER    5 /* measured */
 #define PFFFT_X86_WIDE_HASWELL_X      6 /* measured */
-#define PFFFT_X86_WIDE_IS_MEASURED(c) ((c) >= PFFFT_X86_WIDE_ZEN3)
+#define PFFFT_X86_WIDE_COMPLEX        7
+#define PFFFT_X86_WIDE_IS_MEASURED(c) ((c) >= PFFFT_X86_WIDE_ZEN3 && (c) <= PFFFT_X86_WIDE_HASWELL_X)
 
 typedef struct {
     unsigned family, lo, hi;
@@ -414,7 +435,7 @@ static const pffft_x86_model_range pffft_x86_amd_zen3[] = {
 };
 static const pffft_x86_model_range pffft_x86_amd_zen4[] = {
     {0x19, 0x10, 0x1F}, /* Zen 4: Stones, Storm Peak */
-    {0x19, 0x60, 0x7F}, /* Zen 4: Raphael, Phoenix, Phoenix 2, Hawk Point */
+    {0x19, 0x60, 0x7F}, /* Zen 4: Raphael, Phoenix, Phoenix 2, Hawk Point (not MI300A, 90h) */
     {0x19, 0xA0, 0xAF}, /* Zen 4: Stones-Dense */
 };
 static const pffft_x86_model_range pffft_x86_amd_inferred[] = {
@@ -439,12 +460,15 @@ static const unsigned char pffft_x86_intel_inferred[] = {
     0xA7,                               /* Rocket Lake */
 };
 /* family 6 hybrid-generation models with P-core-only parts: inferred when
-   the Hybrid bit is clear (e.g. i5-12400, i3-13100); off otherwise */
+   the Hybrid bit is clear (e.g. i5-12400, i3-13100); complex otherwise */
 static const unsigned char pffft_x86_intel_pcore_only[] = {
     0x97, /* Alder Lake-S */
     0xB7,
     0xBF, /* Raptor Lake-S */
 };
+/* family 6 server cores before Ice Lake: Haswell, Broadwell, Skylake (also
+   Cascade and Cooper Lake) */
+static const unsigned char pffft_x86_intel_old_server[] = {0x3F, 0x4F, 0x56, 0x55};
 
 static int
 pffft_x86_in_ranges(const pffft_x86_model_range* r, int n, const pffft_x86_cpu_id* id) {
@@ -468,9 +492,30 @@ pffft_x86_in_models(const unsigned char* m, int n, unsigned model) {
     return 0;
 }
 
+#define PFFFT_X86_COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+/* whether an Intel or AMD CPU with AVX2 takes 8 lanes for complex transforms
+   where no table says it: by the CPUs that do not, so that later ones do */
+static int
+pffft_x86_wide_complex(const pffft_x86_cpu_id* id) {
+    if (id->vendor == PFFFT_X86_VENDOR_AMD) {
+        /* Zen and Zen+: family 17h, models 00h to 2Fh and 50h to 5Fh */
+        return id->family >= 0x19 || (id->family == 0x17 && id->model >= 0x30 && (id->model & 0xF0) != 0x50);
+    }
+    if (id->vendor != PFFFT_X86_VENDOR_INTEL) {
+        return 0;
+    }
+    if (id->family != 6) {
+        return id->family >= 0x12; /* 12h: Nova Lake, 13h: Diamond Rapids */
+    }
+    /* model 9Ah has parts with E-cores alone, which are not hybrid */
+    return !(id->model == 0x9A && !id->hybrid)
+           && !pffft_x86_in_models(pffft_x86_intel_atom, PFFFT_X86_COUNT(pffft_x86_intel_atom), id->model)
+           && !pffft_x86_in_models(pffft_x86_intel_old_server, PFFFT_X86_COUNT(pffft_x86_intel_old_server), id->model);
+}
+
 static int
 pffft_x86_wide_class(const pffft_x86_cpu_id* id) {
-#define PFFFT_X86_COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
     if (id->vendor == PFFFT_X86_VENDOR_AMD) {
         if (pffft_x86_in_ranges(pffft_x86_amd_zen3_desktop, PFFFT_X86_COUNT(pffft_x86_amd_zen3_desktop), id)) {
             return PFFFT_X86_WIDE_ZEN3_DESKTOP;
@@ -497,9 +542,10 @@ pffft_x86_wide_class(const pffft_x86_cpu_id* id) {
             return PFFFT_X86_WIDE_INFERRED;
         }
     }
-#undef PFFFT_X86_COUNT
-    return PFFFT_X86_WIDE_OFF;
+    return pffft_x86_wide_complex(id) ? PFFFT_X86_WIDE_COMPLEX : PFFFT_X86_WIDE_OFF;
 }
+
+#undef PFFFT_X86_COUNT
 
 /*
   The 4-lane transforms compiled for AVX2 and FMA (PFFFT_V3, pffft_v3_tu.c)
@@ -614,14 +660,14 @@ pffft_x86_v3_select(const pffft_x86_cpu_ops* ops, unsigned long long bytes, int 
   faster (complex transforms, median over sizes): 3.5 to 5% on a Ryzen 9
   5950X (Zen 3, Vermeer; 640 B to 125 KiB per array), 6.7 to 7.5% on a Xeon
   E5-2697 v3 (Haswell-EP; 640 B to 16 KiB). The other CPUs below are not
-  measured; they are listed for their full-width 256-bit units: AMD Zen 2
-  to Zen 5 (the families and models of the 8-lane classes, which are those
-  of identified Zen 2 to Zen 5 parts), and every Intel big core with AVX2,
+  measured; they are here for their full-width 256-bit units: AMD from Zen
+  2 on (every model that the 8-lane classes do not turn off, later ones
+  included), and every Intel big core with AVX2,
   client and server (Haswell to Granite Rapids, Diamond Rapids) and the
   hybrid parts (Alder Lake to Panther Lake, Nova Lake), whose threads may
   also run on their E-cores. Anything else is off: other vendors, unknown
-  models, the E-core-only parts (Gracemont, Crestmont, Darkmont: 0xBE,
-  0xAF, 0xB6, 0xDD) and Xeon Phi. Models from Linux
+  Intel models, the E-core-only parts (Gracemont, Crestmont, Darkmont: 0xBE,
+  0xAF, 0xB6, 0xDD, and 0x9A without the hybrid bit) and Xeon Phi. Models from Linux
   arch/x86/include/asm/intel-family.h (7.3). Haswell-X (0x3F) stays
   listed although the copy does not run there by default
   (pffft_x86_v3_select_within()): a setup forced to the copy, or one of a
@@ -653,6 +699,9 @@ pffft_x86_ri_cpu(const pffft_x86_cpu_id* id) {
         return 0;
     }
     if (id->family == 6) {
+        if (id->model == 0x9A && !id->hybrid) {
+            return 0; /* E-cores alone, as in pffft_x86_wide_complex() */
+        }
         for (k = 0; k < (int)sizeof pffft_x86_intel_big_cores; ++k) {
             if (id->model == pffft_x86_intel_big_cores[k]) {
                 return 1;

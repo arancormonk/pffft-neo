@@ -20,7 +20,9 @@ is enabled only if, in every sweep:
 
 That is the table for the measured CPUs. The table for the inferred CPUs
 (see src/pffft_cpu_x86.h) uses 1.25x instead of 1.10x, to leave a margin
-for microarchitectural differences, in every sweep of every group.
+for microarchitectural differences, in every sweep of every group. It has
+real sizes only: complex transforms of the CPUs that were not measured go by
+the rule of src/pffft_wide_select.h.
 
 Every sample must be a finite positive time, every 'native4' sample must
 come from the 4-lane backend and all 'wide' samples of a case from the same
@@ -50,7 +52,7 @@ below 0.97 at one pad or between the medians of the per-pad medians. A
 vetoed size leaves the group's table and the inferred table (unless
 --keep-inferred names it for that group); the pads never add a size.
 
---keep-inferred GROUP KIND:N... judges those sizes for the inferred table
+--keep-inferred GROUP real:N... judges those sizes for the inferred table
 without GROUP's sweeps and pads: for sizes whose removal from the inferred
 table would cost accuracy beyond the tolerance of tools/accuracy_compare.py.
 
@@ -62,7 +64,7 @@ a fixed cost for starting 256-bit code that back-to-back sweeps do not see.
 usage: wide_size_table.py --output src/pffft_wide_sizes.h
                           --group zen3 SWEEP.csv[.gz]... [--group zen4 SWEEP...]...
                           [--veto GROUP FAMILY=PADS.csv[.gz]...]...
-                          [--keep-inferred GROUP KIND:N...]...
+                          [--keep-inferred GROUP real:N...]...
                           [--min-size GROUP KIND=N|none...]...
        wide_size_table.py --report SWEEP.csv[.gz]...
        wide_size_table.py --self-test
@@ -147,23 +149,24 @@ def judge(samples, kind, n, min_speedup=MIN_SPEEDUP):
 
 
 def tables(paths, sweeps=None, inferred_sweeps=None):
-    """(enabled, inferred, report lines) from one group's sweeps;
-    inferred_sweeps(kind, n), if given, names the sweeps the inferred table
-    judges a size by (default: all)"""
+    """(enabled, inferred real sizes, report lines) from one group's sweeps;
+    inferred_sweeps(n), if given, names the sweeps the inferred table judges a
+    real size by (default: all)"""
     sweeps = sweeps if sweeps is not None else [read_sweep(p) for p in paths]
     sizes = sorted({(k[0], k[1]) for s in sweeps for k in s})
     enabled = {"complex": [], "real": []}
-    inferred = {"complex": [], "real": []}
+    inferred = []
     lines = []
     for kind, n in sizes:
         verdicts = [judge(s, kind, n) for s in sweeps]
         ok = all(v[0] for v in verdicts)
-        judged = inferred_sweeps(kind, n) if inferred_sweeps else sweeps
-        ok_inferred = bool(judged) and all(judge(s, kind, n, MIN_SPEEDUP_INFERRED)[0] for s in judged)
+        judged = inferred_sweeps(n) if inferred_sweeps else sweeps
+        ok_inferred = (kind == "real" and bool(judged)
+                       and all(judge(s, kind, n, MIN_SPEEDUP_INFERRED)[0] for s in judged))
         if ok:
             enabled[kind].append(n)
         if ok_inferred:
-            inferred[kind].append(n)
+            inferred.append(n)
         tag = ("on " if ok else "off") + ("+inf" if ok_inferred else "    ")
         lines.append(f"{kind:7} {n:8} {tag}  " + "; ".join(v[1] for v in verdicts))
     return enabled, inferred, lines
@@ -293,13 +296,13 @@ def vetoes(sweeps, enabled, families):
 
 
 def parse_sizes(words):
-    """[(kind, n)] from KIND:N words"""
+    """[n] from real:N words"""
     sizes = []
     for word in words:
         kind, sep, n = word.partition(":")
-        if kind not in ("real", "complex") or not sep or not n.isdigit():
-            raise SystemExit(f"not KIND:N: {word}")
-        sizes.append((kind, int(n)))
+        if kind != "real" or not sep or not n.isdigit():
+            raise SystemExit(f"not real:N: {word}")
+        sizes.append(int(n))
     return sizes
 
 
@@ -315,7 +318,7 @@ def parse_cut(words):
 
 
 def write_header(path, groups, inferred, notes=()):
-    """groups: [(name, source paths, enabled)]"""
+    """groups: [(name, source paths, enabled)]; inferred: the real sizes"""
     with open(path, "w") as out:
         out.write("// SPDX-License-Identifier: GPL-2.0-or-later\n"
                   "/*\n"
@@ -333,12 +336,13 @@ def write_header(path, groups, inferred, notes=()):
                       + "\n")
         out.write("\n   Sizes at which pffft_new_setup() uses the 8-lane AVX2 backend on\n"
                   "   each measured CPU group of pffft_x86_wide_class() (rule: 1.10x in\n"
-                  "   each of the group's sweeps) and on the inferred CPUs (1.25x in every\n"
-                  "   sweep, within the L2 limit of pffft_wide_select.h), in increasing\n"
-                  "   order; the arrays hold one unused element when their count is 0. */\n\n"
+                  "   each of the group's sweeps), and for real transforms on the inferred\n"
+                  "   CPUs (1.25x in every sweep, within the L2 limit of\n"
+                  "   pffft_wide_select.h), in increasing order; the arrays hold one\n"
+                  "   unused element when their count is 0. */\n\n"
                   "#ifndef PFFFT_WIDE_SIZES_H\n#define PFFFT_WIDE_SIZES_H\n")
-        for table, prefix in [(enabled, f"{name}_") for name, _, enabled in groups] + [(inferred, "inferred_")]:
-            for kind in ("complex", "real"):
+        for table, prefix in [(enabled, f"{name}_") for name, _, enabled in groups] + [({"real": inferred}, "inferred_")]:
+            for kind in sorted(table):
                 values = table[kind]
                 out.write(f"\n#define PFFFT_WIDE_{prefix.upper()}{kind.upper()}_COUNT {len(values)}\n")
                 out.write(f"static const int pffft_wide_{prefix}{kind}_sizes[] = {{")
@@ -386,12 +390,11 @@ def self_test():
         path = os.path.join(d, "sizes.h")
         write_header(path, [("zen3", ["none.csv"], {"complex": [64, 128], "real": []}),
                             ("zen4", ["other.csv"], {"complex": [], "real": [128]})],
-                     {"complex": [64], "real": []})
+                     [])
         text = open(path).read()
         assert "#define PFFFT_WIDE_ZEN3_COMPLEX_COUNT 2" in text and "#define PFFFT_WIDE_ZEN3_REAL_COUNT 0" in text
         assert "#define PFFFT_WIDE_ZEN4_COMPLEX_COUNT 0" in text and "#define PFFFT_WIDE_ZEN4_REAL_COUNT 1" in text
-        assert "#define PFFFT_WIDE_INFERRED_COMPLEX_COUNT 1" in text
-        assert "#define PFFFT_WIDE_INFERRED_REAL_COUNT 0" in text
+        assert "#define PFFFT_WIDE_INFERRED_REAL_COUNT 0" in text and "INFERRED_COMPLEX" not in text
         padded = os.path.join(d, "pads.csv")
         with open(padded, "w") as out:
             out.write("build,pad,code_shift,precision,backend,kind,operation,n,repeat,"
@@ -425,29 +428,32 @@ def veto_self_test():
     padded = plain[:1] + ("pad", "code_shift") + plain[1:]
     pads = [0, 480, 720, 816, 1136, 1424, 1696, 1856]
 
-    def sweep(path, speed):
+    def sweep(path, speed, kinds=("real",)):
         """speed(n, op) -> (native ns, wide ns); 3 samples each, 1% apart"""
         rows = []
-        for n in (128, 256, 384):
-            for op in GATED + AUXILIARY:
-                a, b = speed(n, op)
-                for r in range(3):
-                    rows.append(("native4", "float", "SSE1-x4", "real", op, n, r, 10, 0.1, a * (1 + 0.01 * r), 0))
-                    rows.append(("wide", "float", "SSE1-x8", "real", op, n, r, 10, 0.1, b * (1 + 0.01 * r), 0))
+        for kind in kinds:
+            for n in (128, 256, 384):
+                for op in GATED + AUXILIARY:
+                    a, b = speed(n, op)
+                    for r in range(3):
+                        rows.append(("native4", "float", "SSE1-x4", kind, op, n, r, 10, 0.1, a * (1 + 0.01 * r), 0))
+                        rows.append(("wide", "float", "SSE1-x8", kind, op, n, r, 10, 0.1, b * (1 + 0.01 * r), 0))
         write(path, plain, rows)
 
     def pads_run(path, sizes, timing, repeats=3, ops=GATED + AUXILIARY, pad_list=pads, wide_lanes="SSE1-x8",
-                 shift=lambda build, pad: pad, reverse=False, repeat_id=lambda r: r):
-        """timing(n, op, build, pad, repeat) -> ns; shift(build, pad) -> code shift"""
+                 shift=lambda build, pad: pad, reverse=False, repeat_id=lambda r: r, complex_timing=None):
+        """timing(n, op, build, pad, repeat) -> ns; shift(build, pad) -> code shift; complex_timing: the same for
+        complex sizes, if there are any"""
         rows = []
-        for n in sizes:
-            for op in ops:
-                for pad in pad_list:
-                    for r in range(repeats):
-                        for build, backend in (("native4", "SSE1+v3-x4"), ("wide", wide_lanes)):
-                            rows.append((build, pad, shift(build, pad), "float", backend(pad) if callable(backend)
-                                         else backend, "real", op, n, repeat_id(r), 10, 0.1,
-                                         timing(n, op, build, pad, r), 0))
+        for kind, time in (("real", timing),) + ((("complex", complex_timing),) if complex_timing else ()):
+            for n in sizes:
+                for op in ops:
+                    for pad in pad_list:
+                        for r in range(repeats):
+                            for build, backend in (("native4", "SSE1+v3-x4"), ("wide", wide_lanes)):
+                                rows.append((build, pad, shift(build, pad), "float", backend(pad) if callable(backend)
+                                             else backend, kind, op, n, repeat_id(r), 10, 0.1,
+                                             time(n, op, build, pad, r), 0))
         write(path, padded, rows[::-1] if reverse else rows)
 
     # 128: 2x everywhere (no confirmation); 256: forward 1.15x (needs confirmation);
@@ -483,10 +489,10 @@ def veto_self_test():
         else:
             raise AssertionError(f"accepted: {message}")
 
-    def arrays(path):
+    def arrays(path, names=("hsw_real", "inferred_real")):
         text = open(path).read()
         result = {}
-        for name in ("hsw_real", "inferred_real"):
+        for name in names:
             body = text.split(f"pffft_wide_{name}_sizes[] = {{")[1].split("}")[0]
             count = int(text.split(f"PFFFT_WIDE_{name.upper()}_COUNT ")[1].split()[0])
             result[name] = [int(v) for v in body.replace(",", " ").split()][:count]
@@ -510,6 +516,21 @@ def veto_self_test():
         run("--output", out, "--group", "hsw", a, b, "--veto", "hsw", f"gcc={g}", f"clang={c}")
         assert arrays(out) == base, "confirmed sizes stay"
         assert "hsw pads: gcc: gcc.csv, clang: clang.csv (0 sizes vetoed)" in open(out).read()
+        # sweeps of both kinds: a complex size enters the group's table alone, however fast, and its
+        # veto does not take the real size of that length out of the inferred one
+        m, k = os.path.join(d, "mixed1.csv"), os.path.join(d, "mixed2.csv")
+        sweep(m, speed, ("complex", "real"))
+        sweep(k, speed, ("complex", "real"))
+        both = ("hsw_complex", "hsw_real", "inferred_real")
+        run("--output", out, "--group", "hsw", m, k)
+        assert arrays(out, both) == dict(base, hsw_complex=[128, 256, 384]), arrays(out, both)
+        assert "INFERRED_COMPLEX" not in open(out).read()
+        pads_run(g, [256, 384], good, complex_timing=lambda *v: good(*v) + 0.002)
+        pads_run(c, [256, 384], lambda *v: good(*v) + 0.001, complex_timing=lambda n, op, build, pad, r: 130.0
+                 if (n, op, build) == (384, "backward", "wide") else good(n, op, build, pad, r) + 0.003)
+        run("--output", out, "--group", "hsw", m, k, "--veto", "hsw", f"gcc={g}", f"clang={c}")
+        assert arrays(out, both) == dict(base, hsw_complex=[128, 256]), arrays(out, both)
+        pads_run(g, [256, 384], good)
         # an auxiliary exactly at 0.97 everywhere stays
         pads_run(c, [256, 384], lambda n, op, build, pad, r: (97.0 if build == "native4" else 100.0)
                  if (n, op) == (384, "zconv") else good(n, op, build, pad, r) + 0.001)
@@ -620,7 +641,7 @@ def veto_self_test():
         assert arrays(out)["inferred_real"] == [128, 384]
         text = run("--report", "--group", "hsw", a, b, "--group", "zen", slow, "--keep-inferred", "zen", "real:384")
         assert "real         384 without zen: in the inferred table" in text, text
-        assert "inferred: 0 complex, 2 real sizes (every sweep; 1 sizes judged without a group: zen)" in text, text
+        assert "inferred: 2 real sizes (every sweep; 1 sizes judged without a group: zen)" in text, text
         # a size kept for a group stays in the inferred table though that group's pads veto it
         pads_run(c, [256, 384], lambda n, op, build, pad, r: 130.0 if (n, op, build) == (384, "backward", "wide")
                  else good(n, op, build, pad, r) + 0.001)
@@ -631,7 +652,8 @@ def veto_self_test():
             "--keep-inferred", "hsw", "real:384")
         assert arrays(out2) == {"hsw_real": [128, 256], "inferred_real": [128, 384]}, arrays(out2)
         assert "inferred without zen: real 384" in open(out).read()
-        fails("not KIND:N", "--group", "hsw", a, "--keep-inferred", "hsw", "real384")
+        fails("not real:N", "--group", "hsw", a, "--keep-inferred", "hsw", "real384")
+        fails("not real:N", "--group", "hsw", a, "--keep-inferred", "hsw", "complex:384")
         # --min-size: applied last to the group's table, after its veto, never to the inferred one
         run("--output", out2, "--group", "hsw", a, b, "--veto", "hsw", f"gcc={g}", f"clang={c}",
             "--min-size", "hsw", "real=256")
@@ -662,7 +684,7 @@ def main():
                         help="a measured CPU group and its sweeps (repeatable)")
     parser.add_argument("--veto", action="append", nargs="+", metavar=("GROUP", "FAMILY=PADS"),
                         help="pads runs that confirm a group's narrow sizes (repeatable)")
-    parser.add_argument("--keep-inferred", action="append", nargs="+", metavar=("GROUP", "KIND:N"),
+    parser.add_argument("--keep-inferred", action="append", nargs="+", metavar=("GROUP", "real:N"),
                         help="sizes the inferred table judges without GROUP's sweeps (repeatable)")
     parser.add_argument("--min-size", action="append", nargs="+", metavar=("GROUP", "KIND=N"),
                         help="the smallest size of each kind in GROUP's table, or none (repeatable)")
@@ -738,23 +760,23 @@ def main():
         out.append((name, paths, enabled))
         print(f"{name}: enabled {len(enabled['complex'])} complex, {len(enabled['real'])} real sizes")
     for name, sizes in keep.items():
-        notes.append(f"inferred without {name}: " + ", ".join(f"{k} {n}" for k, n in sorted(sizes)))
+        notes.append(f"inferred without {name}: " + ", ".join(f"real {n}" for n in sorted(sizes)))
 
-    def inferred_sweeps(kind, n):
-        return [s for name, sweeps in every if (kind, n) not in keep.get(name, ()) for s in sweeps]
+    def inferred_sweeps(n):
+        return [s for name, sweeps in every if n not in keep.get(name, ()) for s in sweeps]
 
     _, inferred, _ = tables([], [s for _, sweeps in every for s in sweeps], inferred_sweeps)
     for name, kind, n in vetoed:
         # a size judged without the group's sweeps is judged without its pads too
-        if n in inferred[kind] and (kind, n) not in keep.get(name, ()):
-            inferred[kind].remove(n)
-    kept = sorted((kind, n, name) for name, sizes in keep.items() for kind, n in sizes)
+        if kind == "real" and n in inferred and n not in keep.get(name, ()):
+            inferred.remove(n)
+    kept = sorted((n, name) for name, sizes in keep.items() for n in sizes)
     if args.report and kept:
         print("# inferred: sizes judged without a group's sweeps and pads (--keep-inferred)")
-        for kind, n, name in kept:
-            state = "in the inferred table" if n in inferred[kind] else "not in it (fails elsewhere)"
-            print(f"{kind:7} {n:8} without {name}: {state}")
-    print(f"inferred: {len(inferred['complex'])} complex, {len(inferred['real'])} real sizes"
+        for n, name in kept:
+            state = "in the inferred table" if n in inferred else "not in it (fails elsewhere)"
+            print(f"real    {n:8} without {name}: {state}")
+    print(f"inferred: {len(inferred)} real sizes"
           + (f" (every sweep; {len(kept)} sizes judged without a group: "
              + ", ".join(sorted(keep)) + ")" if kept else " (every sweep)"))
     if args.output:

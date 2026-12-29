@@ -130,6 +130,14 @@ PFFFT_EXPORT PFFFT_Setup* pffft_internal_new_setup_cpu(int N, pffft_transform_t 
 /* 1 if the build reads an x86 CPU through such operations (the 8-lane
    backend's CPU probe, PFFFT_WIDE), else 0 */
 PFFFT_EXPORT int pffft_internal_x86_probe(void);
+/* how pffft.c was compiled to choose 8 lanes (tests take it from here, not
+   from macros of their own), added up: PFFFT_WIDE_INFERRED,
+   PFFFT_WIDE_UNKNOWN_CPUS, PFFFT_WIDE_ALL_SIZES, PFFFT_DISABLE_FMA */
+#define PFFFT_WIDE_POLICY_INFERRED     1
+#define PFFFT_WIDE_POLICY_UNKNOWN_CPUS 2
+#define PFFFT_WIDE_POLICY_ALL_SIZES    4
+#define PFFFT_WIDE_POLICY_UNFUSED      8
+PFFFT_EXPORT int pffft_internal_wide_policy(void);
 
 /* 0 for a setup whose passes all sweep the buffer (real setups, small
    ones, plans without leading radix-4 passes, PFFFT_DEPTH_FIRST off), else

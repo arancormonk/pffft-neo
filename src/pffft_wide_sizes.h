@@ -20,17 +20,7 @@
    haswell_x pads: gcc: pads-gcc.csv.gz, clang: pads-clang.csv.gz (7 sizes
      vetoed)
    haswell_x only: complex from 16384 points, real none
-   inferred without haswell_x: complex 128, complex 1280, complex 2880,
-     complex 5184, complex 6144, complex 8000, complex 10240, complex
-     10368, complex 12800, complex 14400, complex 15552, complex 16000,
-     complex 17280, complex 18432, complex 19200, complex 20480, complex
-     20736, complex 23040, complex 24576, complex 25920, complex 27648,
-     complex 28800, complex 30720, complex 31104, complex 32000, complex
-     34560, complex 36864, complex 38400, complex 40000, complex 40960,
-     complex 43200, complex 46080, complex 51200, complex 55296, complex
-     76800, complex 122880, complex 153600, complex 200000, complex
-     204800, complex 256000, complex 320000, complex 400000, complex
-     768000, complex 1024000, real 384, real 512, real 1920, real 5120,
+   inferred without haswell_x: real 384, real 512, real 1920, real 5120,
      real 5760, real 6144, real 6400, real 6912, real 7680, real 8192,
      real 9216, real 9600, real 10240, real 10368, real 11520, real 12288,
      real 12800, real 13824, real 15360, real 16000, real 16384, real
@@ -43,9 +33,10 @@
 
    Sizes at which pffft_new_setup() uses the 8-lane AVX2 backend on
    each measured CPU group of pffft_x86_wide_class() (rule: 1.10x in
-   each of the group's sweeps) and on the inferred CPUs (1.25x in every
-   sweep, within the L2 limit of pffft_wide_select.h), in increasing
-   order; the arrays hold one unused element when their count is 0. */
+   each of the group's sweeps), and for real transforms on the inferred
+   CPUs (1.25x in every sweep, within the L2 limit of
+   pffft_wide_select.h), in increasing order; the arrays hold one
+   unused element when their count is 0. */
 
 #ifndef PFFFT_WIDE_SIZES_H
 #define PFFFT_WIDE_SIZES_H
@@ -231,18 +222,6 @@ static const int pffft_wide_haswell_x_complex_sizes[] = {
 #define PFFFT_WIDE_HASWELL_X_REAL_COUNT 0
 static const int pffft_wide_haswell_x_real_sizes[] = {
   0,
-};
-
-#define PFFFT_WIDE_INFERRED_COMPLEX_COUNT 80
-static const int pffft_wide_inferred_complex_sizes[] = {
-  128, 192, 256, 320, 384, 512, 576, 640, 768, 960,
-  1024, 1152, 1280, 1536, 1600, 1728, 1920, 2048, 2304, 2560,
-  2880, 3072, 3200, 3456, 3840, 4096, 4608, 4800, 5184, 5760,
-  6144, 6400, 6912, 7680, 8000, 8192, 8640, 9216, 9600, 10240,
-  10368, 11520, 12800, 14400, 15552, 16000, 17280, 18432, 19200, 20480,
-  20736, 23040, 24576, 25600, 25920, 27648, 28800, 30720, 31104, 32000,
-  32768, 34560, 36864, 38400, 40000, 40960, 43200, 46080, 51200, 55296,
-  76800, 122880, 153600, 200000, 204800, 256000, 320000, 400000, 768000, 1024000,
 };
 
 #define PFFFT_WIDE_INFERRED_REAL_COUNT 67

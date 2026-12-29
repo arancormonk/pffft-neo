@@ -180,10 +180,31 @@ on a Xeon E5-2697 v3 a comparison against it qualified real transforms of 6144
 to 20480 points (GCC 16) that took up to 27% longer with 8 lanes than with the
 default 4-lane code.
 
-By default `pffft_new_setup()` runs the 8-lane backend only on CPUs of a
-measured class (`src/pffft_cpu_x86.h`), at the sizes of that class's table in
-`src/pffft_wide_sizes.h`: Zen 3, Zen 4, and Haswell-X (Intel family 6 model
-3Fh: Xeon E5 and E7 v3, Core i7-58xx and 59xx). On a Xeon E5-2697 v3, four
+By default `pffft_new_setup()` runs the 8-lane backend on CPUs of a measured
+class (`src/pffft_cpu_x86.h`), at the sizes of that class's table in
+`src/pffft_wide_sizes.h`: Zen 3 (but its models 30h to 3Fh), Zen 4 (but the
+MI300A), and Haswell-X (Intel family 6 model 3Fh: Xeon E5 and E7 v3, Core
+i7-58xx and 59xx).
+
+On the other CPUs from Intel and AMD with AVX2 and FMA (a build with
+`PFFFT_DISABLE_FMA` does not ask for FMA) it runs complex transforms with 8 lanes,
+at every size the backend supports up to 1 MiB per array (131072 points; on AMD
+8 MiB), and real ones with 4: Zen 2, those models of Zen 3 and Zen 4, Zen 5 and
+later ones, Intel's client cores from Haswell on, hybrid CPUs included, and its
+server cores from Ice Lake on. Without fused multiply-adds 384 points stay on 4
+lanes there, for their accuracy.
+These were not measured here. Upstream PFFFT takes 8
+lanes for complex transforms on them too and measured them against 4: ordered
+ones were 24 to 48% faster in the mean per CPU and compiler, unordered ones 20
+to 53% (a Core i7-8700B, two Xeons and three EPYCs, from Coffee Lake and Zen 3
+to Granite Rapids and Zen 5). What they take on the E-cores of a hybrid CPU is
+not known. Everything runs with 4 lanes on CPUs that split a 256-bit operation
+into two halves (Zen, Zen+, Intel's CPUs with E-cores alone), on Intel's server
+cores between Haswell and Ice Lake (family 6 models 4Fh, 56h and 55h), whose
+clock drops with 256-bit arithmetic as Haswell-X's does (below), and on CPUs of
+other vendors.
+
+On a Xeon E5-2697 v3 (Haswell-X), four
 sweeps (GCC 16 and Clang 23, twice each) found 8 lanes faster back to back at
 complex sizes from 128 points and real ones from 384 to 9600 points. A
 transform run alone after other work, however, pays that CPU's AVX clock
@@ -210,9 +231,10 @@ model use it unmeasured.
 Builds with the 8-lane backend (x86-64) also have transforms whose passes
 prefetch the lines they write, compiled in a translation unit of their own
 (`src/pffft_prefetch_tu.c`), so that the code of the other transforms stays
-as it is. `pffft_new_setup()` uses them on Intel big cores (family 6, not
-Atom, not hybrid parts) for arrays of at least half the level-1 data cache,
-and for complex transforms on Ice Lake server cores from 1 MiB. On Haswell,
+as it is. Where it takes 4 lanes, `pffft_new_setup()` uses them on Intel big
+cores (family 6, not Atom, not hybrid parts) for arrays of at least half the
+level-1 data cache, and for complex transforms on Ice Lake server cores from 1
+MiB. On Haswell,
 from 32 KiB per array on, they typically took 20 to 38% off backward and 7
 to 27% off forward real transforms and 9 to 18% off complex ones, but at
 lengths with factors 5 less: 20000 real points ran 4.5% faster backward and
@@ -300,14 +322,15 @@ build without them, none slower over the code layouts), and an earlier
 form of them 6.7 to 7.5% off those of 640 bytes to 16 KiB on a Xeon
 E5-2697 v3. `pffft_new_setup()` gives them to the setups of these
 transforms on CPUs whose cores execute 256-bit operations at full width:
-AMD Zen 2 to Zen 5 (the models of the 8-lane classes) and a list of Intel
+AMD CPUs from Zen 2 on (every model that the 8-lane classes do not turn off,
+later ones included) and a list of Intel
 big cores with AVX2, client, server and hybrid parts (Haswell to Panther
 and Wildcat Lake, Granite Rapids, Nova Lake, Diamond Rapids; `pffft_x86_ri_cpu()` in
 `src/pffft_cpu_x86.h`). Only those two CPUs were measured: the other Intel
 parts, the server and hybrid ones and Nova Lake and Diamond Rapids among
 them, are enabled without a measurement. Cores that split 256-bit
 operations in halves (Zen and Zen+, Hygon, Excavator, Intel's E-core-only
-parts) and other or unknown CPUs keep the SSE loop. The kernels run only in
+parts), unknown Intel models and other vendors' CPUs keep the SSE loop. The kernels run only in
 setups that use the 4-lane FMA transforms, so on Haswell-X, which does not
 use those by default, only in setups forced to them, in builds with
 `PFFFT_V3_HASWELL_EP=1`, or where the library's own flags enable FMA.
