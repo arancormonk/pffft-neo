@@ -181,15 +181,47 @@ typedef __m256 pffft_v8sf __attribute__((aligned(16)));
         VST(p, i1, o1__);                                                                                              \
         VST(p, i2, o2__);                                                                                              \
     }
-#define W8_SIGMA(l) ((l) == 2 ? 4 : (l) == 3 ? 5 : (l) == 4 ? 2 : (l) == 5 ? 3 : (l))
-/* before a loop of a few steps over vectors on the stack whose index a
-   compiler must fold away: other compilers and GCC's -O3 unroll it anyway,
-   GCC's -O2 and -Os do not, and looked W8_SIGMA up for every vector, with an
-   indirect jump or a table */
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+/* before a loop of a few steps over vectors on the stack, whose index a
+   compiler must fold away. GCC and Clang do at -O3; GCC's -O2 and -Os and
+   Clang's -Os leave the vectors in memory, or look the index up in a table */
+#if defined(__clang__)
+#define W8_UNROLL _Pragma("clang loop unroll(full)")
+#elif defined(__GNUC__) && __GNUC__ >= 8
 #define W8_UNROLL _Pragma("GCC unroll 8")
 #else
 #define W8_UNROLL
+#endif
+
+/* A helper of the steps below, inlined. Not in a build without optimization,
+   where every inlined copy would keep stack space of its own for each of its
+   vectors: 150 KB in a step, with Clang. Such a function has no profiling
+   hooks, like those of ALWAYS_INLINE: they would run with the upper ymm
+   halves in use. ALWAYS_INLINE remains for small helpers that take vectors by
+   value: Clang would pass those in memory, with aligned accesses that the
+   instruction audit cannot prove. */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__OPTIMIZE__)
+#define W8_INLINE(return_type) inline return_type __attribute__((no_instrument_function))
+#else
+#define W8_INLINE(return_type) ALWAYS_INLINE(return_type)
+#endif
+
+/* The steps between the passes and the spectrum (finalize, preprocess) combine
+   16 vectors per block, as many as there are registers. They are written so
+   that few of them wait at a time: a part of the results is finished and
+   stored before the next one begins. For GCC that is enough. Clang (seen with
+   14 to 23) orders the instructions so that most vectors go to the stack and
+   back. W8_CLANG selects what its code needs besides; GCC's code was slower
+   with each of these somewhere:
+   - the vectors that wait for the second half of a backward step do so in
+     memory (w8_wait);
+   - the forward steps read the halves of their vectors separately (w8_input);
+   - the reordering to the ordered real layout goes pair by pair, with block 0
+     apart.
+   All of this depends on the compiler: measure it again with a new one. */
+#if defined(__clang__)
+#define W8_CLANG 1
+#else
+#define W8_CLANG 0
 #endif
 
 #define PF_FUSED_LAYOUT                          1
@@ -213,89 +245,277 @@ typedef __m256 pffft_v8sf __attribute__((aligned(16)));
 
 static ALWAYS_INLINE(float) w8_lane0(v4sf v) { return _mm_cvtss_f32(_mm256_castps256_ps128(v)); }
 
-static ALWAYS_INLINE(void) w8_transpose8(v4sf* r) {
-    __m256 t0 = _mm256_unpacklo_ps(r[0], r[1]), t1 = _mm256_unpackhi_ps(r[0], r[1]);
-    __m256 t2 = _mm256_unpacklo_ps(r[2], r[3]), t3 = _mm256_unpackhi_ps(r[2], r[3]);
-    __m256 t4 = _mm256_unpacklo_ps(r[4], r[5]), t5 = _mm256_unpackhi_ps(r[4], r[5]);
-    __m256 t6 = _mm256_unpacklo_ps(r[6], r[7]), t7 = _mm256_unpackhi_ps(r[6], r[7]);
-    __m256 u0 = _mm256_shuffle_ps(t0, t2, _MM_SHUFFLE(1, 0, 1, 0));
-    __m256 u1 = _mm256_shuffle_ps(t0, t2, _MM_SHUFFLE(3, 2, 3, 2));
-    __m256 u2 = _mm256_shuffle_ps(t1, t3, _MM_SHUFFLE(1, 0, 1, 0));
-    __m256 u3 = _mm256_shuffle_ps(t1, t3, _MM_SHUFFLE(3, 2, 3, 2));
-    __m256 u4 = _mm256_shuffle_ps(t4, t6, _MM_SHUFFLE(1, 0, 1, 0));
-    __m256 u5 = _mm256_shuffle_ps(t4, t6, _MM_SHUFFLE(3, 2, 3, 2));
-    __m256 u6 = _mm256_shuffle_ps(t5, t7, _MM_SHUFFLE(1, 0, 1, 0));
-    __m256 u7 = _mm256_shuffle_ps(t5, t7, _MM_SHUFFLE(3, 2, 3, 2));
-    r[0] = _mm256_permute2f128_ps(u0, u4, 0x20);
-    r[1] = _mm256_permute2f128_ps(u1, u5, 0x20);
-    r[2] = _mm256_permute2f128_ps(u2, u6, 0x20);
-    r[3] = _mm256_permute2f128_ps(u3, u7, 0x20);
-    r[4] = _mm256_permute2f128_ps(u0, u4, 0x31);
-    r[5] = _mm256_permute2f128_ps(u1, u5, 0x31);
-    r[6] = _mm256_permute2f128_ps(u2, u6, 0x31);
-    r[7] = _mm256_permute2f128_ps(u3, u7, 0x31);
+/* 4x4 transposes within both 128-bit lanes: r0..r3 from a0..a3 */
+static ALWAYS_INLINE(void) w8_transpose4(v4sf a0, v4sf a1, v4sf a2, v4sf a3, v4sf* r0, v4sf* r1, v4sf* r2, v4sf* r3) {
+    const v4sf t0 = _mm256_unpacklo_ps(a0, a1), t1 = _mm256_unpackhi_ps(a0, a1);
+    const v4sf t2 = _mm256_unpacklo_ps(a2, a3), t3 = _mm256_unpackhi_ps(a2, a3);
+    *r0 = _mm256_shuffle_ps(t0, t2, _MM_SHUFFLE(1, 0, 1, 0));
+    *r1 = _mm256_shuffle_ps(t0, t2, _MM_SHUFFLE(3, 2, 3, 2));
+    *r2 = _mm256_shuffle_ps(t1, t3, _MM_SHUFFLE(1, 0, 1, 0));
+    *r3 = _mm256_shuffle_ps(t1, t3, _MM_SHUFFLE(3, 2, 3, 2));
 }
 
-/* in-place 8-point DFT across the vectors x[0..7] (same arithmetic as
-   passf8_ps): fsign = -1 forward, +1 backward, unscaled. The callers pass
-   fsign as a constant: VADD_FSIGN, VSUB_FSIGN and VCPLXMUL_FSIGN (see
-   simd/pf_float.h) then are the operations of that direction, with the
-   bits of the multiplications by fsign and without them. */
-static ALWAYS_INLINE(void) w8_dft8(v4sf* xr, v4sf* xi, float fsign) {
-    static const float K8 = (float)M_SQRT1_2;
-    const float nK8 = -K8;
-    v4sf s0r = VADD(xr[0], xr[4]), s0i = VADD(xi[0], xi[4]);
-    v4sf s1r = VADD(xr[1], xr[5]), s1i = VADD(xi[1], xi[5]);
-    v4sf s2r = VADD(xr[2], xr[6]), s2i = VADD(xi[2], xi[6]);
-    v4sf s3r = VADD(xr[3], xr[7]), s3i = VADD(xi[3], xi[7]);
-    v4sf d0r = VSUB(xr[0], xr[4]), d0i = VSUB(xi[0], xi[4]);
-    v4sf d1r = VSUB(xr[1], xr[5]), d1i = VSUB(xi[1], xi[5]);
-    v4sf d2r = VSUB(xr[2], xr[6]), d2i = VSUB(xi[2], xi[6]);
-    v4sf d3r = VSUB(xr[3], xr[7]), d3i = VSUB(xi[3], xi[7]);
-    v4sf t1r, t1i, t2r, t2i, t3r, t3i, t4r, t4i;
+/* An input vector of a forward step. With Clang the two halves of a block's
+   vectors are read separately, so that the second ones wait where they are
+   and not on the stack. Else the vectors are read whole: halves take more
+   instructions and registers while the block waits for the L3 cache, and
+   GCC's transforms of 2^17 and 2^18 points were up to 9% slower with them. */
+#if W8_CLANG
+typedef const v4sf* w8_input;
 
-    VCPLXMUL_FSIGN(d1r, d1i, K8, K8, fsign); /* * W8^1 = (K8, fsign*K8) */
-    /* d2 * W8^2 = (0, fsign) is (-fsign*d2i, fsign*d2r): the sums and
-       differences of the odd outputs below take d2i and d2r with those
-       signs */
-    VCPLXMUL_FSIGN(d3r, d3i, nK8, K8, fsign); /* * W8^3 = (-K8, fsign*K8) */
+static W8_INLINE(w8_input) w8_read(const v4sf* p) { return p; }
 
-    /* the even outputs; t4r and t4i are the differences that are
-       multiplied by fsign */
-    t1r = VSUB(s0r, s2r);
-    t1i = VSUB(s0i, s2i);
-    t2r = VADD(s0r, s2r);
-    t2i = VADD(s0i, s2i);
-    t4i = VSUB(s1r, s3r);
-    t4r = VSUB(s3i, s1i);
-    t3r = VADD(s1r, s3r);
-    t3i = VADD(s1i, s3i);
+/* the 16 bytes at offset 'at' of two vectors in one */
+static W8_INLINE(v4sf) w8_halves(w8_input a, w8_input b, int at) {
+    return _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps((const float*)((const char*)a + at))),
+                                _mm_loadu_ps((const float*)((const char*)b + at)), 1);
+}
+
+static W8_INLINE(v4sf) w8_low_halves(w8_input a, w8_input b) { return w8_halves(a, b, 0); }
+
+static W8_INLINE(v4sf) w8_high_halves(w8_input a, w8_input b) { return w8_halves(a, b, 16); }
+#else
+typedef v4sf w8_input;
+
+static W8_INLINE(w8_input) w8_read(const v4sf* p) { return VLD(p, 0); }
+
+static W8_INLINE(v4sf) w8_low_halves(w8_input a, w8_input b) { return _mm256_permute2f128_ps(a, b, 0x20); }
+
+static W8_INLINE(v4sf) w8_high_halves(w8_input a, w8_input b) { return _mm256_permute2f128_ps(a, b, 0x31); }
+#endif
+
+/* rows 0..3 of the transpose of a[0..7], and rows 4..7 */
+static W8_INLINE(void) w8_low_rows(const w8_input* a, v4sf* r0, v4sf* r1, v4sf* r2, v4sf* r3) {
+    w8_transpose4(w8_low_halves(a[0], a[4]), w8_low_halves(a[1], a[5]), w8_low_halves(a[2], a[6]),
+                  w8_low_halves(a[3], a[7]), r0, r1, r2, r3);
+}
+
+static W8_INLINE(void) w8_high_rows(const w8_input* a, v4sf* r4, v4sf* r5, v4sf* r6, v4sf* r7) {
+    w8_transpose4(w8_high_halves(a[0], a[4]), w8_high_halves(a[1], a[5]), w8_high_halves(a[2], a[6]),
+                  w8_high_halves(a[3], a[7]), r4, r5, r6, r7);
+}
+
+/* x[k] times its twiddles in a block (e + 14 * block) */
+static W8_INLINE(void) w8_twiddle(v4sf* xr, v4sf* xi, const v4sf* e, int k) {
+    VCPLXMUL(xr[k], xi[k], VLD(e, 2 * k - 2), VLD(e, 2 * k - 1));
+}
+
+/* x[j] times the conjugate twiddles of bin k */
+static W8_INLINE(void) w8_twiddle_conj(v4sf* xr, v4sf* xi, int j, const v4sf* e, int k) {
+    VCPLXMULCONJ(xr[j], xi[j], VLD(e, 2 * k - 2), VLD(e, 2 * k - 1));
+}
+
+/* The 8-point DFT across the vectors x[0..7] (same arithmetic as passf8_ps),
+   fsign = -1 forward, +1 backward, unscaled, in three parts, so that the
+   callers can store the results of one before they compute the next. The
+   callers pass fsign as a constant: VADD_FSIGN, VSUB_FSIGN and
+   VCPLXMUL_FSIGN (see simd/pf_float.h) then are the operations of that
+   direction, with the bits of the multiplications by fsign and without
+   them. */
+
+/* x[j], x[j + 4] = x[j] + x[j + 4], x[j] - x[j + 4], for j = 0..3 */
+static W8_INLINE(void) w8_dft8_sum(v4sf* xr, v4sf* xi, int j) {
+    const v4sf r = xr[j], i = xi[j];
+    xr[j] = VADD(r, xr[j + 4]);
+    xi[j] = VADD(i, xi[j + 4]);
+    xr[j + 4] = VSUB(r, xr[j + 4]);
+    xi[j + 4] = VSUB(i, xi[j + 4]);
+}
+
+/* bins 0, 2, 4, 6 from the sums x[0..3], in that order in their place */
+static W8_INLINE(void) w8_dft8_even(v4sf* xr, v4sf* xi, float fsign) {
+    const v4sf t1r = VSUB(xr[0], xr[2]), t1i = VSUB(xi[0], xi[2]);
+    const v4sf t2r = VADD(xr[0], xr[2]), t2i = VADD(xi[0], xi[2]);
+    const v4sf t3r = VADD(xr[1], xr[3]), t3i = VADD(xi[1], xi[3]);
+    const v4sf t4i = VSUB(xr[1], xr[3]), t4r = VSUB(xi[3], xi[1]); /* to be multiplied by fsign */
     xr[0] = VADD(t2r, t3r);
     xi[0] = VADD(t2i, t3i);
-    xr[2] = VADD_FSIGN(t1r, t4r, fsign);
-    xi[2] = VADD_FSIGN(t1i, t4i, fsign);
-    xr[4] = VSUB(t2r, t3r);
-    xi[4] = VSUB(t2i, t3i);
-    xr[6] = VSUB_FSIGN(t1r, t4r, fsign);
-    xi[6] = VSUB_FSIGN(t1i, t4i, fsign);
+    xr[2] = VSUB(t2r, t3r);
+    xi[2] = VSUB(t2i, t3i);
+    xr[1] = VADD_FSIGN(t1r, t4r, fsign);
+    xi[1] = VADD_FSIGN(t1i, t4i, fsign);
+    xr[3] = VSUB_FSIGN(t1r, t4r, fsign);
+    xi[3] = VSUB_FSIGN(t1i, t4i, fsign);
+}
 
-    /* the odd outputs */
-    t1r = VADD_FSIGN(d0r, d2i, fsign);
-    t1i = VSUB_FSIGN(d0i, d2r, fsign);
-    t2r = VSUB_FSIGN(d0r, d2i, fsign);
-    t2i = VADD_FSIGN(d0i, d2r, fsign);
-    t4i = VSUB(d1r, d3r);
-    t4r = VSUB(d3i, d1i);
-    t3r = VADD(d1r, d3r);
-    t3i = VADD(d1i, d3i);
-    xr[1] = VADD(t2r, t3r);
-    xi[1] = VADD(t2i, t3i);
-    xr[3] = VADD_FSIGN(t1r, t4r, fsign);
-    xi[3] = VADD_FSIGN(t1i, t4i, fsign);
-    xr[5] = VSUB(t2r, t3r);
-    xi[5] = VSUB(t2i, t3i);
-    xr[7] = VSUB_FSIGN(t1r, t4r, fsign);
-    xi[7] = VSUB_FSIGN(t1i, t4i, fsign);
+/* bins 1, 3, 5, 7 from the differences d[0..3], in that order in their place */
+static W8_INLINE(void) w8_dft8_odd(v4sf* dr, v4sf* di, float fsign) {
+    static const float K8 = (float)M_SQRT1_2;
+    const float nK8 = -K8;
+    v4sf t1r, t1i, t2r, t2i, t3r, t3i, t4r, t4i;
+    VCPLXMUL_FSIGN(dr[1], di[1], K8, K8, fsign); /* * W8^1 = (K8, fsign*K8) */
+    /* d[2] * W8^2 = (0, fsign) is (-fsign*di, fsign*dr): the sums and
+       differences take di[2] and dr[2] with those signs */
+    VCPLXMUL_FSIGN(dr[3], di[3], nK8, K8, fsign); /* * W8^3 = (-K8, fsign*K8) */
+    t1r = VADD_FSIGN(dr[0], di[2], fsign);
+    t1i = VSUB_FSIGN(di[0], dr[2], fsign);
+    t2r = VSUB_FSIGN(dr[0], di[2], fsign);
+    t2i = VADD_FSIGN(di[0], dr[2], fsign);
+    t4i = VSUB(dr[1], dr[3]);
+    t4r = VSUB(di[3], di[1]);
+    t3r = VADD(dr[1], dr[3]);
+    t3i = VADD(di[1], di[3]);
+    dr[0] = VADD(t2r, t3r);
+    di[0] = VADD(t2i, t3i);
+    dr[2] = VSUB(t2r, t3r);
+    di[2] = VSUB(t2i, t3i);
+    dr[1] = VADD_FSIGN(t1r, t4r, fsign);
+    di[1] = VADD_FSIGN(t1i, t4i, fsign);
+    dr[3] = VSUB_FSIGN(t1r, t4r, fsign);
+    di[3] = VSUB_FSIGN(t1i, t4i, fsign);
+}
+
+/* The forward steps up to the first butterflies: transposes the vectors
+   ar[0..7], ai[0..7], multiplies the sub-sequences by their twiddles and
+   leaves the sums in x[0..3] and the differences in x[4..7]. Row k of the
+   transpose is lane k, which holds sub-sequence sigma(k) in complex
+   transforms (see W8_TD_INTERLEAVE2) and k in real ones. */
+static W8_INLINE(void)
+    w8_forward_rows(const w8_input* ar, const w8_input* ai, const v4sf* e, int cplx, v4sf* xr, v4sf* xi) {
+    if (cplx) {
+        w8_low_rows(ar, &xr[0], &xr[1], &xr[4], &xr[5]);
+        w8_low_rows(ai, &xi[0], &xi[1], &xi[4], &xi[5]);
+        w8_twiddle(xr, xi, e, 4);
+        w8_dft8_sum(xr, xi, 0);
+        w8_twiddle(xr, xi, e, 1);
+        w8_twiddle(xr, xi, e, 5);
+        w8_dft8_sum(xr, xi, 1);
+        w8_high_rows(ar, &xr[2], &xr[3], &xr[6], &xr[7]);
+        w8_high_rows(ai, &xi[2], &xi[3], &xi[6], &xi[7]);
+        w8_twiddle(xr, xi, e, 2);
+        w8_twiddle(xr, xi, e, 6);
+        w8_dft8_sum(xr, xi, 2);
+        w8_twiddle(xr, xi, e, 3);
+        w8_twiddle(xr, xi, e, 7);
+        w8_dft8_sum(xr, xi, 3);
+    } else {
+        w8_low_rows(ar, &xr[0], &xr[1], &xr[2], &xr[3]);
+        w8_low_rows(ai, &xi[0], &xi[1], &xi[2], &xi[3]);
+        w8_twiddle(xr, xi, e, 1);
+        w8_twiddle(xr, xi, e, 2);
+        w8_twiddle(xr, xi, e, 3);
+        w8_high_rows(ar, &xr[4], &xr[5], &xr[6], &xr[7]);
+        w8_high_rows(ai, &xi[4], &xi[5], &xi[6], &xi[7]);
+        w8_twiddle(xr, xi, e, 4);
+        w8_dft8_sum(xr, xi, 0);
+        w8_twiddle(xr, xi, e, 5);
+        w8_dft8_sum(xr, xi, 1);
+        w8_twiddle(xr, xi, e, 6);
+        w8_dft8_sum(xr, xi, 2);
+        w8_twiddle(xr, xi, e, 7);
+        w8_dft8_sum(xr, xi, 3);
+    }
+}
+
+/* The lane-crossing step of the backward transpose. It joins rows k and
+   k + 4, which are two even bins or two odd ones: x[0..3] are the bins 0, 2,
+   4, 6 or 1, 3, 5, 7, and bin j is row sigma(j) in complex transforms, row j
+   in real ones. The low halves of the two pairs of rows (k = 0, 2 or 1, 3)
+   go to lo[0..1], the high ones to hi[0..1]. */
+static W8_INLINE(void) w8_cross_lanes(const v4sf* x, int cplx, v4sf* lo, v4sf* hi) {
+    const v4sf x1 = cplx ? x[1] : x[2], x2 = cplx ? x[2] : x[1];
+    lo[0] = _mm256_permute2f128_ps(x[0], x1, 0x20);
+    hi[0] = _mm256_permute2f128_ps(x[0], x1, 0x31);
+    lo[1] = _mm256_permute2f128_ps(x2, x[3], 0x20);
+    hi[1] = _mm256_permute2f128_ps(x2, x[3], 0x31);
+}
+
+/* The last part of the backward transpose, for the low or the high halves:
+   from the two pairs of even bins (er, ei) and of odd ones (odr, odi) to
+   four pairs of results, stored in order: at q0, q1, q1 + step and
+   q1 + 2 * step, each the real vector and then the imaginary one. */
+static W8_INLINE(void)
+    w8_backward_store(const v4sf* er, const v4sf* ei, const v4sf* odr, const v4sf* odi, v4sf* q0, v4sf* q1, int step) {
+    v4sf r[4], i[4];
+    w8_transpose4(er[0], odr[0], er[1], odr[1], &r[0], &r[1], &r[2], &r[3]);
+    w8_transpose4(ei[0], odi[0], ei[1], odi[1], &i[0], &i[1], &i[2], &i[3]);
+    VST(q0, 0, r[0]);
+    VST(q0, 1, i[0]);
+    VST(q1, 0, r[1]);
+    VST(q1, 1, i[1]);
+    VST(q1, step, r[2]);
+    VST(q1, step + 1, i[2]);
+    VST(q1, 2 * step, r[3]);
+    VST(q1, 2 * step + 1, i[3]);
+}
+
+/* The differences x[4..7] of a backward step wait until the sums x[0..3] are
+   finished: w8_wait() after they are computed, w8_resume() before they are
+   needed. With Clang they wait in memory (volatile makes the compiler store
+   and load them where the code says so), else where the compiler keeps them. */
+#if W8_CLANG
+typedef volatile v4sf w8_waiting;
+
+static W8_INLINE(void) w8_wait(w8_waiting* w, const v4sf* xr, const v4sf* xi, int j) {
+    w[2 * j] = xr[j];
+    w[2 * j + 1] = xi[j];
+}
+
+static W8_INLINE(void) w8_resume(const w8_waiting* w, v4sf* xr, v4sf* xi, int j) {
+    xr[j] = w[2 * j];
+    xi[j] = w[2 * j + 1];
+}
+#else
+typedef char w8_waiting;
+
+static W8_INLINE(void) w8_wait(w8_waiting* w, const v4sf* xr, const v4sf* xi, int j) {
+    (void)w;
+    (void)xr;
+    (void)xi;
+    (void)j;
+}
+
+static W8_INLINE(void) w8_resume(const w8_waiting* w, v4sf* xr, v4sf* xi, int j) {
+    (void)w;
+    (void)xr;
+    (void)xi;
+    (void)j;
+}
+#endif
+
+/* The backward steps after the loads: the DFT of x[0..7], the conjugate
+   twiddles, and the transpose to eight pairs of vectors. Pair j is at
+   q + (j % 4) * step + (j / 4) * half; q0 and q1 are the places of the first
+   two, as that of pair 0 is another one in block 0 of real transforms. (With
+   an array of pointers MSVC computes them in vectors, by way of memory.) The
+   parts of the DFT leave bins 0, 2, 4, 6 in x[0..3] and bins 1, 3, 5, 7 in
+   x[4..7], in that order. The lanes cross first in the transpose, between
+   rows k and k + 4, which are both even bins or both odd ones: so the even
+   bins are finished before the odd ones begin. The results are stored in
+   order: in another one complex transforms of 2^13 points and more were 3 to
+   6% slower in the mean. */
+static W8_INLINE(void)
+    w8_backward_rows(v4sf* xr, v4sf* xi, const v4sf* e, int cplx, v4sf* q0, v4sf* q1, int step, int half) {
+    /* two vectors with the low halves of the pairs of rows, two with the high ones */
+    v4sf er_lo[2], er_hi[2], ei_lo[2], ei_hi[2], or_lo[2], or_hi[2], oi_lo[2], oi_hi[2];
+    w8_waiting waiting[8];
+    w8_dft8_sum(xr, xi, 0);
+    w8_wait(waiting, xr + 4, xi + 4, 0);
+    w8_dft8_sum(xr, xi, 1);
+    w8_wait(waiting, xr + 4, xi + 4, 1);
+    w8_dft8_sum(xr, xi, 2);
+    w8_wait(waiting, xr + 4, xi + 4, 2);
+    w8_dft8_sum(xr, xi, 3);
+    w8_wait(waiting, xr + 4, xi + 4, 3);
+    w8_dft8_even(xr, xi, +1.f);
+    w8_twiddle_conj(xr, xi, 1, e, 2);
+    w8_twiddle_conj(xr, xi, 2, e, 4);
+    w8_twiddle_conj(xr, xi, 3, e, 6);
+    w8_cross_lanes(xr, cplx, er_lo, er_hi);
+    w8_cross_lanes(xi, cplx, ei_lo, ei_hi);
+    w8_resume(waiting, xr + 4, xi + 4, 0);
+    w8_resume(waiting, xr + 4, xi + 4, 1);
+    w8_resume(waiting, xr + 4, xi + 4, 2);
+    w8_resume(waiting, xr + 4, xi + 4, 3);
+    w8_dft8_odd(xr + 4, xi + 4, +1.f);
+    w8_twiddle_conj(xr, xi, 4, e, 1);
+    w8_twiddle_conj(xr, xi, 5, e, 3);
+    w8_twiddle_conj(xr, xi, 6, e, 5);
+    w8_twiddle_conj(xr, xi, 7, e, 7);
+    w8_cross_lanes(xr + 4, cplx, or_lo, or_hi);
+    w8_cross_lanes(xi + 4, cplx, oi_lo, oi_hi);
+    w8_backward_store(er_lo, ei_lo, or_lo, oi_lo, q0, q1, step);
+    w8_backward_store(er_hi, ei_hi, or_hi, oi_hi, q1 + (half - step), q1 + half, step);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -310,89 +530,71 @@ static ALWAYS_INLINE(int) w8_df_stream(int Ncvec, int b, int j) {
     return 2 * (((j % 4) * 4 + 2 * (b % 2) + j / 4) * (Ncvec / 16));
 }
 
+/* a block of 8 bins of the complex spectrum: interleaved when ordered, else
+   the real parts and then the imaginary ones */
+static ALWAYS_INLINE(void) w8_cplx_store(v4sf* o, int ordered, v4sf re, v4sf im) {
+    if (ordered) {
+        W8_STORE2(W8_INTERLEAVE2, re, im, o, 0, 1);
+    } else {
+        VST(o, 0, re);
+        VST(o, 1, im);
+    }
+}
+
+static W8_INLINE(void) w8_cplx_load(const v4sf* i, int ordered, v4sf* re, v4sf* im) {
+    if (ordered) {
+        W8_UNINTERLEAVE2(VLD(i, 0), VLD(i, 1), *re, *im);
+    } else {
+        *re = VLD(i, 0);
+        *im = VLD(i, 1);
+    }
+}
+
 /* Combine the 8 lanes after the passes: block b holds A_j(k) for
    k = 8b..8b+7 (sub-sequence j in lane sigma(j)) and produces the bins
    8b+t + M*m at block position b + nb*m, interleaved when 'ordered'.
    With 'streams' the blocks are in the streams of a depth-first setup. */
-static ALWAYS_INLINE(void)
+static W8_INLINE(void)
     w8_cplx_finalize_impl(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e, int ordered, int streams) {
     int b, j, nb = Ncvec / W8_SIMD_SZ;
     assert(in != out);
     for (b = 0; b < nb; ++b, in += streams ? 0 : 16, e += 14) {
-        v4sf tr[8], ti[8], xr[8], xi[8];
-        if (streams) {
-            const v4sf* pair = in + 2 * (b / 2);
-            for (j = 0; j < 8; ++j) {
-                tr[j] = VLD(pair, w8_df_stream(Ncvec, b, j));
-                ti[j] = VLD(pair, w8_df_stream(Ncvec, b, j) + 1);
-            }
-        } else {
-            for (j = 0; j < 8; ++j) {
-                tr[j] = VLD(in, 2 * j);
-                ti[j] = VLD(in, 2 * j + 1);
-            }
-        }
-        w8_transpose8(tr);
-        w8_transpose8(ti);
+        w8_input ar[8], ai[8];
+        v4sf xr[8], xi[8];
         W8_UNROLL
         for (j = 0; j < 8; ++j) {
-            xr[j] = tr[W8_SIGMA(j)];
-            xi[j] = ti[W8_SIGMA(j)];
+            const v4sf* p = streams ? in + 2 * (b / 2) + w8_df_stream(Ncvec, b, j) : in + 2 * j;
+            ar[j] = w8_read(p);
+            ai[j] = w8_read(p + 1);
         }
-        for (j = 1; j < 8; ++j) {
-            VCPLXMUL(xr[j], xi[j], VLD(e, 2 * j - 2), VLD(e, 2 * j - 1));
-        }
-        w8_dft8(xr, xi, -1.f);
-        for (j = 0; j < 8; ++j) {
-            v4sf* o = out + 2 * (b + nb * j);
-            if (ordered) {
-                W8_STORE2(W8_INTERLEAVE2, xr[j], xi[j], o, 0, 1);
-            } else {
-                VST(o, 0, xr[j]);
-                VST(o, 1, xi[j]);
-            }
-        }
+        w8_forward_rows(ar, ai, e, 1, xr, xi);
+        w8_dft8_even(xr, xi, -1.f);
+        w8_cplx_store(out + 2 * b, ordered, xr[0], xi[0]);
+        w8_cplx_store(out + 2 * (b + nb * 4), ordered, xr[2], xi[2]);
+        w8_cplx_store(out + 2 * (b + nb * 2), ordered, xr[1], xi[1]);
+        w8_cplx_store(out + 2 * (b + nb * 6), ordered, xr[3], xi[3]);
+        w8_dft8_odd(xr + 4, xi + 4, -1.f);
+        w8_cplx_store(out + 2 * (b + nb), ordered, xr[4], xi[4]);
+        w8_cplx_store(out + 2 * (b + nb * 5), ordered, xr[6], xi[6]);
+        w8_cplx_store(out + 2 * (b + nb * 3), ordered, xr[5], xi[5]);
+        w8_cplx_store(out + 2 * (b + nb * 7), ordered, xr[7], xi[7]);
     }
 }
 
-static ALWAYS_INLINE(void)
+static W8_INLINE(void)
     w8_cplx_preprocess_impl(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e, int ordered, int streams) {
+    /* pair j of a block is (j % 4) * step + (j / 4) * half behind the first one */
+    const int step = streams ? w8_df_stream(Ncvec, 0, 1) : 2, half = streams ? w8_df_stream(Ncvec, 0, 4) : 8;
     int b, j, nb = Ncvec / W8_SIMD_SZ;
     assert(in != out);
-    for (b = 0; b < nb; ++b, out += streams ? 0 : 16, e += 14) {
-        v4sf xr[8], xi[8], tr[8], ti[8];
-        for (j = 0; j < 8; ++j) {
-            const v4sf* i = in + 2 * (b + nb * j);
-            if (ordered) {
-                W8_UNINTERLEAVE2(VLD(i, 0), VLD(i, 1), xr[j], xi[j]);
-            } else {
-                xr[j] = VLD(i, 0);
-                xi[j] = VLD(i, 1);
-            }
-        }
-        w8_dft8(xr, xi, +1.f);
-        for (j = 1; j < 8; ++j) {
-            VCPLXMULCONJ(xr[j], xi[j], VLD(e, 2 * j - 2), VLD(e, 2 * j - 1));
-        }
+    for (b = 0; b < nb; ++b, e += 14) {
+        v4sf* q = out + (streams ? 2 * (b / 2) + w8_df_stream(Ncvec, b, 0) : 16 * b);
+        v4sf xr[8], xi[8];
         W8_UNROLL
         for (j = 0; j < 8; ++j) {
-            tr[j] = xr[W8_SIGMA(j)];
-            ti[j] = xi[W8_SIGMA(j)];
+            w8_cplx_load(in + 2 * (b + nb * j), ordered, &xr[j], &xi[j]);
         }
-        w8_transpose8(tr);
-        w8_transpose8(ti);
-        if (streams) {
-            v4sf* pair = out + 2 * (b / 2);
-            for (j = 0; j < 8; ++j) {
-                VST(pair, w8_df_stream(Ncvec, b, j), tr[j]);
-                VST(pair, w8_df_stream(Ncvec, b, j) + 1, ti[j]);
-            }
-        } else {
-            for (j = 0; j < 8; ++j) {
-                VST(out, 2 * j, tr[j]);
-                VST(out, 2 * j + 1, ti[j]);
-            }
-        }
+        w8_backward_rows(xr, xi, e, 1, q, q + step, step, half);
     }
 }
 
@@ -475,20 +677,16 @@ static const float w8_nyq_bwd_s[4][8] = {
      -1.41421356237309536752f, 0.76536686473017567778f},
 };
 
-/* Bins X[L/2 + L*m], m = 0..3, from the sub-transforms' Nyquist terms b_j
-   (lanes of bv): X_m = sum_j b_j W16^(j(2m+1)). */
-static ALWAYS_INLINE(void) w8_real_subnyquist_fwd(v4sf bv, float* xr, float* xi) {
-    float x[8];
+/* Bins X_m = X[L/2 + L*m], m = 0..3, from the sub-transforms' Nyquist terms
+   b_j (lanes of bv): X_m = sum_j b_j W16^(j(2m+1)), the real parts in lanes
+   0..3 and the imaginary ones in lanes 4..7 */
+static ALWAYS_INLINE(v4sf) w8_real_subnyquist_fwd(v4sf bv) {
     v4sf acc = VMUL(_mm256_permutevar8x32_ps(bv, _mm256_set1_epi32(0)), _mm256_loadu_ps(w8_nyq_fwd[0]));
     int j;
     for (j = 1; j < 8; ++j) {
         acc = VMADD(_mm256_permutevar8x32_ps(bv, _mm256_set1_epi32(j)), _mm256_loadu_ps(w8_nyq_fwd[j]), acc);
     }
-    _mm256_storeu_ps(x, acc);
-    for (j = 0; j < 4; ++j) {
-        xr[j] = x[j];
-        xi[j] = x[4 + j];
-    }
+    return acc;
 }
 
 /* Inverse: the sub-transforms' Nyquist terms B_j = 2 sum_m Re(X_m W16^(-j(2m+1))),
@@ -501,71 +699,6 @@ static ALWAYS_INLINE(v4sf) w8_real_subnyquist_bwd(const v4sf* re, const v4sf* im
         acc = VMSUB(_mm256_broadcast_ss((const float*)&im[m]), _mm256_loadu_ps(w8_nyq_bwd_s[m]), acc);
     }
     return acc;
-}
-
-/* Forward combination of real block b. FFTPACK leaves each lane's
-   half-complex spectrum as f0r f1r f1i ... f(L/2-1)i f(L/2)r, so the pair
-   (fkr, fki) of k = 8b+t sits at in[16b-1+2t], in[16b+2t]; k = 0 has no
-   imaginary part. y receives Y_0..Y_3 then Z_0..Z_3 as (re, im) pairs,
-   Z_m = conj(Y_(7-m)) = X[(L-k) + L*m]. Block 0's lane 0 is completed by
-   the caller. */
-static ALWAYS_INLINE(void) w8_real_finalize_block(const v4sf* in, int b, const v4sf* e, v4sf* y) {
-    v4sf xr[8], xi[8];
-    int t;
-    const v4sf* p = in + 16 * b + 1; /* pair t >= 1 at p[2t-2], p[2t-1] */
-    if (b) {
-        xr[0] = VLD(p, -2);
-        xi[0] = VLD(p, -1);
-    } else {
-        xr[0] = VLD(in, 0);
-        xi[0] = VZERO();
-    }
-    for (t = 1; t < 8; ++t) {
-        xr[t] = VLD(p, 2 * t - 2);
-        xi[t] = VLD(p, 2 * t - 1);
-    }
-    w8_transpose8(xr);
-    w8_transpose8(xi);
-    for (t = 1; t < 8; ++t) {
-        VCPLXMUL(xr[t], xi[t], VLD(e, 2 * t - 2), VLD(e, 2 * t - 1));
-    }
-    w8_dft8(xr, xi, -1.f);
-    for (t = 0; t < 4; ++t) {
-        y[2 * t] = xr[t];
-        y[2 * t + 1] = xi[t];
-        y[8 + 2 * t] = xr[7 - t];
-        y[9 + 2 * t] = VSUB(VZERO(), xi[7 - t]);
-    }
-}
-
-/* Inverse of w8_real_finalize_block: y holds Y_0..Y_3, Z_0..Z_3 with
-   block 0's lane 0 already turned into Y_0..Y_7 = X[L*m]; writes the
-   half-complex pairs of k = 8b..8b+7. */
-static ALWAYS_INLINE(void) w8_real_preprocess_block(const v4sf* y, int b, const v4sf* e, v4sf* out) {
-    v4sf xr[8], xi[8];
-    int t;
-    for (t = 0; t < 4; ++t) {
-        xr[t] = y[2 * t];
-        xi[t] = y[2 * t + 1];
-        xr[7 - t] = y[8 + 2 * t];
-        xi[7 - t] = VSUB(VZERO(), y[9 + 2 * t]);
-    }
-    w8_dft8(xr, xi, +1.f);
-    for (t = 1; t < 8; ++t) {
-        VCPLXMULCONJ(xr[t], xi[t], VLD(e, 2 * t - 2), VLD(e, 2 * t - 1));
-    }
-    w8_transpose8(xr);
-    w8_transpose8(xi);
-    if (b) {
-        VST(out, 16 * b - 1, xr[0]);
-        VST(out, 16 * b, xi[0]);
-    } else {
-        VST(out, 0, xr[0]);
-    } /* f0i does not exist: the imaginary part is 0 */
-    for (t = 1; t < 8; ++t) {
-        VST(out, 16 * b + 2 * t - 1, xr[t]);
-        VST(out, 16 * b + 2 * t, xi[t]);
-    }
 }
 
 /* Ordered real layout: bin j at floats 2j, 2j+1 (bin 0 holds F(0), F(N/2)).
@@ -583,16 +716,17 @@ static ALWAYS_INLINE(void) w8_store_pair(float* p, v4sf interleaved) {
     _mm_storel_epi64((__m128i*)p, _mm_castps_si128(_mm256_castps256_ps128(interleaved)));
 }
 
-static ALWAYS_INLINE(void) w8_real_store_ordered(const v4sf* y, float* out, int L, int b) {
-    const __m256i rev = w8_rev_rot();
-    int m;
-    for (m = 0; m < 4; ++m) {
-        v4sf* o = (v4sf*)(out + 2 * (8 * b + L * m));
-        W8_STORE2(W8_INTERLEAVE2, y[2 * m], y[2 * m + 1], o, 0, 1);
-    }
-    for (m = 0; m < 4; ++m) {
-        float* c = out + 2 * (L * (m + 1) - 8 * (b + 1)); /* chunk C(b) */
-        v4sf r = _mm256_permutevar8x32_ps(y[8 + 2 * m], rev), i = _mm256_permutevar8x32_ps(y[9 + 2 * m], rev);
+/* pair s of the spectrum's block b: Y_s for s < 4, else Z_(s-4) */
+static W8_INLINE(void) w8_real_store(float* out, int L, int b, int ordered, int s, const v4sf* re, const v4sf* im) {
+    if (!ordered) {
+        VST((v4sf*)out, 16 * b + 2 * s, *re);
+        VST((v4sf*)out, 16 * b + 2 * s + 1, *im);
+    } else if (s < 4) {
+        v4sf* o = (v4sf*)(out + 2 * (8 * b + L * s));
+        W8_STORE2(W8_INTERLEAVE2, *re, *im, o, 0, 1);
+    } else {
+        float* c = out + 2 * (L * (s - 3) - 8 * (b + 1)); /* chunk C(b) */
+        const v4sf r = _mm256_permutevar8x32_ps(*re, w8_rev_rot()), i = _mm256_permutevar8x32_ps(*im, w8_rev_rot());
         v4sf o0, o1;
         W8_INTERLEAVE2(r, i, o0, o1);
         VST((v4sf*)c, 0, o0);
@@ -612,86 +746,134 @@ static ALWAYS_INLINE(void) w8_real_store_ordered_finish(float* out, int L, const
     }
 }
 
-static ALWAYS_INLINE(void) w8_real_load_ordered(const float* in, v4sf* y, int L, int b) {
-    /* undo the deinterleaving shuffle's lane order and reverse lanes 1..7 at once */
-    const __m256i idx = _mm256_setr_epi32(0, 7, 6, 3, 2, 5, 4, 1);
-    int m;
-    for (m = 0; m < 4; ++m) {
-        const v4sf* i = (const v4sf*)(in + 2 * (8 * b + L * m));
-        W8_UNINTERLEAVE2(VLD(i, 0), VLD(i, 1), y[2 * m], y[2 * m + 1]);
-    }
-    for (m = 0; m < 4; ++m) {
-        const float* c = in + 2 * (L * (m + 1) - 8 * (b + 1));   /* chunk C(b) */
-        const float* z0 = b ? c + 16 : in + 2 * (L / 2 + L * m); /* lane 0 */
-        v4sf c0 = VLD((const v4sf*)c, 0), c1 = VLD((const v4sf*)c, 1);
-        v4sf re = _mm256_shuffle_ps(c0, c1, _MM_SHUFFLE(2, 0, 2, 0));
-        v4sf im = _mm256_shuffle_ps(c0, c1, _MM_SHUFFLE(3, 1, 3, 1));
-        y[8 + 2 * m] = W8_SET_LANE0(_mm256_permutevar8x32_ps(re, idx), _mm256_broadcast_ss(z0));
-        y[9 + 2 * m] = W8_SET_LANE0(_mm256_permutevar8x32_ps(im, idx), _mm256_broadcast_ss(z0 + 1));
+/* the inverse of w8_real_store; lane 0 of the Z_m comes from the next chunk, in block 0 X[L/2 + L*m] */
+static W8_INLINE(void) w8_real_load(const float* in, int L, int b, int ordered, int s, v4sf* re, v4sf* im) {
+    if (!ordered) {
+        *re = VLD((const v4sf*)in, 16 * b + 2 * s);
+        *im = VLD((const v4sf*)in, 16 * b + 2 * s + 1);
+    } else if (s < 4) {
+        const v4sf* i = (const v4sf*)(in + 2 * (8 * b + L * s));
+        W8_UNINTERLEAVE2(VLD(i, 0), VLD(i, 1), *re, *im);
+    } else {
+        /* undo the deinterleaving shuffle's lane order and reverse lanes 1..7 at once */
+        const __m256i idx = _mm256_setr_epi32(0, 7, 6, 3, 2, 5, 4, 1);
+        const float* c = in + 2 * (L * (s - 3) - 8 * (b + 1));         /* chunk C(b) */
+        const float* z0 = b ? c + 16 : in + 2 * (L / 2 + L * (s - 4)); /* lane 0 */
+        const v4sf c0 = VLD((const v4sf*)c, 0), c1 = VLD((const v4sf*)c, 1);
+        const v4sf r = _mm256_shuffle_ps(c0, c1, _MM_SHUFFLE(2, 0, 2, 0));
+        const v4sf i = _mm256_shuffle_ps(c0, c1, _MM_SHUFFLE(3, 1, 3, 1));
+        *re = W8_SET_LANE0(_mm256_permutevar8x32_ps(r, idx), _mm256_broadcast_ss(z0));
+        *im = W8_SET_LANE0(_mm256_permutevar8x32_ps(i, idx), _mm256_broadcast_ss(z0 + 1));
     }
 }
 
-static ALWAYS_INLINE(void) w8_real_finalize_impl(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e, int ordered) {
+/* Forward combination of real block b. FFTPACK leaves each lane's
+   half-complex spectrum as f0r f1r f1i ... f(L/2-1)i f(L/2)r, so the pair
+   (fkr, fki) of k = 8b+t sits at in[16b-1+2t], in[16b+2t]. The results are
+   Y_0..Y_3 and Z_m = conj(Y_(7-m)) = X[(L-k) + L*m]. Block 0's lane 0 is
+   special: k = 0 has no imaginary part, F(N/2) goes next to F(0), and the
+   caller stores the X[L/2 + L*m]. */
+static W8_INLINE(void) w8_real_finalize_block(const v4sf* in, float* out, int L, int b, const v4sf* e, int ordered) {
+    const v4sf zero = VZERO();
+    w8_input ar[8], ai[8];
+    v4sf xr[8], xi[8];
+    int t;
+    ar[0] = w8_read(b ? in + 16 * b - 1 : in);
+    ai[0] = w8_read(b ? in + 16 * b : &zero);
+    W8_UNROLL
+    for (t = 1; t < 8; ++t) {
+        ar[t] = w8_read(in + 16 * b + 2 * t - 1);
+        ai[t] = w8_read(in + 16 * b + 2 * t);
+    }
+    w8_forward_rows(ar, ai, e + 14 * b, 0, xr, xi);
+    w8_dft8_even(xr, xi, -1.f); /* bins 0, 2, 4, 6: Y_0, Y_2, conj(Z_3), conj(Z_1) */
+    if (b == 0) {
+        xi[0] = W8_SET_LANE0(xi[0], xr[2]); /* F(N/2) */
+    }
+    w8_real_store(out, L, b, ordered, 0, &xr[0], &xi[0]);
+    xi[2] = VSUB(VZERO(), xi[2]);
+    w8_real_store(out, L, b, ordered, 7, &xr[2], &xi[2]);
+    w8_real_store(out, L, b, ordered, 2, &xr[1], &xi[1]);
+    xi[3] = VSUB(VZERO(), xi[3]);
+    w8_real_store(out, L, b, ordered, 5, &xr[3], &xi[3]);
+    w8_dft8_odd(xr + 4, xi + 4, -1.f); /* bins 1, 3, 5, 7: Y_1, Y_3, conj(Z_2), conj(Z_0) */
+    w8_real_store(out, L, b, ordered, 1, &xr[4], &xi[4]);
+    xi[6] = VSUB(VZERO(), xi[6]);
+    w8_real_store(out, L, b, ordered, 6, &xr[6], &xi[6]);
+    w8_real_store(out, L, b, ordered, 3, &xr[5], &xi[5]);
+    xi[7] = VSUB(VZERO(), xi[7]);
+    w8_real_store(out, L, b, ordered, 4, &xr[7], &xi[7]);
+}
+
+/* Inverse of w8_real_finalize_block: writes the half-complex pairs of
+   k = 8b..8b+7. Block 0 also leaves X[L/2 + L*m] in lane 0 of zr[m], zi[m]. */
+static W8_INLINE(void)
+    w8_real_preprocess_block(const float* in, v4sf* out, int L, int b, const v4sf* e, int ordered, v4sf* zr, v4sf* zi) {
+    v4sf xr[8], xi[8], first[2]; /* block 0's first pair: f0i does not exist */
+    int j;
+    W8_UNROLL
+    for (j = 0; j < 4; ++j) { /* Y_j, and Z_(3-j) = conj(Y_(4+j)) */
+        w8_real_load(in, L, b, ordered, j, &xr[j], &xi[j]);
+        w8_real_load(in, L, b, ordered, 7 - j, &xr[j + 4], &xi[j + 4]);
+    }
+    if (b == 0) {
+        const v4sf nyq = LD_PS1(w8_lane0(xi[0]));
+        W8_UNROLL
+        for (j = 0; j < 4; ++j) {
+            zr[3 - j] = xr[j + 4];
+            zi[3 - j] = xi[j + 4];
+        }
+        /* lane 0: unpack F(0), F(N/2) and complete Y_4..Y_7 = conj(Y_4..Y_1) */
+        xi[0] = W8_SET_LANE0(xi[0], VZERO());
+        xr[4] = W8_SET_LANE0(xr[4], nyq);
+        xi[4] = W8_SET_LANE0(xi[4], VZERO());
+        W8_UNROLL
+        for (j = 1; j < 4; ++j) {
+            xr[8 - j] = W8_SET_LANE0(xr[8 - j], xr[j]);
+            xi[8 - j] = W8_SET_LANE0(xi[8 - j], xi[j]);
+        }
+    }
+    W8_UNROLL
+    for (j = 0; j < 4; ++j) {
+        xi[j + 4] = VSUB(VZERO(), xi[j + 4]);
+    }
+    w8_backward_rows(xr, xi, e + 14 * b, 0, b ? out + 16 * b - 1 : first, out + 16 * b + 1, 2, 8);
+    if (b == 0) {
+        VST(out, 0, first[0]);
+    }
+}
+
+static W8_INLINE(void) w8_real_finalize_impl(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e, int ordered) {
+    float *fout = (float*)out, sub[W8_SIMD_SZ]; /* X[L/2 + L*m]: 4 real parts, 4 imaginary ones */
     int b, m, dk = Ncvec / W8_SIMD_SZ, L = 2 * Ncvec;
-    v4sf y[16];
-    float sr[4], si[4];
     assert(in != out);
-    w8_real_subnyquist_fwd(VLD(in, 2 * Ncvec - 1), sr, si);
-    for (b = 0; b < dk; ++b) {
-        w8_real_finalize_block(in, b, e + 14 * b, y);
-        if (b == 0) {
-            /* pack the real Nyquist term Y_4 next to the real DC term, then put
-         X[L/2 + L*m] into the Z lanes, which only duplicate Y_1..Y_4 */
-            y[1] = W8_SET_LANE0(y[1], y[14]);
-            for (m = 0; m < 4; ++m) {
-                y[8 + 2 * m] = W8_SET_LANE0(y[8 + 2 * m], LD_PS1(sr[m]));
-                y[9 + 2 * m] = W8_SET_LANE0(y[9 + 2 * m], LD_PS1(si[m]));
-            }
-        }
-        if (ordered) {
-            w8_real_store_ordered(y, (float*)out, L, b);
-        } else {
-            for (m = 0; m < 16; ++m) {
-                VST(out, 16 * b + m, y[m]);
-            }
-        }
+    _mm256_storeu_ps(sub, w8_real_subnyquist_fwd(VLD(in, 2 * Ncvec - 1)));
+    /* block 0 apart, for a loop without tests of b; there always is one (pffft_wide_supports()) */
+    w8_real_finalize_block(in, fout, L, 0, e, ordered);
+    for (b = 1; b < dk; ++b) {
+        w8_real_finalize_block(in, fout, L, b, e, ordered);
     }
     W8_ZEROUPPER();
+    /* The X[L/2 + L*m] take lane 0 of block 0's Z_m, which only duplicates
+       Y_1..Y_4: in the ordered layout the first bin of the chunks C(dk-1) */
     if (ordered) {
-        w8_real_store_ordered_finish((float*)out, L, sr, si);
+        w8_real_store_ordered_finish(fout, L, sub, sub + 4);
+    } else {
+        for (m = 0; m < 4; ++m) {
+            *(float*)(out + 8 + 2 * m) = sub[m];
+            *(float*)(out + 9 + 2 * m) = sub[4 + m];
+        }
     }
 }
 
-static ALWAYS_INLINE(void) w8_real_preprocess_impl(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e, int ordered) {
-    int b, m, dk = Ncvec / W8_SIMD_SZ, L = 2 * Ncvec;
-    v4sf y[16], zr[4], zi[4];
+static W8_INLINE(void) w8_real_preprocess_impl(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e, int ordered) {
+    int b, dk = Ncvec / W8_SIMD_SZ, L = 2 * Ncvec;
+    v4sf zr[4], zi[4];
     assert(in != out);
-    assert(dk > 0); /* N is a positive multiple of 128 (pffft_wide_supports()): block 0 sets zr and zi */
-    for (b = 0; b < dk; ++b) {
-        if (ordered) {
-            w8_real_load_ordered((const float*)in, y, L, b);
-        } else {
-            for (m = 0; m < 16; ++m) {
-                y[m] = VLD(in, 16 * b + m);
-            }
-        }
-        if (b == 0) {
-            /* lane 0: unpack F(0), F(N/2), keep X[L/2 + L*m] for the Nyquist
-         terms, and complete Y_4..Y_7 = conj(Y_4..Y_1) */
-            v4sf nyq = LD_PS1(w8_lane0(y[1]));
-            for (m = 0; m < 4; ++m) {
-                zr[m] = y[8 + 2 * m];
-                zi[m] = y[9 + 2 * m];
-            }
-            y[1] = W8_SET_LANE0(y[1], VZERO());
-            for (m = 0; m < 3; ++m) {
-                y[8 + 2 * m] = W8_SET_LANE0(y[8 + 2 * m], y[2 * m + 2]);
-                y[9 + 2 * m] = W8_SET_LANE0(y[9 + 2 * m], y[2 * m + 3]);
-            }
-            y[14] = W8_SET_LANE0(y[14], nyq);
-            y[15] = W8_SET_LANE0(y[15], VZERO());
-        }
-        w8_real_preprocess_block(y, b, e + 14 * b, out);
+    /* block 0, which sets zr and zi, apart as in w8_real_finalize_impl */
+    w8_real_preprocess_block((const float*)in, out, L, 0, e, ordered, zr, zi);
+    for (b = 1; b < dk; ++b) {
+        w8_real_preprocess_block((const float*)in, out, L, b, e, ordered, zr, zi);
     }
     VST(out, 2 * Ncvec - 1, w8_real_subnyquist_bwd(zr, zi));
 }
@@ -715,6 +897,31 @@ static NEVER_INLINE(void) w8_real_preprocess_ordered(int Ncvec, const v4sf* in, 
 /* ---------------------------------------------------------------------- */
 /* reordering and transform drivers (same buffer logic as the 4-lane code) */
 
+/* Block b of the real spectrum from one layout to the other. To the ordered
+   one GCC's code reads the whole block before it stores anything: pair by
+   pair it took longer, 2 to 7% in the mean with GCC 16 and 15 to 47% with
+   GCC 13. Clang's goes pair by pair, which was 8 to 12% faster. */
+static W8_INLINE(void) w8_real_reorder_block(const float* in, float* out, int L, int b, int to_ordered) {
+    v4sf re[8], im[8];
+    int s;
+    if (to_ordered && !W8_CLANG) {
+        W8_UNROLL
+        for (s = 0; s < 8; ++s) {
+            w8_real_load(in, L, b, 0, s, &re[s], &im[s]);
+        }
+        W8_UNROLL
+        for (s = 0; s < 8; ++s) {
+            w8_real_store(out, L, b, 1, s, &re[s], &im[s]);
+        }
+    } else {
+        W8_UNROLL
+        for (s = 0; s < 8; ++s) {
+            w8_real_load(in, L, b, !to_ordered, s, &re[s], &im[s]);
+            w8_real_store(out, L, b, to_ordered, s, &re[s], &im[s]);
+        }
+    }
+}
+
 W8_ENTRY(void) pffft_w8_zreorder(const PFFFT_Setup* setup, const float* in, float* out, pffft_direction_t direction) {
     assert(PFFFT_API_ALIGNED(in));
     assert(PFFFT_API_ALIGNED(out));
@@ -724,27 +931,24 @@ W8_ENTRY(void) pffft_w8_zreorder(const PFFFT_Setup* setup, const float* in, floa
     assert(in != out);
     if (setup->transform == PFFFT_REAL) {
         int dk = Ncvec / W8_SIMD_SZ, L = 2 * Ncvec;
-        v4sf y[16];
         if (direction == PFFFT_FORWARD) {
             float sr[4], si[4];
             for (m = 0; m < 4; ++m) { /* block 0's Z lanes 0: X[L/2 + L*m] */
-                sr[m] = in[(8 + 2 * m) * W8_SIMD_SZ];
-                si[m] = in[(9 + 2 * m) * W8_SIMD_SZ];
+                sr[m] = *(const float*)(vin + 8 + 2 * m);
+                si[m] = *(const float*)(vin + 9 + 2 * m);
             }
-            for (k = 0; k < dk; ++k) {
-                for (m = 0; m < 16; ++m) {
-                    y[m] = VLD(vin, 16 * k + m);
-                }
-                w8_real_store_ordered(y, out, L, k);
+            if (W8_CLANG) {
+                w8_real_reorder_block(in, out, L, 0, 1);
+            }
+            for (k = W8_CLANG; k < dk; ++k) {
+                w8_real_reorder_block(in, out, L, k, 1);
             }
             W8_ZEROUPPER();
             w8_real_store_ordered_finish(out, L, sr, si);
         } else {
-            for (k = 0; k < dk; ++k) {
-                w8_real_load_ordered(in, y, L, k);
-                for (m = 0; m < 16; ++m) {
-                    VST(vout, 16 * k + m, y[m]);
-                }
+            w8_real_reorder_block(in, out, L, 0, 0);
+            for (k = 1; k < dk; ++k) {
+                w8_real_reorder_block(in, out, L, k, 0);
             }
         }
     } else if (direction == PFFFT_FORWARD) {
@@ -1306,6 +1510,8 @@ pffft_w8_new_setup(int N, pffft_transform_t transform, int depth_first, int spli
 #undef PF_RI_RUNS
 #undef v4sf
 
+#undef W8_CLANG
+#undef W8_INLINE
 #undef W8_ZEROUPPER
 #undef W8_ENTRY
 

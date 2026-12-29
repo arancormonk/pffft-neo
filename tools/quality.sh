@@ -68,12 +68,15 @@ done
 # inlined helper would keep a copy of it that nothing calls, which the audit
 # cannot prove: ALWAYS_INLINE leaves the helpers without hooks. Clang also
 # puts them in the functions of <immintrin.h>, unless it adds them after
-# inlining (README).
+# inlining (README). Without a build type nothing is optimized, and the
+# helpers of the 8-lane steps are functions (W8_INLINE): no hooks there either.
 if [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]; then
-  for build in gcc:-finstrument-functions clang:-finstrument-functions-after-inlining; do
+  for build in gcc:Release:-finstrument-functions clang:Release:-finstrument-functions-after-inlining \
+    clang::-finstrument-functions-after-inlining; do
+    IFS=: read -r compiler type option <<< "$build"
     rm -rf build/instrumented
-    cmake -S . -B build/instrumented -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="${build%%:*}" \
-      "-DCMAKE_C_FLAGS=-march=x86-64 ${build#*:}" > /dev/null
+    cmake -S . -B build/instrumented -G Ninja -DCMAKE_BUILD_TYPE="$type" -DCMAKE_C_COMPILER="$compiler" \
+      "-DCMAKE_C_FLAGS=-march=x86-64 $option" > /dev/null
     cmake --build build/instrumented --parallel 4 --target PFFFT > /dev/null
     PFFFT_REQUIRE_ISA_AUDIT=1 ctest --test-dir build/instrumented -R '^check_(isa_baseline|v3_names)$' \
       --output-on-failure --no-tests=error

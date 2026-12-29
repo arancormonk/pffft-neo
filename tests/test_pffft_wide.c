@@ -23,6 +23,8 @@
     work = NULL, and must give bit-identical results to separate 64-byte
     aligned buffers without touching guard regions around them.
   - Concurrency: setups are created and used from several threads.
+  - Stack: with a work buffer from the caller the 8-lane transforms and the
+    reorder run in a thread with a small stack.
 */
 
 /* tests/private_definitions gives the library a private definition,
@@ -95,6 +97,20 @@ t_lib_df_min(int vendor) {
 
 #ifdef PFFFT_TEST_THREADS
 #include <pthread.h>
+#include <unistd.h>
+/* the sanitizers that make every stack frame much larger */
+#if defined(__SANITIZE_ADDRESS__)
+#define T_LARGE_FRAMES
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(memory_sanitizer)
+#define T_LARGE_FRAMES
+#endif
+#endif
+/* test_stack(): not with those, and only where a thread can be given a stack
+   size, an option of POSIX */
+#if defined(_POSIX_THREAD_ATTR_STACKSIZE) && _POSIX_THREAD_ATTR_STACKSIZE > 0 && !defined(T_LARGE_FRAMES)
+#define T_STACK_TEST
+#endif
 #endif
 
 static int failures = 0;
@@ -3247,6 +3263,76 @@ cleanup:
     pffft_aligned_free(thread_ref[1]);
     pffft_aligned_free(x);
 }
+
+#ifdef T_STACK_TEST
+/* What the 8-lane transforms and the reorder may take of a thread's stack
+   when the caller gives the work buffer (pffft.h: threads usually have a
+   small stack), without optimization too, where every inlined copy of a
+   function keeps stack space of its own. Runs before other threads: glibc may
+   give a new thread the stack of one that has ended, a larger one too. */
+#define STACK_LIMIT (128 * 1024)
+
+static void*
+stack_main(void* arg) {
+    static const int sizes[] = {128, 1920, 16384}; /* floats per array */
+    int* bad = (int*)arg;
+    size_t i;
+    int cplx, mode;
+    for (i = 0; i < sizeof sizes / sizeof sizes[0]; ++i) {
+        const size_t bytes = sizeof(float) * (size_t)sizes[i];
+        for (cplx = 0; cplx < 2; ++cplx) {
+            PFFFT_Setup* s = pffft_internal_new_setup(cplx ? sizes[i] / 2 : sizes[i], cplx ? PFFFT_COMPLEX : PFFFT_REAL,
+                                                      PFFFT_BACKEND_W8);
+            float* x = (float*)pffft_aligned_malloc(bytes);
+            float* y = (float*)pffft_aligned_malloc(bytes);
+            float* work = (float*)pffft_aligned_malloc(bytes);
+            if (s && x && y && work) {
+                fill(x, sizes[i], 7u);
+                for (mode = 0; mode < 2; ++mode) {
+                    const pffft_direction_t d = mode ? PFFFT_BACKWARD : PFFFT_FORWARD;
+                    pffft_transform(s, x, y, work, d);
+                    pffft_transform_ordered(s, x, y, work, d);
+                    pffft_zreorder(s, x, y, d);
+                }
+            } else {
+                *bad = 1;
+            }
+            if (s) {
+                pffft_destroy_setup(s);
+            }
+            pffft_aligned_free(x);
+            pffft_aligned_free(y);
+            pffft_aligned_free(work);
+        }
+    }
+    return NULL;
+}
+
+static void
+test_stack(void) {
+    pthread_attr_t attr;
+    pthread_t thread;
+    int bad = 0;
+    if (pthread_attr_init(&attr) != 0) {
+        check(0, "stack: attributes", 0, 0);
+        return;
+    }
+    if (pthread_attr_setstacksize(&attr, STACK_LIMIT) != 0) {
+        printf("no threads with %d KiB of stack here: not tested\n", STACK_LIMIT / 1024);
+    } else {
+        /* a crash from here on: they need more */
+        printf("the 8-lane transforms in a thread with %d KiB of stack\n", STACK_LIMIT / 1024);
+        (void)fflush(stdout);
+        if (pthread_create(&thread, &attr, stack_main, &bad) != 0) {
+            check(0, "stack: pthread_create", 0, 0);
+        } else {
+            pthread_join(thread, NULL);
+            check(!bad, "stack: setup", 0, 0);
+        }
+    }
+    pthread_attr_destroy(&attr);
+}
+#endif
 #endif
 
 /* --without-wide: the setups on fake CPUs as where this CPU does not run
@@ -3330,6 +3416,11 @@ main(int argc, char** argv) {
         test_alignment_native_split();
     }
 #ifdef PFFFT_TEST_THREADS
+#ifdef T_STACK_TEST
+    if (have_wide) {
+        test_stack();
+    }
+#endif
     test_threads();
 #endif
 
