@@ -445,6 +445,10 @@ reference_setup(const PFFFT_Setup* s, int N, int cplx, int* error) {
 #ifdef PFFFT_BACKEND_SPLIT
     flags |= PFFFT_BACKEND_NO_SPLIT;
 #endif
+#ifdef PFFFT_INTERNAL_HAS_SHORT
+    /* the general code, whose passes the schedules run */
+    flags |= PFFFT_BACKEND_NO_SHORT;
+#endif
     if (!s || (!split_levels(s) && !pffft_internal_depth_first_levels(s))) {
         return NULL;
     }

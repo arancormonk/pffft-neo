@@ -103,6 +103,12 @@ PFFFT_EXPORT int validate_pffft_simd_ex(FILE* out);
 #define PFFFT_BACKEND_RI            0x40000
 #define PFFFT_BACKEND_NO_RI         0x80000
 #define PFFFT_INTERNAL_HAS_V3_RI    1
+/* added to a backend: a native setup never runs the function that the
+   shortest lengths have of their own (PFFFT_SHORT, pffft_impl.h), but the
+   general code, with the same results. Without it a native setup of such a
+   length does if its plan is the function's and it runs breadth first,
+   without prefetching or line stores. */
+#define PFFFT_BACKEND_NO_SHORT      0x100000
 
 /*
   pffft_new_setup() with a forced backend. PFFFT_BACKEND_W8 ignores the
@@ -254,6 +260,14 @@ PFFFT_EXPORT int pffft_internal_v3_ri_hooks(void);
    * l1 floats, 16-byte aligned). Returns 1, 0 for a radix without a
    kernel in this build, -1 where there is no such pass to run. */
 PFFFT_EXPORT int pffft_internal_v3_ri_pass(int ip, int l1, int form, const float* in, float* ri, float* loop);
+
+/* the number of the function that the setup's length has of its own (from 1,
+   PFFFT_SETUP_SHORT), 0 for a setup that runs the general code; and 1 if the
+   build has such functions (PFFFT_SHORT), else 0. PFFFT_INTERNAL_HAS_SHORT
+   tells a tool built against several revisions that these are there. */
+#define PFFFT_INTERNAL_HAS_SHORT 1
+PFFFT_EXPORT int pffft_internal_short(const PFFFT_Setup* setup);
+PFFFT_EXPORT int pffft_internal_has_short(void);
 
 /* the radices of the setup's passes in the order the plan stores them
    (ifac), which is not always the order they run in (real forward

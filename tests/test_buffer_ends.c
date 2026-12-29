@@ -172,6 +172,9 @@ typedef struct {
 } setup_kind;
 
 #define PLAIN  (PFFFT_BACKEND_NO_PREFETCH | PFFFT_BACKEND_NO_LINES)
+/* here only: a setup that runs the functions which the shortest lengths have
+   of their own */
+#define OWN    0x40000000
 #define NATIVE (PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3)
 #define FMA    (PFFFT_BACKEND_V3 | PFFFT_BACKEND_NO_RI)
 #define BF     PFFFT_BACKEND_BREADTH_FIRST
@@ -179,7 +182,8 @@ typedef struct {
 
 static const setup_kind kinds[] = {
     {PFFFT_BACKEND_AUTO, 0, "default"},
-    {NATIVE | PLAIN | BF, 0, "native"},
+    {NATIVE | PLAIN | BF | PFFFT_BACKEND_NO_SHORT, 0, "native"},
+    {NATIVE | PLAIN | BF | OWN, 0, "native, functions of the length"},
     {NATIVE | PLAIN, 1, "native, split"},
     {NATIVE | PLAIN, 2, "native, split twice"},
     {NATIVE | PLAIN | DF, 0, "native, depth first"},
@@ -208,16 +212,16 @@ static const setup_kind kinds[] = {
    a setup that the library made in another way (its own functions tell) */
 static PFFFT_Setup*
 new_setup(const setup_kind* k, int N, pffft_transform_t t) {
-    const int fma = (k->flags & (PFFFT_BACKEND_V3 | PFFFT_BACKEND_RI)) != 0;
+    const int fma = (k->flags & (PFFFT_BACKEND_V3 | PFFFT_BACKEND_RI)) != 0, flags = k->flags & ~OWN;
     PFFFT_Setup* s;
     int ok;
     if (!pffft_is_valid_size(N, t)) {
         return NULL;
     }
     if (k->levels == 2) {
-        s = pffft_internal_new_setup_split(N, t, k->flags, 0);
+        s = pffft_internal_new_setup_split(N, t, flags, 0);
     } else {
-        s = pffft_internal_new_setup(N, t, k->flags | (k->levels ? PFFFT_BACKEND_SPLIT : 0));
+        s = pffft_internal_new_setup(N, t, flags | (k->levels ? PFFFT_BACKEND_SPLIT : 0));
     }
     if (!s || k->flags == PFFFT_BACKEND_AUTO) {
         return s;
@@ -228,6 +232,7 @@ new_setup(const setup_kind* k, int N, pffft_transform_t t) {
     ok = ok && pffft_internal_v3_passes(s) == fma;
     ok = ok && pffft_internal_prefetch_passes(s) == ((k->flags & PFFFT_BACKEND_PREFETCH) != 0);
     ok = ok && pffft_internal_line_stores(s) == ((k->flags & PFFFT_BACKEND_LINES) != 0);
+    ok = ok && (pffft_internal_short(s) != 0) == ((k->flags & OWN) != 0);
     /* the kernels run in the last pass of some complex setups */
     ok = ok
          && (pffft_internal_v3_ri_kernels(s, PFFFT_FORWARD) + pffft_internal_v3_ri_kernels(s, PFFFT_BACKWARD) > 0)
@@ -267,6 +272,12 @@ must_have(const setup_kind* k, int real) {
     }
     if ((k->flags & PFFFT_BACKEND_PREFETCH) && !pffft_internal_has_prefetch()) {
         return 0;
+    }
+    if (k->flags & OWN) {
+        /* (1, or "present" where their bits may differ from the general
+           code's: test_pffft_accuracy.c) */
+        const char* v = getenv("PFFFT_TEST_REQUIRE_SHORT");
+        return pffft_internal_has_short() || (v && strcmp(v, "0") != 0);
     }
     /* the kernels are for complex transforms. With the default limit, or a
        lower one, every schedule has some, but for the depth-first one without

@@ -188,7 +188,7 @@ new_test_setup(int N, int cplx) {
                             & ~(PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH
                                 | PFFFT_BACKEND_NO_PREFETCH | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT
                                 | PFFFT_BACKEND_LINES | PFFFT_BACKEND_NO_LINES | PFFFT_BACKEND_V3 | PFFFT_BACKEND_NO_V3
-                                | PFFFT_BACKEND_RI | PFFFT_BACKEND_NO_RI);
+                                | PFFFT_BACKEND_RI | PFFFT_BACKEND_NO_RI | PFFFT_BACKEND_NO_SHORT);
         const int lanes = pffft_setup_simd_size(s);
         if ((backend == PFFFT_BACKEND_NATIVE && lanes != pffft_simd_size())
             || (backend == PFFFT_BACKEND_W8 && lanes != 8)) {
@@ -661,7 +661,7 @@ test_depth_first_size(int backend, int N, int forced) {
         pffft_destroy_setup(df);
         return 0;
     }
-    bf = pffft_internal_new_setup(N, PFFFT_COMPLEX, backend | PFFFT_BACKEND_BREADTH_FIRST);
+    bf = pffft_internal_new_setup(N, PFFFT_COMPLEX, backend | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SHORT);
     if (!bf || pffft_internal_depth_first_levels(bf)) {
         report_failure("no breadth-first setup for a depth-first size", N, 1, 1);
     } else if (pffft_internal_v3_passes(bf) != pffft_internal_v3_passes(df) && !pffft_internal_baseline_fma()) {
@@ -856,12 +856,14 @@ test_v3_modes(int N, int cplx, int sched) {
    pffft_prefetch_tu.c) against those that do not: every transform mode,
    out of place and in place, with scratch on the stack (work NULL) or not,
    must give the same bits. Returns 1 if the setup runs them, else 0
-   without a check, which fails where the build has them. Both with the native code (PFFFT_BACKEND_NO_V3): the 4-lane FMA
-   transforms do not prefetch. */
+   without a check, which fails where the build has them. Both with the
+   general native code: the 4-lane FMA transforms do not prefetch
+   (PFFFT_BACKEND_NO_V3), and the functions of the shortest lengths have a
+   comparison of their own (PFFFT_BACKEND_NO_SHORT, test_short_lengths()). */
 static int
 test_prefetch_size(int N, int cplx) {
     const pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
-    const int bf = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_V3;
+    const int bf = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_NO_SHORT;
     PFFFT_Setup* off = pffft_internal_new_setup(N, tt, bf | PFFFT_BACKEND_NO_PREFETCH);
     PFFFT_Setup* on = pffft_internal_new_setup(N, tt, bf | PFFFT_BACKEND_PREFETCH);
     const int nf = cplx ? 2 * N : N;
@@ -962,10 +964,12 @@ test_lines_size(int N, int cplx, int sched, int split_two, int offsets) {
     unsigned long forms;
     if (split_two) {
         on = pffft_internal_new_setup_split(N, tt, PFFFT_BACKEND_NATIVE | sched | PFFFT_BACKEND_LINES, 0);
-        off = pffft_internal_new_setup_split(N, tt, PFFFT_BACKEND_NATIVE | sched | PFFFT_BACKEND_NO_LINES, 0);
+        off = pffft_internal_new_setup_split(
+            N, tt, PFFFT_BACKEND_NATIVE | sched | PFFFT_BACKEND_NO_LINES | PFFFT_BACKEND_NO_SHORT, 0);
     } else {
         on = pffft_internal_new_setup(N, tt, PFFFT_BACKEND_NATIVE | sched | PFFFT_BACKEND_LINES);
-        off = pffft_internal_new_setup(N, tt, PFFFT_BACKEND_NATIVE | sched | PFFFT_BACKEND_NO_LINES);
+        off = pffft_internal_new_setup(N, tt,
+                                       PFFFT_BACKEND_NATIVE | sched | PFFFT_BACKEND_NO_LINES | PFFFT_BACKEND_NO_SHORT);
     }
     if (!on || !off) {
         /* the callers give valid sizes of the native backend */
@@ -1099,8 +1103,8 @@ test_split_size(int backend, int N, int cplx, int extra, int levels) {
     const int want = split_plan(backend, N, cplx, levels);
     PFFFT_Setup* sp =
         levels > 1 ? pffft_internal_new_setup_split(N, tt, flags, 0) : pffft_internal_new_setup(N, tt, flags);
-    PFFFT_Setup* bf =
-        pffft_internal_new_setup(N, tt, backend | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | extra);
+    PFFFT_Setup* bf = pffft_internal_new_setup(
+        N, tt, backend | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_NO_SHORT | extra);
     float *x, *x0, *y, *z, *work;
     int k, mode, ok;
     if (!sp || !bf) {
@@ -1590,6 +1594,174 @@ canonical_bits(float v) {
     unsigned u;
     memcpy(&u, &v, sizeof u);
     return v != v ? 0x7fc00000u : u;
+}
+
+/* 1 in test_direct_short and test_direct_short_gnu (T_SHORT_ONLY), which run
+   only the checks of the functions of the shortest lengths, on a library built
+   from the source files alone (tests/direct_source) */
+#if defined(T_SHORT_ONLY)
+static const int t_short_only = 1;
+#else
+static const int t_short_only = 0;
+#endif
+
+/* PFFFT_TEST_REQUIRE_SHORT=present: the build must have those functions (1);
+   PFFFT_TEST_REQUIRE_SHORT=1: and they the bits of the general code (2).
+   Without that other bits are only counted: a compiler that contracts across
+   expressions rounds inlined code otherwise (T_SHORT_OTHER_BITS: always, in
+   test_direct_short_gnu). */
+static int
+short_required(void) {
+    const char* require = getenv("PFFFT_TEST_REQUIRE_SHORT");
+#if defined(T_SHORT_OTHER_BITS)
+    const int equal_bits = 1;
+#else
+    const int equal_bits = 2;
+#endif
+    return !require ? 0 : strcmp(require, "1") == 0 ? equal_bits : strcmp(require, "present") == 0;
+}
+
+/* whether the build can have them: with SSE or NEON, not four scalar lanes,
+   and the plans of the terminal radix-8 passes */
+static int
+short_possible(void) {
+    return pffft_simd_size() == 4 && strstr(pffft_simd_arch(), "Scalar") == NULL && t_terminal_radix8;
+}
+
+/* whether s runs the native code breadth first without prefetching or line
+   stores: only such setups can have a function of their own */
+static int
+plain_native(const PFFFT_Setup* s) {
+    return pffft_setup_simd_size(s) == pffft_simd_size() && !pffft_internal_v3_passes(s)
+           && !pffft_internal_split_levels(s) && !pffft_internal_depth_first_levels(s)
+           && !pffft_internal_prefetch_passes(s) && !pffft_internal_line_stores(s);
+}
+
+/* whether two setups have the same lanes, arithmetic and schedule */
+static int
+same_choice(const PFFFT_Setup* a, const PFFFT_Setup* b) {
+    return pffft_setup_simd_size(a) == pffft_setup_simd_size(b)
+           && pffft_internal_v3_passes(a) == pffft_internal_v3_passes(b)
+           && pffft_internal_v3_ri(a) == pffft_internal_v3_ri(b)
+           && pffft_internal_split_levels(a) == pffft_internal_split_levels(b)
+           && pffft_internal_depth_first_levels(a) == pffft_internal_depth_first_levels(b)
+           && pffft_internal_prefetch_passes(a) == pffft_internal_prefetch_passes(b)
+           && pffft_internal_line_stores(a) == pffft_internal_line_stores(b);
+}
+
+/* The functions that the shortest 4-lane transforms have of their own
+   (PFFFT_SHORT): every plain native setup to 512 points has one exactly if
+   its length is in this list and the build has them, and none with
+   PFFFT_BACKEND_NO_SHORT; whatever schedule is asked for, from each of the
+   constructors, and also where pffft_new_setup() makes such a setup. Both
+   setups give the same bits (short_required()) in
+   all eight modes, with a work buffer and without, on random data, zeros of
+   both signs, and data with infinities (whose results may differ in the
+   sign and payload of a NaN); and both go through test_size(), which compares
+   them with the exact transform. */
+static void
+test_short_lengths(void) {
+    static const int lengths[][2] = {{16, 1}, {32, 1}, {48, 1}, {64, 1}, {32, 0}, {64, 0}, {96, 0}, {128, 0}, {256, 0}};
+    const int backend = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_NO_PREFETCH | PFFFT_BACKEND_NO_LINES
+                        | PFFFT_BACKEND_BREADTH_FIRST;
+    /* the automatic choice (8 lanes, the FMA copy, prefetching or line
+       stores on some CPUs), and native setups with each schedule asked for */
+    static const int others[] = {PFFFT_BACKEND_AUTO,
+                                 PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3,
+                                 PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_SPLIT,
+                                 PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_DEPTH_FIRST,
+                                 PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_PREFETCH,
+                                 PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_LINES};
+    const int has = pffft_internal_has_short(), strict = short_required() == 2;
+    float *x = alloc_buf(1024), *y = alloc_buf(1024), *z = alloc_buf(1024), *work = alloc_buf(1024);
+    int cplx, N, i, k, mode, input, compared = 0, other_bits = 0;
+    if (has ? !short_possible() : short_required()) {
+        report_failure("functions of the shortest lengths: in the build", has, 0, 0);
+    }
+    for (cplx = 0; cplx < 2; ++cplx) {
+        const pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
+        for (N = 1; N <= 512; ++N) {
+            PFFFT_Setup *s, *g;
+            int listed = 0;
+            for (i = 0; i < (int)(sizeof lengths / sizeof lengths[0]); ++i) {
+                listed = listed || (N == lengths[i][0] && cplx == lengths[i][1]);
+            }
+            /* (real 96: 4, 6 with the default limit of the radix-6 pass) */
+            listed =
+                listed
+                && (cplx || N != 96 || 4ull * 96 <= pffft_internal_pass_limit(PFFFT_PASS_LIMIT_REAL_RADIX6_MAX_BYTES));
+            if (!pffft_is_valid_size(N, tt)) {
+                continue;
+            }
+            s = pffft_internal_new_setup(N, tt, backend);
+            g = pffft_internal_new_setup(N, tt, backend | PFFFT_BACKEND_NO_SHORT);
+            if (!s || !g || (pffft_internal_short(s) != 0) != (has && listed) || pffft_internal_short(g)) {
+                report_failure("function of its own", N, cplx, s ? pffft_internal_short(s) : -1);
+            }
+            for (i = 0; i < (int)(sizeof others / sizeof others[0]); ++i) {
+                /* r: what the request gives without the functions, which
+                   decides whether there is one, and is not changed by it */
+                PFFFT_Setup* r = pffft_internal_new_setup(N, tt, others[i] | PFFFT_BACKEND_NO_SHORT);
+                PFFFT_Setup* d = others[i] == PFFFT_BACKEND_AUTO ? pffft_new_setup(N, tt)
+                                                                 : pffft_internal_new_setup(N, tt, others[i]);
+                if (!d || !r || !same_choice(d, r) || pffft_internal_short(r)
+                    || (pffft_internal_short(d) != 0) != (has && listed && plain_native(r))) {
+                    report_failure("function of its own with other schedules", N, cplx, i);
+                }
+                pffft_destroy_setup(d);
+                pffft_destroy_setup(r);
+            }
+            for (i = 0; i < 4; ++i) { /* the constructors with a split limit (none) and with a CPU (this one) */
+                const int request = backend | (i & 1 ? PFFFT_BACKEND_NO_SHORT : 0);
+                PFFFT_Setup* d = i & 2 ? pffft_internal_new_setup_split(N, tt, request, ~0ull)
+                                       : pffft_internal_new_setup_cpu(N, tt, request, NULL);
+                if (!d || (pffft_internal_short(d) != 0) != (has && listed && !(i & 1))) {
+                    report_failure("function of its own by the other constructors", N, cplx, i);
+                }
+                pffft_destroy_setup(d);
+            }
+            for (mode = 0; s && g && pffft_internal_short(s) && mode < 16; ++mode) {
+                const pffft_direction_t d = mode & 1 ? PFFFT_BACKWARD : PFFFT_FORWARD;
+                const int nf = cplx ? 2 * N : N, in_place = mode & 4;
+                transform_fn fn = mode & 2 ? pffft_transform_ordered : pffft_transform;
+                float* w = mode & 8 ? NULL : work;
+                for (input = 0; input < 4; ++input) {
+                    for (k = 0; k < nf; ++k) {
+                        x[k] = input == 0                ? (float)urand()
+                               : input == 1              ? (k % 3 ? 0.0f : -0.0f)
+                               : input == 2              ? -0.0f
+                               : (k * 7 + mode) % 11 < 2 ? (k % 2 ? INFINITY : -INFINITY)
+                                                         : (float)urand();
+                    }
+                    memcpy(y, x, sizeof(float) * (size_t)nf);
+                    memcpy(z, x, sizeof(float) * (size_t)nf);
+                    fn(s, in_place ? y : x, y, w, d);
+                    fn(g, in_place ? z : x, z, w, d);
+                    for (k = 0; k < nf && canonical_bits(y[k]) == canonical_bits(z[k]); ++k) {}
+                    if (k < nf && strict) {
+                        report_failure("function of its own: other bits than the general code", N, cplx, mode);
+                    }
+                    other_bits += k < nf;
+                    ++compared;
+                }
+            }
+            if (s && g && pffft_internal_short(s)) {
+                g_backend = backend;
+                test_size(N, cplx);
+                g_backend = backend | PFFFT_BACKEND_NO_SHORT;
+                test_size(N, cplx);
+                g_backend = PFFFT_BACKEND_AUTO;
+            }
+            pffft_destroy_setup(s);
+            pffft_destroy_setup(g);
+        }
+    }
+    printf("functions of the shortest lengths: compared %d transforms, %d with other bits than the general code%s\n",
+           compared, other_bits, strict || !compared ? "" : " (a failure with PFFFT_TEST_REQUIRE_SHORT=1)");
+    pffft_aligned_free(x);
+    pffft_aligned_free(y);
+    pffft_aligned_free(z);
+    pffft_aligned_free(work);
 }
 
 /* inputs of the special cases: 0 values of every size, subnormals and
@@ -2154,6 +2326,16 @@ main(int argc, char** argv) {
         printf("FAIL: PFFFT_TEST_REQUIRE_LINES=1, but the build does not have the line-store passes\n");
         return 1;
     }
+    if (t_short_only && !pffft_internal_has_short()) {
+        /* test_direct_short in a build that cannot have them: skipped (77),
+           unless they are required */
+        if (!short_possible() && !short_required()) {
+            printf("functions of the shortest lengths: not with these lanes and plans (skipped)\n");
+            return 77;
+        }
+        printf("FAIL: the build does not have the functions of the shortest lengths\n");
+        return 1;
+    }
     if (t_v3_ri_only && !pffft_internal_v3_available()) {
         /* test_pffft_accuracy_v3ri without the 4-lane FMA transforms (the
            build, a fused baseline, or the CPU): skipped (77) at once,
@@ -2174,6 +2356,12 @@ main(int argc, char** argv) {
         /* test_pffft_accuracy_v3ri: only the [re | im] checks, on the
            instrumented copy that counts the kernels */
         (void)test_v3_ri(max_n);
+        release_twiddles();
+        return finish();
+    }
+    if (t_short_only) {
+        /* test_direct_short: only the functions of the shortest lengths */
+        test_short_lengths();
         release_twiddles();
         return finish();
     }
@@ -2199,6 +2387,8 @@ main(int argc, char** argv) {
     printf("tested %d REAL and %d COMPLEX sizes\n", counts[0], counts[1]);
     printf("worst rel. L2 error in eps*log2(N): forward %.3f, backward %.3f, convolution %.3f (limit %.1f)\n",
            worst_fwd, worst_bwd, worst_conv, TOL_FFT);
+
+    test_short_lengths();
 
     /* the prefetching passes, where the build has them: the same bits */
     counts[0] = counts[1] = 0;

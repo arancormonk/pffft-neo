@@ -471,16 +471,25 @@ FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_dire
 }
 #endif
 
+#if defined(COMPILER_MSVC)
+#define PFFFT_CPLX_INLINE static __forceinline
+#else
+#define PFFFT_CPLX_INLINE static inline __attribute__((always_inline, no_instrument_function)) /* ALWAYS_INLINE */
+#endif
 #define PFFFT_CPLX_ORDERED 0
 #define PFFFT_CPLX_STREAMS 0
+#if defined(PFFFT_SHORT_TU_PART)
+#define PFFFT_CPLX_SCOPE PFFFT_CPLX_INLINE
+#else
 #define PFFFT_CPLX_SCOPE
+#endif
 #define PFFFT_CPLX_FINALIZE   FUNC_CPLX_FINALIZE
 #define PFFFT_CPLX_PREPROCESS FUNC_CPLX_PREPROCESS
 /* pffft_prefetch_tu.c and pffft_lines_tu.c call pffft.c's (the same
    arithmetic); pffft_v3_tu.c compiles its own, with FMA: an unordered
    transform must give the bits of the ordered one, which inlines the
-   ordered finalize and preprocess below */
-#if !defined(PFFFT_VARIANT_TU_PART) || defined(PFFFT_V3_TU_PART)
+   ordered finalize and preprocess below; pffft_short_tu.c inlines them */
+#if !defined(PFFFT_VARIANT_TU_PART) || defined(PFFFT_V3_TU_PART) || defined(PFFFT_SHORT_TU_PART)
 #include "pffft_cplx_impl.h"
 #endif
 #undef PFFFT_CPLX_ORDERED
@@ -492,12 +501,8 @@ FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_dire
    their only caller besides the split transforms, and called out of line
    (as a compiler does once it has two callers) the small ordered backward
    transforms took up to 3% longer */
-#define PFFFT_CPLX_ORDERED 1
-#if defined(COMPILER_MSVC)
-#define PFFFT_CPLX_SCOPE static __forceinline
-#else
-#define PFFFT_CPLX_SCOPE static inline __attribute__((always_inline, no_instrument_function)) /* ALWAYS_INLINE */
-#endif
+#define PFFFT_CPLX_ORDERED    1
+#define PFFFT_CPLX_SCOPE      PFFFT_CPLX_INLINE
 #define PFFFT_CPLX_FINALIZE   pffft_cplx_finalize_ordered
 #define PFFFT_CPLX_PREPROCESS pffft_cplx_preprocess_ordered
 #include "pffft_cplx_impl.h"
@@ -506,9 +511,10 @@ FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_dire
 #undef PFFFT_CPLX_FINALIZE
 #undef PFFFT_CPLX_PREPROCESS
 #undef PFFFT_CPLX_SCOPE
+#undef PFFFT_CPLX_INLINE
 #define PFFFT_CPLX_SCOPE static
 
-#if PFFFT_DEPTH_FIRST
+#if PFFFT_DEPTH_FIRST && !defined(PFFFT_SHORT_TU_PART)
 /* the same for the depth-first transforms, whose passes leave the lanes'
    blocks in four streams */
 #define PFFFT_CPLX_ORDERED    0
@@ -529,7 +535,7 @@ FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_dire
 #undef PFFFT_CPLX_FINALIZE
 #undef PFFFT_CPLX_PREPROCESS
 #endif
-#if PFFFT_SPLIT
+#if PFFFT_SPLIT && !defined(PFFFT_SHORT_TU_PART)
 /* the finalize of the split transforms, whose passes leave the lanes'
    transforms in p blocks */
 #define PFFFT_CPLX_GATHER
@@ -710,6 +716,7 @@ static ALWAYS_INLINE(void) pffft_real_load_ordered(const v4sf* in, v4sf* block, 
 #undef PFFFT_REAL_FINALIZE
 #undef PFFFT_REAL_PREPROCESS
 
+#if !defined(PFFFT_SHORT_TU_PART) /* the transforms' drivers, and what follows */
 /* The steps alternate between the output and the scratch buffer, and the
    buffer of the first one is chosen so that the last one writes the output.
    In place that would make an unordered transform with an even number of
@@ -1492,6 +1499,7 @@ FUNC_ZCONVOLVE_ZP(const SETUP_STRUCT* s, const float* x, const float* hzp, float
 }
 
 #endif /* !PFFFT_VARIANT_TU_PART */
+#endif /* !PFFFT_SHORT_TU_PART */
 #else  /* #if ( SIMD_SZ == 4 )   * !defined(PFFFT_SIMD_DISABLE) */
 
 /* standard routine using scalar floats, without SIMD stuff. */
@@ -1734,6 +1742,7 @@ pffft_zconvolve_zp_nosimd(const SETUP_STRUCT* s, const float* x, const float* hz
 
 #endif /* #if ( SIMD_SZ == 4 )    * !defined(PFFFT_SIMD_DISABLE) */
 
+#if !defined(PFFFT_SHORT_TU_PART)
 #if PFFFT_LINES && !defined(PFFFT_VARIANT_TU_PART)
 /* whether a transform of a setup with PFFFT_SETUP_LN takes the line-store
    passes (pffft_lines_tu.c): where the buffers it writes, the output and
@@ -1803,6 +1812,12 @@ static ALWAYS_INLINE(void) pffft_transform_ordered_body(const SETUP_STRUCT* setu
    with the plain transforms where it returned. */
 static NEVER_INLINE(void) pffft_transform_other(const SETUP_STRUCT* setup, const float* input, float* output,
                                                 float* work, pffft_direction_t direction, int ordered) {
+#if PFFFT_SHORT
+    if (setup->kind & PFFFT_SETUP_SHORT) {
+        pffft_short_transform(setup, input, output, work, direction, ordered);
+        return;
+    }
+#endif
     if (PFFFT_LINES_TAKEN(setup, output, work)) {
         if (ordered) {
             pffft_native_transform_ordered_ln(setup, input, output, work, direction);
@@ -1840,6 +1855,13 @@ FUNC_TRANSFORM_UNORDRD(const SETUP_STRUCT* setup, const float* input, float* out
 #if defined(PFFFT_LINES_TU_PART)
     PFFFT_LINES_SCRATCH(setup, work);
 #endif
+#if PFFFT_SHORT && !PFFFT_WIDE && !defined(PFFFT_VARIANT_TU_PART)
+    /* (with the 8-lane backend the public functions run them) */
+    if (setup->kind & PFFFT_SETUP_SHORT) {
+        pffft_short_transform(setup, input, output, work, direction, 0);
+        return;
+    }
+#endif
 #if SIMD_SZ == 4 && PF_SCHEDULED
     if (setup->df_levels) {
         pffft_transform_scheduled(setup, input, output, (v4sf*)work, direction, 0);
@@ -1864,6 +1886,13 @@ FUNC_TRANSFORM_ORDERED(const SETUP_STRUCT* setup, const float* input, float* out
 #else
 #if defined(PFFFT_LINES_TU_PART)
     PFFFT_LINES_SCRATCH(setup, work);
+#endif
+#if PFFFT_SHORT && !PFFFT_WIDE && !defined(PFFFT_VARIANT_TU_PART)
+    /* (with the 8-lane backend the public functions run them) */
+    if (setup->kind & PFFFT_SETUP_SHORT) {
+        pffft_short_transform(setup, input, output, work, direction, 1);
+        return;
+    }
 #endif
 #if SIMD_SZ == 4 && PF_SCHEDULED
     if (setup->df_levels) {
@@ -2522,5 +2551,7 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
 #undef PF_RI_TAIL_OL
 #undef PF_RI_RUNS
 #undef PFFFT_REAL_ZREORDER
+
+#endif /* !PFFFT_SHORT_TU_PART */
 
 #endif /* PFFFT_PRIV_IMPL_H */

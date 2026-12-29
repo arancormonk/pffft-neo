@@ -151,6 +151,27 @@ static const unsigned long long pffft_lines_finalize_min = (unsigned long long)(
 #define PFFFT_LINES 0
 #endif
 
+/*
+  PFFFT_SHORT: 1 when the library has functions of their own for its
+  shortest 4-lane transforms, in a translation unit of their own,
+  pffft_short_tu.c: with SSE or NEON (four scalar lanes took longer with them
+  at some lengths), the plans and codelets of PFFFT_TERMINAL_RADIX8, in builds
+  that compile that file and define PFFFT_SHORT_TU for it and pffft.c
+  (CMakeLists.txt does both, unless PFFFT_DISABLE_SHORT). A native setup of such a length runs its function if
+  its plan is the one the function follows and it runs breadth first, without
+  prefetching or line stores (pffft_add_short()). It is the general code's
+  arithmetic, so the results have the same bits (but for a NaN's sign and
+  payload); a compiler that contracts across expressions, reorders sums or
+  evaluates scalars in excess precision rounds inlined code otherwise
+  (README.md).
+*/
+#if (SIMD_SZ == 4) && !defined(PFFFT_SIMD_DISABLE) && defined(PFFFT_SHORT_TU) && !defined(PFFFT_DISABLE_SHORT)         \
+    && PFFFT_TERMINAL_RADIX8
+#define PFFFT_SHORT 1
+#else
+#define PFFFT_SHORT 0
+#endif
+
 /* PFFFT_LINES_HOOKS: the counters of the line-store transforms for the
    tests (PFFFT_TEST_HOOKS, defined only for the instrumented library that
    tests/CMakeLists.txt builds); PF_LINES_COUNT(c) counts c there and is
@@ -176,9 +197,21 @@ void pffft_ri_count(int counter);
 
 /* the translation units that compile the transforms again, with other
    passes or another instruction set, under their own names:
-   pffft_prefetch_tu.c, pffft_lines_tu.c and pffft_v3_tu.c */
-#if defined(PFFFT_PREFETCH_TU_PART) || defined(PFFFT_LINES_TU_PART) || defined(PFFFT_V3_TU_PART)
+   pffft_prefetch_tu.c, pffft_lines_tu.c and pffft_v3_tu.c; and the one that
+   compiles their steps again, pffft_short_tu.c */
+#if defined(PFFFT_PREFETCH_TU_PART) || defined(PFFFT_LINES_TU_PART) || defined(PFFFT_V3_TU_PART)                       \
+    || defined(PFFFT_SHORT_TU_PART)
 #define PFFFT_VARIANT_TU_PART 1
+#endif
+
+/* pffft_short_tu.c */
+#if PFFFT_SHORT
+/* the number of the function for a native breadth-first setup, by its length
+   and plan, or 0 */
+int pffft_short_number(const PFFFT_Setup* setup);
+/* a transform of a setup with PFFFT_SETUP_SHORT */
+void pffft_short_transform(const PFFFT_Setup* setup, const float* input, float* output, const float* work,
+                           pffft_direction_t direction, int ordered);
 #endif
 
 #if defined(PFFFT_WIDE_TU_PART)
@@ -373,7 +406,34 @@ pffft_v3_transform_ordered(const PFFFT_Setup* setup, const float* input, float* 
 #endif
 #endif /* PFFFT_V3_BUILT */
 
-#else /* PFFFT_WIDE_TU_PART, PFFFT_PREFETCH_TU_PART, PFFFT_LINES_TU_PART, PFFFT_V3_TU_PART */
+#elif defined(PFFFT_SHORT_TU_PART)
+/*
+  pffft_short_tu.c: the codelets, finalize and preprocess of the native
+  4-lane implementation, for that file's functions to inline. The drivers,
+  setups and spectral operations are not compiled there.
+*/
+#if PFFFT_SHORT
+#define SETUP_STRUCT             PFFFT_Setup
+#define FUNC_CPLX_FINALIZE       pffft_cplx_finalize
+#define FUNC_CPLX_PREPROCESS     pffft_cplx_preprocess
+#define FUNC_REAL_PREPROCESS_4X4 pffft_real_preprocess_4x4
+#define FUNC_REAL_PREPROCESS     pffft_real_preprocess
+#define FUNC_REAL_FINALIZE_4X4   pffft_real_finalize_4x4
+#define FUNC_REAL_FINALIZE       pffft_real_finalize
+/* what the general code calls is inlined here, with every count a constant:
+   the calls go, and the compiler can unroll the short loops. Without
+   optimization it stays a function, as every inlined copy would keep stack
+   space of its own. */
+#undef NEVER_INLINE
+#if defined(__OPTIMIZE__) || (defined(_MSC_VER) && !defined(__clang__))
+#define NEVER_INLINE(return_type) ALWAYS_INLINE(return_type)
+#else
+#define NEVER_INLINE(return_type) inline return_type
+#endif
+#include "pffft_priv_impl.h"
+#endif /* PFFFT_SHORT */
+
+#else /* PFFFT_WIDE_TU_PART, PFFFT_PREFETCH_TU_PART, PFFFT_LINES_TU_PART, PFFFT_V3_TU_PART, PFFFT_SHORT_TU_PART */
 
 /* have code comparable with this definition */
 #define SETUP_STRUCT PFFFT_Setup
@@ -577,7 +637,7 @@ pffft_backend_schedule(int backend) {
 #define PFFFT_BACKEND_MODIFIERS                                                                                        \
     (PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_PREFETCH | PFFFT_BACKEND_NO_PREFETCH      \
      | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_LINES | PFFFT_BACKEND_NO_LINES | PFFFT_BACKEND_V3  \
-     | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_RI | PFFFT_BACKEND_NO_RI)
+     | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_RI | PFFFT_BACKEND_NO_RI | PFFFT_BACKEND_NO_SHORT)
 
 /* the request of the PFFFT_BACKEND_RI flags: 1 forced on, -1 off, 0 as
    pffft_new_setup() picks it; -2 for both (NULL). PFFFT_BACKEND_RI asks for
@@ -705,6 +765,16 @@ pffft_internal_line_stores(const PFFFT_Setup* setup) {
 int
 pffft_internal_has_line_stores(void) {
     return PFFFT_LINES;
+}
+
+int
+pffft_internal_short(const PFFFT_Setup* setup) {
+    return (setup->kind & PFFFT_SETUP_SHORT) / PFFFT_SETUP_SHORT_1;
+}
+
+int
+pffft_internal_has_short(void) {
+    return PFFFT_SHORT;
 }
 
 #if PFFFT_LINES_HOOKS
@@ -1499,6 +1569,12 @@ pffft_transform(const PFFFT_Setup* setup, const float* input, float* output, flo
        hint, GCC compiled the native path with another prologue, and
        transforms of 16 to 64 points took 2 to 7% longer on Zen 3) */
     if (PFFFT_UNLIKELY(setup->kind != PFFFT_SETUP_KIND_NATIVE)) {
+#if PFFFT_SHORT
+        if (setup->kind & PFFFT_SETUP_SHORT) {
+            pffft_short_transform(setup, input, output, work, direction, 0);
+            return;
+        }
+#endif
         if (setup->kind == PFFFT_SETUP_KIND_W8) {
             pffft_w8_transform(setup, input, output, work, direction);
 #if PFFFT_V3
@@ -1513,6 +1589,12 @@ pffft_transform(const PFFFT_Setup* setup, const float* input, float* output, flo
     }
 #elif PFFFT_V3
     if (PFFFT_UNLIKELY(setup->kind != PFFFT_SETUP_KIND_NATIVE)) {
+#if PFFFT_SHORT
+        if (setup->kind & PFFFT_SETUP_SHORT) {
+            pffft_short_transform(setup, input, output, work, direction, 0);
+            return;
+        }
+#endif
         if (setup->kind == PFFFT_SETUP_KIND_W8) {
             pffft_w8_transform(setup, input, output, work, direction);
         } else {
@@ -1522,8 +1604,14 @@ pffft_transform(const PFFFT_Setup* setup, const float* input, float* output, flo
         pffft_native_transform(setup, input, output, work, direction);
     }
 #else
-    if (setup->kind == PFFFT_SETUP_KIND_W8) {
-        pffft_w8_transform(setup, input, output, work, direction);
+    if (PFFFT_UNLIKELY(setup->kind != PFFFT_SETUP_KIND_NATIVE)) {
+#if PFFFT_SHORT
+        if (setup->kind & PFFFT_SETUP_SHORT) {
+            pffft_short_transform(setup, input, output, work, direction, 0);
+            return;
+        }
+#endif
+        pffft_w8_transform(setup, input, output, work, direction); /* PFFFT_SETUP_KIND_W8 */
     } else {
         pffft_native_transform(setup, input, output, work, direction);
     }
@@ -1539,6 +1627,12 @@ pffft_transform_ordered(const PFFFT_Setup* setup, const float* input, float* out
        hint, GCC compiled the native path with another prologue, and
        transforms of 16 to 64 points took 2 to 7% longer on Zen 3) */
     if (PFFFT_UNLIKELY(setup->kind != PFFFT_SETUP_KIND_NATIVE)) {
+#if PFFFT_SHORT
+        if (setup->kind & PFFFT_SETUP_SHORT) {
+            pffft_short_transform(setup, input, output, work, direction, 1);
+            return;
+        }
+#endif
         if (setup->kind == PFFFT_SETUP_KIND_W8) {
             pffft_w8_transform_ordered(setup, input, output, work, direction);
 #if PFFFT_V3
@@ -1553,6 +1647,12 @@ pffft_transform_ordered(const PFFFT_Setup* setup, const float* input, float* out
     }
 #elif PFFFT_V3
     if (PFFFT_UNLIKELY(setup->kind != PFFFT_SETUP_KIND_NATIVE)) {
+#if PFFFT_SHORT
+        if (setup->kind & PFFFT_SETUP_SHORT) {
+            pffft_short_transform(setup, input, output, work, direction, 1);
+            return;
+        }
+#endif
         if (setup->kind == PFFFT_SETUP_KIND_W8) {
             pffft_w8_transform_ordered(setup, input, output, work, direction);
         } else {
@@ -1562,8 +1662,14 @@ pffft_transform_ordered(const PFFFT_Setup* setup, const float* input, float* out
         pffft_native_transform_ordered(setup, input, output, work, direction);
     }
 #else
-    if (setup->kind == PFFFT_SETUP_KIND_W8) {
-        pffft_w8_transform_ordered(setup, input, output, work, direction);
+    if (PFFFT_UNLIKELY(setup->kind != PFFFT_SETUP_KIND_NATIVE)) {
+#if PFFFT_SHORT
+        if (setup->kind & PFFFT_SETUP_SHORT) {
+            pffft_short_transform(setup, input, output, work, direction, 1);
+            return;
+        }
+#endif
+        pffft_w8_transform_ordered(setup, input, output, work, direction); /* PFFFT_SETUP_KIND_W8 */
     } else {
         pffft_native_transform_ordered(setup, input, output, work, direction);
     }
@@ -1712,16 +1818,32 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
 
 #endif /* PFFFT_WIDE */
 
+/* s, a new setup or NULL, with the number of the function that its length
+   has of its own (PFFFT_SHORT), if it is a native breadth-first one without
+   prefetching or line stores: the general code whose steps the function
+   takes */
+static PFFFT_Setup*
+pffft_add_short(PFFFT_Setup* s, int backend) {
+#if PFFFT_SHORT
+    if (s && s->kind == PFFFT_SETUP_KIND_NATIVE && s->df_levels == 0 && !(backend & PFFFT_BACKEND_NO_SHORT)) {
+        s->kind |= pffft_short_number(s) * PFFFT_SETUP_SHORT_1;
+    }
+#else
+    (void)backend;
+#endif
+    return s;
+}
+
 PFFFT_Setup*
 pffft_internal_new_setup(int N, pffft_transform_t transform, int backend) {
     const pffft_split_limit cpu = {0, 0};
-    return pffft_new_setup_with(N, transform, backend, &cpu, NULL);
+    return pffft_add_short(pffft_new_setup_with(N, transform, backend, &cpu, NULL), backend);
 }
 
 PFFFT_Setup*
 pffft_internal_new_setup_cpu(int N, pffft_transform_t transform, int backend, const void* cpu) {
     const pffft_split_limit limit = {0, 0};
-    return pffft_new_setup_with(N, transform, backend, &limit, cpu);
+    return pffft_add_short(pffft_new_setup_with(N, transform, backend, &limit, cpu), backend);
 }
 
 PFFFT_Setup*
@@ -1729,7 +1851,7 @@ pffft_internal_new_setup_split(int N, pffft_transform_t transform, int backend, 
     pffft_split_limit limit;
     limit.given = 1;
     limit.max_bytes = max_bytes;
-    return pffft_new_setup_with(N, transform, backend, &limit, NULL);
+    return pffft_add_short(pffft_new_setup_with(N, transform, backend, &limit, NULL), backend);
 }
 
 PFFFT_Setup*

@@ -491,6 +491,81 @@ test_setup_evaluations(void) {
     return fails;
 }
 
+#if PFFFT_SHORT
+/* The setups of the shortest lengths run their functions in every mode, with
+   and without a work buffer, not the general code, whose results would be
+   the same: the functions do not read the plan, so without its passes (and
+   without its length, by which the general code goes too) such a setup gives
+   what it gave before. */
+static int
+test_short_runs(void) {
+    static const int lengths[][2] = {{16, 1}, {32, 1}, {48, 1}, {64, 1}, {32, 0}, {64, 0}, {96, 0}, {128, 0}, {256, 0}};
+    float *x = t_alloc(256), *y = t_alloc(256), *z = t_alloc(256), *work = t_alloc(256);
+    int fails = T_CHECK(x && y && z && work), i, mode;
+    for (i = 0; !fails && i < (int)(sizeof(lengths) / sizeof(lengths[0])); ++i) {
+        const int N = lengths[i][0], cplx = lengths[i][1], len = cplx ? 2 * N : N;
+        PFFFT_Setup* s = pffft_internal_new_setup(N, cplx ? PFFFT_COMPLEX : PFFFT_REAL,
+                                                  PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_NO_PREFETCH
+                                                      | PFFFT_BACKEND_NO_LINES | PFFFT_BACKEND_BREADTH_FIRST);
+        if (s && s->ifac[1] == 2 && s->ifac[2] == 3 && !cplx) {
+            /* (real 96 is 3, 8 with a lower PFFFT_REAL_RADIX6_MAX_BYTES) */
+            fails += T_CHECK(N == 96 && 4ull * 96 > (unsigned long long)(PFFFT_REAL_RADIX6_MAX_BYTES)
+                             && pffft_internal_short(s) == 0);
+            pffft_destroy_setup(s);
+            continue;
+        }
+        fails += T_CHECK(s && pffft_internal_short(s) == i + 1);
+        if (s) {
+            /* a function is for its plan alone: not for one with another
+               first or last factor, one pass less or one more */
+            const int passes = s->ifac[1], first = s->ifac[2], last = s->ifac[1 + passes];
+            fails += T_CHECK(pffft_short_number(s) == i + 1);
+            s->ifac[2] = first == 3 ? 4 : 3;
+            fails += T_CHECK(pffft_short_number(s) == 0);
+            s->ifac[2] = first;
+            s->ifac[1 + passes] = last == 5 ? 4 : 5;
+            fails += T_CHECK(pffft_short_number(s) == 0);
+            s->ifac[1 + passes] = last;
+            s->ifac[1] = passes - 1;
+            fails += T_CHECK(pffft_short_number(s) == 0);
+            s->ifac[1] = passes + 1;
+            s->ifac[2 + passes] = 2;
+            fails += T_CHECK(pffft_short_number(s) == 0);
+            s->ifac[2 + passes] = 0;
+            s->ifac[1] = passes;
+        }
+        for (mode = 0; s && mode < 16; ++mode) {
+            const pffft_direction_t d = mode & 1 ? PFFFT_BACKWARD : PFFFT_FORWARD;
+            void (*fn)(const PFFFT_Setup*, const float*, float*, float*, pffft_direction_t) =
+                mode & 2 ? pffft_transform_ordered : pffft_transform;
+            float* w = mode & 8 ? NULL : work;
+            const int passes = s->ifac[1], ncvec = s->Ncvec;
+            int same;
+            t_fill(x, len);
+            memcpy(y, x, (size_t)len * sizeof(float));
+            memcpy(z, x, (size_t)len * sizeof(float));
+            fn(s, mode & 4 ? y : x, y, w, d);
+            s->ifac[1] = 0;
+            s->Ncvec = 0;
+            fn(s, mode & 4 ? z : x, z, w, d);
+            s->ifac[1] = passes;
+            s->Ncvec = ncvec;
+            same = memcmp(y, z, (size_t)len * sizeof(float)) == 0;
+            if (!same) {
+                printf("  (%s N = %d, mode %d: not the function of its own)\n", cplx ? "complex" : "real", N, mode);
+            }
+            fails += T_CHECK(same);
+        }
+        pffft_destroy_setup(s);
+    }
+    pffft_aligned_free(x);
+    pffft_aligned_free(y);
+    pffft_aligned_free(z);
+    pffft_aligned_free(work);
+    return fails;
+}
+#endif
+
 /* the public API, each backend */
 #define T_SETUP             PFFFT_Setup
 #define T_DESTROY           pffft_destroy_setup
@@ -761,6 +836,9 @@ main(int argc, char** argv) {
     }
     fails += test_setup_twiddles() + test_setup_evaluations();
     fails += test_public_round_trip();
+#if PFFFT_SHORT
+    fails += test_short_runs();
+#endif
 #if defined(PFFFT_WIDE) && PFFFT_WIDE
     fails += test_public_inplace_misaligned();
 #endif

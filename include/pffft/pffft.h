@@ -153,7 +153,8 @@ PFFFT_EXPORT void pffft_destroy_setup(PFFFT_Setup*);
      be used instead (this is probably the best strategy for small
      FFTs, say for N < 16384). Threads usually have a small stack, that
      there's no sufficient amount of memory, usually leading to a crash!
-     Use the heap with pffft_aligned_malloc() in this case.
+     Use the heap with pffft_aligned_malloc() in this case. (Transforms of
+     up to 256 points may take some KiB of stack with 'work' too.)
 
      For a real forward transform (PFFFT_REAL | PFFFT_FORWARD) with real
      input with input(=transformation) length N, the output array is

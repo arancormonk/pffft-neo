@@ -263,12 +263,16 @@ main(void) {
     enum {
         NATIVE = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3,
         NATIVE_BF = NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_PREFETCH,
+        /* a length with functions of its own (pffft_short_tu.c) */
+        SHORT = NATIVE_BF | PFFFT_BACKEND_NO_LINES,
         V3 = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3
     };
 
     static const t_case cases[] = {
-        {"native real 128", 128, PFFFT_REAL, NATIVE_BF, 1},
-        {"native complex 64", 64, PFFFT_COMPLEX, NATIVE_BF, 1},
+        {"native real 128", 128, PFFFT_REAL, NATIVE_BF | PFFFT_BACKEND_NO_SHORT, 1},
+        {"native complex 64", 64, PFFFT_COMPLEX, NATIVE_BF | PFFFT_BACKEND_NO_SHORT, 1},
+        {"native real 128, its own functions", 128, PFFFT_REAL, SHORT, 1},
+        {"native complex 64, its own functions", 64, PFFFT_COMPLEX, SHORT, 1},
         {"native real 512 split", 512, PFFFT_REAL, NATIVE | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_PREFETCH, 0},
         {"native complex 2048 split", 2048, PFFFT_COMPLEX, NATIVE | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_PREFETCH, 0},
         {"native complex 1024 depth first", 1024, PFFFT_COMPLEX,
@@ -343,6 +347,11 @@ main(void) {
                        && pffft_setup_simd_size(s) == 4)) {
             printf("FAIL: %s: 4-lane FMA transforms %d, prefetching %d, not the code asked for\n", cases[i].label,
                    pffft_internal_v3_passes(s), pffft_internal_prefetch_passes(s));
+            ++g_fails;
+        }
+        if ((pffft_internal_short(s) != 0) != (cases[i].backend == SHORT && pffft_internal_has_short())) {
+            printf("FAIL: %s: function of its own %d, not the code asked for\n", cases[i].label,
+                   pffft_internal_short(s));
             ++g_fails;
         }
         check_setup(s, cases[i].label, cases[i].spectral);

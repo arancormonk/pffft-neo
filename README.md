@@ -361,6 +361,32 @@ below 16 KiB per array it took 3.8 to 3.9% less time than the SSE code on the
 Xeon, on a Ryzen 9 5950X it took 9 to 10% longer than the 4-lane FMA transforms,
 and it would add at least 51 KB of code to x86-64 Release builds.
 
+In builds with SSE or NEON the shortest 4-lane transforms, of 16, 32, 48 and 64
+complex and of 32, 64, 96, 128 and 256 real points, have a function of their own
+for each direction (`src/pffft_short_tu.c`). It takes the steps of the general
+code, inlined and with the counts of their loops as constants, and gives the
+same bits, but for the sign and payload of a NaN. Only a compiler that contracts
+multiplications and additions across expressions (`-ffp-contract=fast`, and GCC
+in its gnu dialects, on targets with fused ones), that reorders sums
+(`-ffast-math`, `-fassociative-math`), or that evaluates scalars in excess
+precision (x87), rounds inlined code otherwise than the general code, in the
+last bits. A setup of such a length
+runs its function if it is a native one (neither 8 lanes nor the 4-lane FMA
+transforms, which most CPUs with AVX2 and FMA take from 512 bytes per array on:
+complex 64, real 128), has the plan that the function follows, and runs breadth
+first, without prefetching or line stores. With the default limits of
+`src/pffft_pass_config.h` every native setup of these lengths does;
+`PFFFT_TERMINAL_RADIX8=0`, for one, leaves the functions out, and
+`PFFFT_REAL_RADIX6_MAX_BYTES` below 384 gives real 96 another plan. On a Ryzen
+9 5950X they took 24 to 37% off the SSE code at complex 16 to 48 and 27 to 41%
+at real 32 to 96, 16 to 32% at the longer ones (means over the eight modes; GCC
+16, Clang 23), on the Cortex-A53 of a Raspberry Pi 3B 22 to 39% and 11 to 14%.
+With four scalar lanes they took longer at some lengths, so such builds do not
+have them. They are 37 to 63 KB of code at `-O3`;
+`-DPFFFT_DISABLE_SHORT=ON` leaves them out. A project that compiles `pffft.c`
+itself gets them with `src/pffft_short_tu.c`, compiled with the same flags, and
+`PFFFT_SHORT_TU` defined for both.
+
 Large real transforms, and with 4 lanes complex ones whose plan the
 depth-first schedule does not take (lengths with a factor 5, or with 3s that
 do not form the last radix-6 pass), are split (`PFFFT_SPLIT` in

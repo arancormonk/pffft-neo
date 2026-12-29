@@ -1843,8 +1843,8 @@ test_v3_setup(void) {
 #endif
         /* the references breadth first, whatever the build's thresholds:
            the schedule the others match in every bit, or forward */
-        forced[0] =
-            pffft_internal_new_setup(N, t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_BREADTH_FIRST);
+        forced[0] = pffft_internal_new_setup(
+            N, t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SHORT);
         forced[1] =
             pffft_internal_new_setup(N, t, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3 | PFFFT_BACKEND_BREADTH_FIRST);
         check(forced[0] && !pffft_internal_v3_passes(forced[0]) && !pffft_internal_depth_first_levels(forced[0])
@@ -1874,7 +1874,9 @@ test_v3_setup(void) {
            depth-first levels, whose backward bits are their own), with
            only the arithmetic forced; the twins differ in every mode */
         for (j = 0; j < (int)(sizeof requests / sizeof requests[0]); ++j) {
-            const int request = requests[j];
+            /* (the general code: the functions of the shortest lengths are
+               compared with it in test_pffft_accuracy) */
+            const int request = requests[j] | PFFFT_BACKEND_NO_SHORT;
             const int automatic = (request & 0xff) == PFFFT_BACKEND_AUTO;
             /* the twins of an automatic request: the 4-lane setups it makes */
             const int twin_request =
@@ -3333,6 +3335,33 @@ test_alignment(void) {
     printf("alignment: %d cases\n", alignment_cases);
 }
 
+static void
+test_alignment_short(void) {
+    /* the native setups to 256 points: those of the shortest lengths run
+       functions of their own (PFFFT_SHORT), the others the general code */
+    const int before = alignment_cases, backend = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3
+                                                  | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_PREFETCH
+                                                  | PFFFT_BACKEND_NO_LINES;
+    int n, cplx, own = 0;
+    for (cplx = 0; cplx < 2; ++cplx) {
+        const pffft_transform_t t = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
+        for (n = 1; n <= 256; ++n) {
+            if (pffft_is_valid_size(n, t) && pffft_simd_size() == 4) {
+                PFFFT_Setup* s = pffft_internal_new_setup(n, t, backend);
+                own += s && pffft_internal_short(s);
+                pffft_destroy_setup(s);
+                test_alignment_size(n, t, backend);
+            }
+        }
+    }
+    printf("alignment, shortest 4-lane setups: %d cases, %d setups with functions of their own\n",
+           alignment_cases - before, own);
+    if (pffft_internal_has_short() && own == 0) {
+        ++failures;
+        printf("FAIL: no setup has functions of its own\n");
+    }
+}
+
 /* split 4-lane setups (native lanes: SSE, NEON, four scalar lanes), one
    level (forced) and two (split limit 0): real 2048 (4, 4, 4, 8) and 3840
    (4, 4, 4, 3, 5), complex 576 (3, 3, 4, 4) and 1920 (5, 4, 4, 6): each
@@ -3646,6 +3675,7 @@ main(int argc, char** argv) {
     }
     test_alignment_native();
     if (pffft_simd_size() == 4) {
+        test_alignment_short();
         test_alignment_native_split();
     }
 #ifdef PFFFT_TEST_THREADS

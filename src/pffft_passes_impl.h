@@ -2043,6 +2043,7 @@ static NEVER_INLINE(void) radb6_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
 } /* radb6 */
 #endif /* PFFFT_TERMINAL_RADIX8 */
 
+#if !defined(PFFFT_SHORT_TU_PART) /* the functions of pffft_short_tu.c call the passes themselves */
 static NEVER_INLINE(v4sf*)
     rfftf1_ps(int n, const v4sf* input_readonly, v4sf* work1, v4sf* work2, const float* wa, const int* ifac) {
     v4sf* in = (v4sf*)input_readonly;
@@ -2161,12 +2162,13 @@ static NEVER_INLINE(v4sf*)
     }
     return in; /* this is in fact the output .. */
 }
+#endif /* !PFFFT_SHORT_TU_PART */
 
 #ifndef IFAC_MAX_SIZE
 #define IFAC_MAX_SIZE 25 /* max number of integer factors for the decomposition, +2 */
 #endif
 
-#if PFFFT_SPLIT && (SIMD_SZ == 4)
+#if PFFFT_SPLIT && (SIMD_SZ == 4) && !defined(PFFFT_SHORT_TU_PART)
 /*
   Split transforms (PFFFT_SPLIT, pffft_pass_config.h).
 
@@ -3647,6 +3649,7 @@ PF_PASS_NAME(ri_pass_check)(int ip, int l1, int form, const float* in, float* ri
 #endif
 #endif /* PF_V3_RI */
 
+#if !defined(PFFFT_SHORT_TU_PART)
 /* the passes of cfftf1_ps from factor index k1 on, l1 and iw as cfftf1_ps
    has them there; 'in' holds the data and 'out' is the other buffer. With
    'interleave' set, the last pass stores interleaved into il_out when it
@@ -4243,6 +4246,7 @@ cfftb1_df_ps(int n, v4sf* x, v4sf* out, v4sf* tmp, const float* wa, const int* i
     passb4_dit_ol_ps(idot, x, out, &wa[0], &wa[idot], &wa[2 * idot]);
 }
 #endif /* PFFFT_DEPTH_FIRST */
+#endif /* !PFFFT_SHORT_TU_PART */
 
 #undef PF_INTERLEAVE2_ST
 #undef PF_UNINTERLEAVE2_ST

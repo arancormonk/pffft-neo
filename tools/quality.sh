@@ -12,7 +12,8 @@ actionlint .github/workflows/*.yml
 
 cmake --preset quality
 cmake --build build/quality --parallel 4
-ctest --parallel 4 --test-dir build/quality --output-on-failure --no-tests=error
+# (an SSE or NEON build has the functions of the shortest transforms)
+PFFFT_TEST_REQUIRE_SHORT=1 ctest --parallel 4 --test-dir build/quality --output-on-failure --no-tests=error
 cmake -S tests/consumer -B build/consumer -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build/consumer --parallel 4
 ctest --test-dir build/consumer --output-on-failure --no-tests=error
@@ -156,8 +157,8 @@ if [[ $(uname -m) == x86_64 ]]; then
       -DCMAKE_C_COMPILER=$compiler -DCMAKE_C_FLAGS=-march=x86-64-v3 > /dev/null
     cmake --build build/direct-source --parallel 4 > /dev/null
     if [[ $fused_cpu == 1 ]]; then
-      PFFFT_TEST_REQUIRE_V3=1 ctest --test-dir build/direct-source -R '^test_direct_(float|v3ri)$' \
-        --output-on-failure --no-tests=error
+      PFFFT_TEST_REQUIRE_V3=1 PFFFT_TEST_REQUIRE_SHORT=1 ctest --test-dir build/direct-source \
+        -R '^test_direct_(float|v3ri|short|short_gnu)$' --output-on-failure --no-tests=error
       PFFFT_TEST_REQUIRE_V3=1 build/direct-source/test_direct_wide --emulated | tail -1
     fi
   done

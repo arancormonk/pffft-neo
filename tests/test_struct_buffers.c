@@ -441,7 +441,9 @@ require_env(const char* name) {
 #endif
 }
 
-enum { SCHED_NONE, SCHED_SPLIT, SCHED_DEPTH_FIRST, SCHED_PREFETCH };
+/* SCHED_SHORT: breadth first as SCHED_NONE, by the functions that the length
+   has of its own */
+enum { SCHED_NONE, SCHED_SHORT, SCHED_SPLIT, SCHED_DEPTH_FIRST, SCHED_PREFETCH };
 
 typedef struct {
     const char* label;
@@ -491,6 +493,10 @@ case_setup(const t_case* c, int* w8_missing, int* v3_missing) {
                    pffft_internal_prefetch_passes(s), want_split, want_df, want_pf);
             ++g_fails;
         }
+        if ((pffft_internal_short(s) != 0) != (c->schedule == SCHED_SHORT && pffft_internal_has_short())) {
+            printf("FAIL: %s: function of its own %d, not the code asked for\n", c->label, pffft_internal_short(s));
+            ++g_fails;
+        }
     }
     return s;
 }
@@ -500,7 +506,9 @@ main(void) {
     /* the native cases with the native code (PFFFT_BACKEND_NO_V3), which
        this test compiles together with the caller; the 4-lane FMA
        transforms are in their own translation unit (pffft_v3_tu.c), and
-       have cases of their own */
+       have cases of their own, as have the functions of the shortest
+       lengths (pffft_short_tu.c; the general code of these lengths:
+       PFFFT_BACKEND_NO_SHORT) */
     enum {
         NATIVE = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3,
         NATIVE_BF = NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_PREFETCH,
@@ -508,8 +516,10 @@ main(void) {
     };
 
     static const t_case cases[] = {
-        {"native real 128", 128, PFFFT_REAL, NATIVE_BF, SCHED_NONE},
-        {"native complex 64", 64, PFFFT_COMPLEX, NATIVE_BF, SCHED_NONE},
+        {"native real 128", 128, PFFFT_REAL, NATIVE_BF | PFFFT_BACKEND_NO_SHORT, SCHED_NONE},
+        {"native complex 64", 64, PFFFT_COMPLEX, NATIVE_BF | PFFFT_BACKEND_NO_SHORT, SCHED_NONE},
+        {"native real 128, its own functions", 128, PFFFT_REAL, NATIVE_BF | PFFFT_BACKEND_NO_LINES, SCHED_SHORT},
+        {"native complex 64, its own functions", 64, PFFFT_COMPLEX, NATIVE_BF | PFFFT_BACKEND_NO_LINES, SCHED_SHORT},
         {"native real 512", 512, PFFFT_REAL, NATIVE_BF, SCHED_NONE},
         {"native complex 2048", 2048, PFFFT_COMPLEX, NATIVE_BF, SCHED_NONE},
         {"native real 512 split", 512, PFFFT_REAL, NATIVE | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_PREFETCH,

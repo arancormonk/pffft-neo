@@ -55,6 +55,11 @@ option(
     OFF
 )
 option(
+    PFFFT_DISABLE_SHORT
+    "Leave out the functions that the shortest 4-lane transforms have of their own"
+    OFF
+)
+option(
     PFFFT_DISABLE_ARM_CPU_PROBE
     "Leave out the Arm CPU identification of Linux AArch64 builds"
     OFF
@@ -153,6 +158,9 @@ if(PFFFT_DISABLE_LINE_STORES)
 endif()
 if(PFFFT_DISABLE_V3)
     target_compile_definitions(PFFFT PRIVATE PFFFT_DISABLE_V3=1)
+endif()
+if(PFFFT_DISABLE_SHORT)
+    target_compile_definitions(PFFFT PRIVATE PFFFT_DISABLE_SHORT=1)
 endif()
 if(PFFFT_DISABLE_FMA)
     target_compile_definitions(PFFFT PRIVATE PFFFT_DISABLE_FMA=1)
@@ -403,6 +411,25 @@ if(PFFFT_USE_SIMD AND PFFFT_ENABLE_WIDE_DISPATCH AND NOT PFFFT_DISABLE_PREFETCH)
     target_sources(PFFFT PRIVATE $<TARGET_OBJECTS:pffft_prefetch_object>)
 endif()
 
+# The functions of the shortest 4-lane transforms (src/pffft_short_tu.c), for a
+# target that compiles pffft.c with PFFFT's definitions: a source like any
+# other, with the target's options, but a file of its own in unity builds too.
+# The sources decide whether they have them (PFFFT_SHORT, src/pffft_impl.h).
+set(pffft_short_source "${CMAKE_CURRENT_SOURCE_DIR}/src/pffft_short_tu.c")
+function(pffft_add_short_source target)
+    if(NOT PFFFT_DISABLE_SHORT)
+        target_sources(${target} PRIVATE "${pffft_short_source}")
+        set_source_files_properties(
+            "${pffft_short_source}"
+            PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
+        )
+    endif()
+endfunction()
+if(NOT PFFFT_DISABLE_SHORT)
+    target_compile_definitions(PFFFT PRIVATE PFFFT_SHORT_TU=1)
+endif()
+pffft_add_short_source(PFFFT)
+
 # The transforms with whole-line stores for Cortex-A53 systems, in a
 # translation unit of their own (src/pffft_lines_tu.c), as the prefetching
 # ones, also in unity builds. Built for GCC and Clang with a SIMD backend
@@ -498,8 +525,10 @@ endif()
 # The library's objects besides pffft.c, for the tests that compile
 # pffft.c's implementation themselves (tests/CMakeLists.txt,
 # pffft_struct_buffers_test()): the prefetching, line-store and 4-lane FMA
-# transforms and MSVC's 8-lane backend.
+# transforms and MSVC's 8-lane backend; and the source of the functions of the
+# shortest transforms.
 function(pffft_link_backend_objects target)
+    pffft_add_short_source(${target})
     foreach(
         object
         IN

@@ -45,6 +45,11 @@
    kernel in its schedule, in some direction (pffft_internal_v3_ri_kernels()):
    the drivers take that pass out of their loop for it, decided once here */
 #define PFFFT_SETUP_RI_LAST     0x2000
+/* added to PFFFT_SETUP_KIND_NATIVE in 'kind' (PFFFT_SHORT), never with
+   another bit: the number, from 1, of the length's own function in the table
+   of pffft_short_tu.c, times PFFFT_SETUP_SHORT_1 */
+#define PFFFT_SETUP_SHORT_1     0x4000
+#define PFFFT_SETUP_SHORT       0x3C000
 
 /* PFFFT_DEPTH_FIRST (pffft_pass_config.h) for a new complex setup. The
    backends' setup functions get PFFFT_DF_AUTO only for a buffer that
@@ -69,9 +74,9 @@
   ifac       the decomposition of N into small integers: N, number of
              factors, factors (admitted values: 2, 3, 4, 5, 6 or 8)
   kind       PFFFT_SETUP_KIND_*: which backend created the setup; a
-             native setup may add PFFFT_SETUP_PF or PFFFT_SETUP_V3 (W8
-             setups never do, so kind == PFFFT_SETUP_KIND_W8 tells the
-             backend)
+             native setup may add PFFFT_SETUP_PF, PFFFT_SETUP_V3 or a number
+             in PFFFT_SETUP_SHORT (W8 setups never do, so kind ==
+             PFFFT_SETUP_KIND_W8 tells the backend)
   data       allocated room for twiddle coefs
   e          points into 'data', N/4*3 elements
   twiddle    points into 'data', N/4 elements

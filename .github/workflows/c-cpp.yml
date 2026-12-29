@@ -43,6 +43,7 @@ jobs:
           # copy and their assertions
           PFFFT_TEST_REQUIRE_WIDE: "1"
           PFFFT_TEST_REQUIRE_V3: "1"
+          PFFFT_TEST_REQUIRE_SHORT: "1"
 
   fft:
     name: ${{ matrix.name }}
@@ -58,18 +59,19 @@ jobs:
           - {name: GCC x64 without a processor name, os: ubuntu-24.04, args: "-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_C_FLAGS=-march=x86-64", wide: "1", isa: "1", v3: "1"}
           - {name: GCC x86-64-v3, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64-v3", wide: "1", v3: "1", fused_baseline: "1"}
           - {name: Clang x64 unfused, os: ubuntu-24.04, args: "-DCMAKE_C_COMPILER=clang -DPFFFT_DISABLE_FMA=ON", wide: "1", isa: "1"}
-          - {name: Scalar, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DPFFFT_USE_SCALAR_VECT=OFF", isa: "1"}
-          - {name: Four scalar lanes, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF", isa: "1"}
-          - {name: Four scalar lanes Debug, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF", config: Debug}
-          - {name: Scalar Debug, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DPFFFT_USE_SCALAR_VECT=OFF", config: Debug}
+          - {name: Scalar, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DPFFFT_USE_SCALAR_VECT=OFF", isa: "1", short: "0"}
+          - {name: Four scalar lanes, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF", isa: "1", short: "0"}
+          - {name: Four scalar lanes Debug, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF", config: Debug, short: "0"}
+          - {name: Scalar Debug, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DPFFFT_USE_SCALAR_VECT=OFF", config: Debug, short: "0"}
           - {name: Split limit expression, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_REAL=4096+4096 -DT_SPLIT_LIMIT_EXPECTED=8192'", wide: "1", isa: "1", v3: "1"}
           - {name: Split limits zero, os: ubuntu-24.04, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL=0 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD=0 -DPFFFT_SPLIT_MAX_BYTES_REAL_INTEL=0 -DPFFFT_SPLIT_MAX_BYTES_REAL_AMD=0'", wide: "1", isa: "1", two_levels: "1", v3: "1"}
-          - {name: Four scalar lanes contracted, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DCMAKE_C_FLAGS=-march=x86-64-v3 '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG -ffp-contract=fast'"}
+          - {name: GCC x86-64-v3 contracted, os: ubuntu-24.04, args: "-DCMAKE_C_FLAGS=-march=x86-64-v3 '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG -ffp-contract=fast'", wide: "1", v3: "1", short: present}
+          - {name: Four scalar lanes contracted, os: ubuntu-24.04, args: "-DPFFFT_USE_SIMD=OFF -DCMAKE_C_FLAGS=-march=x86-64-v3 '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG -ffp-contract=fast'", short: "0"}
           - {name: Linux Arm64, os: ubuntu-24.04-arm, lines: "1"}
           - {name: Linux Arm64 Debug, os: ubuntu-24.04-arm, config: Debug, lines: "1"}
           - {name: Linux Arm64 class split limits, os: ubuntu-24.04-arm, args: "'-DCMAKE_C_FLAGS=-DPFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53=65536 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53=262144'", lines: "1"}
           - {name: Linux Arm64 line stores on every CPU, os: ubuntu-24.04-arm, args: "'-DCMAKE_C_FLAGS=-DPFFFT_LINES_MIN_BYTES_REAL=0 -DPFFFT_LINES_MIN_BYTES_COMPLEX=0 -DPFFFT_LINES_FINALIZE_MIN_BYTES=0'", lines: "1"}
-          - {name: Linux Arm64 line stores of split plans without radix 8, os: ubuntu-24.04-arm, args: "'-DCMAKE_C_FLAGS=-DPFFFT_TERMINAL_RADIX8=0 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX=0'", lines: "1"}
+          - {name: Linux Arm64 line stores of split plans without radix 8, os: ubuntu-24.04-arm, args: "'-DCMAKE_C_FLAGS=-DPFFFT_TERMINAL_RADIX8=0 -DPFFFT_SPLIT_MAX_BYTES_COMPLEX=0'", lines: "1", short: "0"}
           - {name: Linux Arm64 without line stores, os: ubuntu-24.04-arm, args: "-DPFFFT_DISABLE_LINE_STORES=ON"}
           - {name: Apple Arm64, os: macos-latest}
           - {name: MSVC x64, os: windows-latest, args: "-A x64", wide: "1", isa: "1", v3: "1", fused: "/arch:AVX2"}
@@ -109,6 +111,10 @@ jobs:
           # builds with the 4-lane FMA transforms: their tests must run, and
           # check_v3_names requires the marker and the entries of their object
           PFFFT_TEST_REQUIRE_V3: ${{ matrix.v3 || '0' }}
+          # SSE and NEON builds: the functions of the shortest transforms must
+          # be there and have the bits of the general code (present: only be
+          # there, where the compiler contracts across expressions)
+          PFFFT_TEST_REQUIRE_SHORT: ${{ matrix.short || '1' }}
           # baseline x86-64 builds: the ISA audit must run, not skip
           PFFFT_REQUIRE_ISA_AUDIT: ${{ matrix.isa || '0' }}
         run: ctest --test-dir build -C ${{ matrix.config || 'Release' }} --parallel 4 --output-on-failure --no-tests=error
@@ -206,6 +212,7 @@ jobs:
         env:
           MSYS_NO_PATHCONV: "1"
           PFFFT_TEST_REQUIRE_V3: "1"
+          PFFFT_TEST_REQUIRE_SHORT: "1"
         run: |
           cmake -S tests/direct_source -B build-direct -DCMAKE_BUILD_TYPE=Release ${{ matrix.args }}
           cmake --build build-direct --parallel 4 --config Release

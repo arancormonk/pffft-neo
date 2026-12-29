@@ -155,6 +155,7 @@ if(TARGET pffft_lines_object)
     # the library's other objects, except its line-store one, which this
     # target compiles itself (8-lane objects exist only with MSVC, which
     # has no line stores)
+    pffft_add_short_source(pffft_lines_instrumented)
     foreach(object IN ITEMS pffft_prefetch_object pffft_v3_object)
         if(TARGET ${object})
             target_sources(
@@ -235,6 +236,7 @@ if(TARGET pffft_v3_object)
     )
     pffft_target_options(pffft_v3_instrumented)
     set_target_properties(pffft_v3_instrumented PROPERTIES UNITY_BUILD OFF)
+    pffft_add_short_source(pffft_v3_instrumented)
     foreach(
         object
         IN
