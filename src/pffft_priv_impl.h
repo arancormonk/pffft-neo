@@ -356,8 +356,9 @@ FUNC_DESTROY(SETUP_STRUCT* s) {
 
 #if (SIMD_SZ == 4) /* !defined(PFFFT_SIMD_DISABLE) */
 
-/* zreorder: pffft_v3_tu.c has its own, so that its code calls none of the
-   baseline code (it only moves data: the same results) */
+/* the reordering of a real spectrum: pffft_v3_tu.c has its own, so that its
+   code calls none of the baseline code (it only moves data: the same
+   results) */
 #if !defined(PFFFT_VARIANT_TU_PART) || defined(PFFFT_V3_TU_PART)
 /* [0 0 1 2 3 4 5 6 7 8] -> [0 8 7 6 5 4 3 2 1] */
 static void
@@ -402,42 +403,66 @@ unreversed_copy(int N, const v4sf* in, v4sf* out, int out_stride) {
     UNINTERLEAVE2(h0, g1, out[0], out[1]);
 }
 
+/* by itself, because the in-place ordered real transforms call it: with the
+   loops for complex spectra in it as well, Clang does not inline it there */
+static void
+pffft_real_zreorder(const SETUP_STRUCT* setup, const float* in, float* out, pffft_direction_t direction) {
+    int k, N = setup->N;
+    const v4sf* vin = (const v4sf*)in;
+    v4sf* vout = (v4sf*)out;
+    const int dk = (int)((unsigned)N / 32);
+    assert(in != out);
+    if (direction == PFFFT_FORWARD) {
+        for (k = 0; k < dk; ++k) {
+            INTERLEAVE2(vin[k * 8 + 0], vin[k * 8 + 1], vout[2 * (0 * dk + k) + 0], vout[2 * (0 * dk + k) + 1]);
+            INTERLEAVE2(vin[k * 8 + 4], vin[k * 8 + 5], vout[2 * (2 * dk + k) + 0], vout[2 * (2 * dk + k) + 1]);
+        }
+        reversed_copy(dk, (const v4sf*)(in + 2 * SIMD_SZ), 8, (v4sf*)(out + N / 2));
+        reversed_copy(dk, (const v4sf*)(in + 6 * SIMD_SZ), 8, (v4sf*)(out + N));
+    } else {
+        for (k = 0; k < dk; ++k) {
+            UNINTERLEAVE2(vin[2 * (0 * dk + k) + 0], vin[2 * (0 * dk + k) + 1], vout[k * 8 + 0], vout[k * 8 + 1]);
+            UNINTERLEAVE2(vin[2 * (2 * dk + k) + 0], vin[2 * (2 * dk + k) + 1], vout[k * 8 + 4], vout[k * 8 + 5]);
+        }
+        unreversed_copy(dk, (v4sf*)(in + N / 4), (v4sf*)(out + N - 6 * SIMD_SZ), -8);
+        unreversed_copy(dk, (v4sf*)(in + 3 * N / 4), (v4sf*)(out + N - 2 * SIMD_SZ), -8);
+    }
+}
+
+#define PFFFT_REAL_ZREORDER pffft_real_zreorder
+#else
+#define PFFFT_REAL_ZREORDER FUNC_ZREORDER /* pffft.c's */
+#endif
+
+#if !defined(PFFFT_VARIANT_TU_PART) && !defined(PF_V3_RI)
 void
 FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_direction_t direction) {
     assert(PFFFT_API_ALIGNED(in));
     assert(PFFFT_API_ALIGNED(out));
-    int k, N = setup->N, Ncvec = setup->Ncvec;
-    const v4sf* vin = (const v4sf*)in;
-    v4sf* vout = (v4sf*)out;
+    /* complex: element q of block k in the unordered layout is element k of
+       quarter q in the ordered one */
+    const ptrdiff_t quarter = 2 * (ptrdiff_t)((unsigned)setup->Ncvec / SIMD_SZ); /* in vectors */
+    ptrdiff_t i;
     assert(in != out);
     if (setup->transform == PFFFT_REAL) {
-        int dk = N / 32;
-        if (direction == PFFFT_FORWARD) {
-            for (k = 0; k < dk; ++k) {
-                INTERLEAVE2(vin[k * 8 + 0], vin[k * 8 + 1], vout[2 * (0 * dk + k) + 0], vout[2 * (0 * dk + k) + 1]);
-                INTERLEAVE2(vin[k * 8 + 4], vin[k * 8 + 5], vout[2 * (2 * dk + k) + 0], vout[2 * (2 * dk + k) + 1]);
-            }
-            reversed_copy(dk, (const v4sf*)(in + 2 * SIMD_SZ), 8, (v4sf*)(out + N / 2));
-            reversed_copy(dk, (const v4sf*)(in + 6 * SIMD_SZ), 8, (v4sf*)(out + N));
-        } else {
-            for (k = 0; k < dk; ++k) {
-                UNINTERLEAVE2(vin[2 * (0 * dk + k) + 0], vin[2 * (0 * dk + k) + 1], vout[k * 8 + 0], vout[k * 8 + 1]);
-                UNINTERLEAVE2(vin[2 * (2 * dk + k) + 0], vin[2 * (2 * dk + k) + 1], vout[k * 8 + 4], vout[k * 8 + 5]);
-            }
-            unreversed_copy(dk, (v4sf*)(in + N / 4), (v4sf*)(out + N - 6 * SIMD_SZ), -8);
-            unreversed_copy(dk, (v4sf*)(in + 3 * N / 4), (v4sf*)(out + N - 2 * SIMD_SZ), -8);
+        pffft_real_zreorder(setup, in, out, direction);
+    } else if (direction == PFFFT_FORWARD) {
+        for (i = 0; i < quarter; i += 2) {
+            const v4sf* block = (const v4sf*)(in + 4 * i * SIMD_SZ);
+            v4sf* q = (v4sf*)(out + i * SIMD_SZ);
+            INTERLEAVE2(block[0], block[1], q[0], q[1]);
+            INTERLEAVE2(block[2], block[3], q[quarter], q[quarter + 1]);
+            INTERLEAVE2(block[4], block[5], q[2 * quarter], q[2 * quarter + 1]);
+            INTERLEAVE2(block[6], block[7], q[3 * quarter], q[3 * quarter + 1]);
         }
     } else {
-        if (direction == PFFFT_FORWARD) {
-            for (k = 0; k < Ncvec; ++k) {
-                int kk = (k / 4) + (k % 4) * (Ncvec / 4);
-                INTERLEAVE2(vin[k * 2], vin[k * 2 + 1], vout[kk * 2], vout[kk * 2 + 1]);
-            }
-        } else {
-            for (k = 0; k < Ncvec; ++k) {
-                int kk = (k / 4) + (k % 4) * (Ncvec / 4);
-                UNINTERLEAVE2(vin[kk * 2], vin[kk * 2 + 1], vout[k * 2], vout[k * 2 + 1]);
-            }
+        for (i = 0; i < quarter; i += 2) {
+            const v4sf* q = (const v4sf*)(in + i * SIMD_SZ);
+            v4sf* block = (v4sf*)(out + 4 * i * SIMD_SZ);
+            UNINTERLEAVE2(q[0], q[1], block[0], block[1]);
+            UNINTERLEAVE2(q[quarter], q[quarter + 1], block[2], block[3]);
+            UNINTERLEAVE2(q[2 * quarter], q[2 * quarter + 1], block[4], block[5]);
+            UNINTERLEAVE2(q[3 * quarter], q[3 * quarter + 1], block[6], block[7]);
         }
     }
 }
@@ -714,7 +739,9 @@ FUNC_TRANSFORM_INTERNAL(const SETUP_STRUCT* setup, const float* finput, float* f
             FUNC_CPLX_FINALIZE(Ncvec, buff[ib], buff[!ib], (v4sf*)setup->e);
         }
         if (ordered) {
-            FUNC_ZREORDER(setup, (float*)buff[!ib], (float*)buff[ib], PFFFT_FORWARD);
+            /* (real: the ordered complex transforms have drivers of their own) */
+            assert(setup->transform == PFFFT_REAL);
+            PFFFT_REAL_ZREORDER(setup, (float*)buff[!ib], (float*)buff[ib], PFFFT_FORWARD);
         } else {
             ib = !ib;
         }
@@ -723,7 +750,8 @@ FUNC_TRANSFORM_INTERNAL(const SETUP_STRUCT* setup, const float* finput, float* f
             ib = !ib; /* may happen when finput == foutput */
         }
         if (ordered) {
-            FUNC_ZREORDER(setup, (float*)vinput, (float*)buff[ib], PFFFT_BACKWARD);
+            assert(setup->transform == PFFFT_REAL);
+            PFFFT_REAL_ZREORDER(setup, (float*)vinput, (float*)buff[ib], PFFFT_BACKWARD);
             vinput = buff[ib];
             ib = !ib;
         }
@@ -2434,5 +2462,6 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
 #undef PF_RI_TAIL
 #undef PF_RI_TAIL_OL
 #undef PF_RI_RUNS
+#undef PFFFT_REAL_ZREORDER
 
 #endif /* PFFFT_PRIV_IMPL_H */

@@ -8,10 +8,11 @@
   once more, with the 256-bit [re | im] kernels of the last complex pass
   (PF_V3_RI, pffft_passes_impl.h), for the setups with PFFFT_SETUP_V3.
   Every schedule (breadth first, depth first, split), the complex finalize
-  and preprocess and zreorder are compiled here, so that a setup's results
-  do not depend on its schedule more than the native code's do, and this
-  code calls none of the native one. Setup, convolutions and validation are
-  pffft.c's. Included by
+  and preprocess and the reordering of real spectra, which the in-place
+  ordered transforms need, are compiled here, so that a setup's results do
+  not depend on its schedule more than the native code's do, and this code
+  calls none of the native one. Setup, zreorder, convolutions and validation
+  are pffft.c's. Included by
 
     pffft_v3_tu.c  for AVX2 and FMA, PF_PASS_PREFIX pffft_v3_, which
                    tests/check_isa_baseline.py admits only after the CPU
@@ -29,7 +30,7 @@
 #undef FUNC_TRANSFORM_UNORDRD
 #undef FUNC_TRANSFORM_ORDERED
 #undef FUNC_TRANSFORM_INTERNAL
-#undef FUNC_ZREORDER
+#undef FUNC_ZREORDER /* not compiled here, nor called */
 #undef FUNC_CPLX_FINALIZE
 #undef FUNC_CPLX_PREPROCESS
 #undef FUNC_REAL_PREPROCESS_4X4
@@ -44,7 +45,6 @@
 #define FUNC_TRANSFORM_ORDERED PF_PASS_NAME(transform_ordered)
 #endif
 #define FUNC_TRANSFORM_INTERNAL           PF_PASS_NAME(transform_internal)
-#define FUNC_ZREORDER                     PF_PASS_NAME(zreorder)
 #define FUNC_CPLX_FINALIZE                PF_PASS_NAME(cplx_finalize)
 #define FUNC_CPLX_PREPROCESS              PF_PASS_NAME(cplx_preprocess)
 #define FUNC_REAL_PREPROCESS_4X4          PF_PASS_NAME(real_preprocess_4x4)
@@ -67,6 +67,7 @@
 #define pffft_real_finalize_ordered       PF_PASS_NAME(real_finalize_ordered)
 #define pffft_real_preprocess_ordered     PF_PASS_NAME(real_preprocess_ordered)
 #define pffft_real_store_reverse          PF_PASS_NAME(real_store_reverse)
+#define pffft_real_zreorder               PF_PASS_NAME(real_zreorder)
 #define pffft_real_load_ordered           PF_PASS_NAME(real_load_ordered)
 #define pffft_df_rev                      PF_PASS_NAME(df_rev)
 #define pffft_split_store                 PF_PASS_NAME(split_store)
@@ -94,7 +95,6 @@ FUNC_TRANSFORM_ORDERED(const PFFFT_Setup* setup, const float* input, float* outp
                        pffft_direction_t direction);
 void FUNC_TRANSFORM_INTERNAL(const PFFFT_Setup* setup, const float* in, float* out, v4sf* work,
                              pffft_direction_t direction, int ordered);
-void FUNC_ZREORDER(const PFFFT_Setup* setup, const float* input, float* output, pffft_direction_t direction);
 void FUNC_CPLX_FINALIZE(int n, const v4sf* in, v4sf* out, const v4sf* e);
 void FUNC_CPLX_PREPROCESS(int n, const v4sf* in, v4sf* out, const v4sf* e);
 
@@ -118,6 +118,7 @@ void FUNC_CPLX_PREPROCESS(int n, const v4sf* in, v4sf* out, const v4sf* e);
 #undef pffft_real_finalize_ordered
 #undef pffft_real_preprocess_ordered
 #undef pffft_real_store_reverse
+#undef pffft_real_zreorder
 #undef pffft_real_load_ordered
 #undef pffft_df_rev
 #undef pffft_split_store

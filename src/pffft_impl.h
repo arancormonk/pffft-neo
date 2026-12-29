@@ -299,11 +299,11 @@ void pffft_lines_count(int counter);
   functions run for a setup with PFFFT_SETUP_V3. Every schedule (breadth
   first, depth first, split) and the complex finalize and preprocess are
   compiled here, so that a setup's results do not depend on its schedule
-  more than the native code's do, and zreorder, so that this code calls
-  none of pffft.c's. Setup, convolutions and validation are pffft.c's.
-  Every function gets the prefix pffft_v3_,
-  which tests/check_isa_baseline.py admits only after the CPU check;
-  pffft.c calls these only after pffft_x86_probe_wide() found AVX2 and FMA.
+  more than the native code's do, and the reordering of real spectra, so
+  that this code calls none of pffft.c's. Setup, zreorder, convolutions and
+  validation are pffft.c's. Every function gets the prefix pffft_v3_, which
+  tests/check_isa_baseline.py admits only after the CPU check; pffft.c calls
+  these only after pffft_x86_probe_wide() found AVX2 and FMA.
 */
 #if PFFFT_V3_BUILT
 #if defined(_MSC_VER) && !defined(__clang__)
