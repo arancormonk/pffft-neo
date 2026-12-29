@@ -276,6 +276,36 @@ test_size(int N, int cplx) {
     if (!same_bits(A, z, nf)) {
         report_failure("zreorder backward does not invert zreorder forward", N, cplx, 1);
     }
+    /* the reordering moves bits: each of these values, in each place, comes
+       back as it was from either order */
+    for (j = 0; j < 7; ++j) {
+        static const float special[7] = {-0.0f, 0.0f, FLT_MIN / 4, -FLT_MIN / 4, INFINITY, -INFINITY, 1.0f};
+        for (k = 0; k < nf; ++k) {
+            w[k] = special[(k + k / 7 + j) % 7];
+        }
+        for (dir = 0; dir < 2; ++dir) {
+            pffft_zreorder(s, w, A, dir ? PFFFT_BACKWARD : PFFFT_FORWARD);
+            pffft_zreorder(s, A, y, dir ? PFFFT_FORWARD : PFFFT_BACKWARD);
+            if (!same_bits(w, y, nf)) {
+                report_failure("zreorder changes special values", N, cplx, dir);
+            }
+        }
+    }
+    /* nor do the transforms change a zero's sign where they reorder by
+       themselves: ordered ones in place, some of them with a copy of the
+       function that pffft_zreorder() does not reach */
+    for (j = 0; j < 4; ++j) {
+        const pffft_direction_t direction = j % 2 ? PFFFT_BACKWARD : PFFFT_FORWARD;
+        for (k = 0; k < nf; ++k) {
+            w[k] = j < 2 && k % 2 ? 0.0f : -0.0f; /* both signs, or negative ones alone */
+        }
+        pffft_transform_ordered(s, w, y, work, direction);
+        memcpy(z, w, sizeof(float) * nf);
+        pffft_transform_ordered(s, z, z, work, direction);
+        if (!same_bits(y, z, nf)) {
+            report_failure("in-place transform_ordered of zeros", N, cplx, j);
+        }
+    }
     pffft_transform_ordered(s, u, y, work, PFFFT_BACKWARD);
     pffft_zreorder(s, u, w, PFFFT_BACKWARD);
     pffft_transform(s, w, z, work, PFFFT_BACKWARD);

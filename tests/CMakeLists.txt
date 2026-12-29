@@ -72,6 +72,21 @@ endif()
 add_test(NAME test_align_asserts COMMAND test_align_asserts)
 set_tests_properties(test_align_asserts PROPERTIES SKIP_RETURN_CODE 77)
 
+# Buffers against inaccessible pages: accesses outside them (skipped where the
+# system has no mmap())
+add_executable(test_buffer_ends test_buffer_ends.c)
+pffft_target_options(test_buffer_ends)
+target_link_libraries(test_buffer_ends PRIVATE PFFFT)
+target_include_directories(test_buffer_ends PRIVATE ../src)
+if(UNIX)
+    target_compile_definitions(
+        test_buffer_ends
+        PRIVATE _DEFAULT_SOURCE=1 _DARWIN_C_SOURCE=1
+    )
+endif()
+add_test(NAME test_buffer_ends COMMAND test_buffer_ends)
+set_tests_properties(test_buffer_ends PROPERTIES SKIP_RETURN_CODE 77)
+
 # The accuracy A/B driver of benchmarks/, built here too so that every
 # configuration compiles and runs it.
 add_executable(test_fft_accuracy ../benchmarks/fft_accuracy.c)
