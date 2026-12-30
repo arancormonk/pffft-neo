@@ -105,6 +105,9 @@ class CheckLicenses(unittest.TestCase):
         self.assertEqual(self.errors(), "")
         subprocess.run([GIT, "-C", str(self.root), "add", "elsewhere-1"], check=True)
         self.assertIn("elsewhere-1/new.txt: no copyright line", self.errors())
+        # a checkout of another user, as in a container (the variable is git's own, for its tests)
+        with unittest.mock.patch.dict(os.environ, GIT_TEST_ASSUME_DIFFERENT_OWNER="1"):
+            self.assertIn("elsewhere-1/new.txt: no copyright line", self.errors())
 
 
 if __name__ == "__main__":

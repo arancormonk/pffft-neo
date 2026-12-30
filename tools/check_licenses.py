@@ -80,7 +80,9 @@ def project_files():
                 paths.add(path)
     # in a Git checkout also every other tracked file, wherever it is
     if (ROOT / ".git").exists():
-        tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], check=True, stdout=subprocess.PIPE)
+        # (a container's root does not own the checkout, which git refuses unless told that it is safe)
+        command = ["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT), "ls-files", "-z"]
+        tracked = subprocess.run(command, check=True, stdout=subprocess.PIPE)
         for name in os.fsdecode(tracked.stdout).split("\0"):
             if name and name not in NOTICES and not name.endswith(".license"):
                 paths.add(ROOT / name)
