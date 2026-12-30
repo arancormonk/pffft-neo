@@ -62,8 +62,8 @@
    - 1D transforms only, with 32-bit single precision.
 
    - supports only transforms for inputs of length N of the form
-   N=(2^a)*(3^b)*(5^c), a >= 5, b >=0, c >= 0 (32, 48, 64, 96, 128,
-   144, 160, etc are all acceptable lengths). Performance is best for
+   N=(2^a)*(3^b)*(5^c), a >= 5, b >=0, c >= 0 (32, 64, 96, 128, 160,
+   192, 256, etc are all acceptable lengths). Performance is best for
    128<=N<=8192.
    That is the rule for real transforms with 4-wide SIMD: in general N
    must be pffft_min_fft_size() times 2^a*3^b*5^c (complex transforms

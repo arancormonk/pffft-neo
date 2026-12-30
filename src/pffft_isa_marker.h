@@ -14,8 +14,8 @@
 #define PFFFT_ISA_MARKER_H
 
 /* Whether the library's baseline code, everything but the 8-lane
-   functions, was compiled for more than baseline x86-64 (SSE2), as the
-   predefined macros of the build's flags say: any extension that
+   functions and the 4-lane FMA ones, was compiled for more than baseline
+   x86-64 (SSE2), as the predefined macros of the build's flags say: any extension that
    tests/check_isa_baseline.py classifies as beyond SSE2. The audit reads
    this marker from the built library: it skips where the marker says so,
    and fails where the marker is missing. Data only, kept in the linked
