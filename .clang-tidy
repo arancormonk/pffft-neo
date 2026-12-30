@@ -28,8 +28,8 @@ Checks: >
   -readability-isolate-declaration,
   -readability-math-missing-parentheses,
   -misc-include-cleaner
-# FFT dispatch bounds sizes at 2^26. Report narrow index products for review.
-# Widening the products in the kernels changes their generated code.
+# Errors wherever this file is used. In the quality check all warnings are
+# (tools/quality.sh).
 WarningsAsErrors: 'clang-analyzer-*,security-*,bugprone-*,performance-*,portability-*,misc-redundant-expression,misc-static-assert,misc-use-internal-linkage,misc-no-recursion,misc-unused-parameters,readability-redundant-casting,readability-redundant-parentheses,readability-suspicious-call-argument,readability-non-const-parameter,cert-str34-c,cert-flp30-c,clang-diagnostic-sign-compare,clang-diagnostic-implicit-fallthrough,clang-diagnostic-tautological-pointer-compare,-bugprone-implicit-widening-of-multiplication-result'
 HeaderFilterRegex: '(^|.*/)(include|src|tests)/'
 FormatStyle: none

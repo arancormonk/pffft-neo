@@ -25,9 +25,12 @@ leaves both the index and working files intact.
 
 Run `python3 tools/check_licenses.py` for the SPDX and license-text check alone.
 When adding mixed-origin files, record their paths in the checker's `MIXED` set.
-Clang-tidy reports integer index widening for review because the FFT kernels
-use bounded 32-bit indices. The project's promoted diagnostics fail the quality
-check.
+Every clang-tidy warning fails the quality check, not only those that
+`.clang-tidy` makes errors of. The FFT kernels compute their indices as `int`,
+which holds them at every supported size (up to 2^26 points). Where a product
+is a pointer offset they convert it explicitly, as in `in[(ptrdiff_t)(2 * k)]`:
+a multiplication in the wider type, or the conversion of a sum such as `i + 1`,
+compiles to other code.
 
 `test_struct_buffers` compiles the library into the test, so that the
 compiler sees the library together with callers whose buffers are members
