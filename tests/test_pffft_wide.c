@@ -1182,7 +1182,7 @@ test_select_rule(void) {
                 lookup_top(mt, mc,
                            lookup_top(zt, zc, lookup_top(dt, dc, lookup_top(st, sc, lookup_top(ht, hc, 1 << 20))))))
             + 64;
-        int N;
+        int N, fused;
         for (i = 0; i < zc; ++i) {
             check(wide_eligible(zt[i], type), "select: Zen 4 table entry the backend cannot handle", zt[i], t);
             if (i) {
@@ -1226,11 +1226,18 @@ test_select_rule(void) {
             if (!wide_eligible(N, type)) {
                 continue;
             }
-            check(pffft_wide_default(N, type, M, AMD, 0, 1) == in_m, "select: measured", N, t);
-            check(pffft_wide_default(N, type, Z4, AMD, 0, 1) == in_table(zt, zc, N), "select: Zen 4", N, t);
-            check(pffft_wide_default(N, type, ZD, AMD, 0, 1) == in_table(dt, dc, N), "select: Zen 3 desktop", N, t);
-            check(pffft_wide_default(N, type, ZS, AMD, 0, 1) == in_table(st, sc, N), "select: Zen 3 server", N, t);
-            check(pffft_wide_default(N, type, H, INTEL, 0, 1) == in_table(ht, hc, N), "select: Haswell-X", N, t);
+            /* the measured tables, without fused multiply-adds and with them */
+            for (fused = 0; fused < 2; ++fused) {
+                const int k = 2 * t + fused;
+                check(pffft_wide_default(N, type, M, AMD, 0, fused) == in_m, "select: measured", N, k);
+                check(pffft_wide_default(N, type, Z4, AMD, 0, fused) == in_table(zt, zc, N), "select: Zen 4", N, k);
+                check(pffft_wide_default(N, type, ZD, AMD, 0, fused) == in_table(dt, dc, N), "select: Zen 3 desktop", N,
+                      k);
+                check(pffft_wide_default(N, type, ZS, AMD, 0, fused) == in_table(st, sc, N), "select: Zen 3 server", N,
+                      k);
+                check(pffft_wide_default(N, type, H, INTEL, 0, fused) == in_table(ht, hc, N), "select: Haswell-X", N,
+                      k);
+            }
             if (in_table(dt, dc, N) && !in_table(st, sc, N)) {
                 ++desktop_only;
             }
@@ -1253,8 +1260,7 @@ test_select_rule(void) {
                 check(pffft_wide_default(N, type, I, AMD, 1, 1) == fits_amd, "select: inferred, complex, AMD", N, 0);
                 /* without fused multiply-adds all but 384 */
                 check(pffft_wide_default(N, type, C, AMD, 0, 0) == (fits_amd && N != 384)
-                          && pffft_wide_default(N, type, I, INTEL, 0, 0) == (fits && N != 384)
-                          && pffft_wide_default(N, type, M, AMD, 0, 0) == in_m,
+                          && pffft_wide_default(N, type, I, INTEL, 0, 0) == (fits && N != 384),
                       "select: without fused multiply-adds", N, 0);
                 by_rule += fits;
                 amd_only += fits_amd && !fits;
@@ -1283,9 +1289,10 @@ test_select_rule(void) {
     /* the cases that tell the tables and the limit apart exist */
     check(measured_only > 0 && inferred_checked > 0 && limited > 0 && zen4_differs > 0, "select: distinguishing cases",
           measured_only, limited);
-    /* sizes of the desktop table alone tell it from the other two of Zen 3;
-       those two have the same sizes */
-    check(desktop_only > 0 && both_only == 0, "select: Zen 3 models' tables", desktop_only, both_only);
+    /* sizes of the desktop table alone tell it from the other two of Zen 3,
+       and one size, real 256, those two from each other: the later sweeps of
+       the desktop CPU, where it passes, count for that CPU's table alone */
+    check(desktop_only > 0 && both_only == 1, "select: Zen 3 models' tables", desktop_only, both_only);
     check(by_rule == 110 && amd_only == 91, "select: complex sizes by rule", by_rule, amd_only);
     /* the measured tables as decided, not as generated: counts and ends */
     {
@@ -1293,7 +1300,7 @@ test_select_rule(void) {
             int cls, real, count, first, last;
         } decided[] = {
             {M, 0, 163, 128, 1024000},  {M, 1, 118, 384, 1036800},  {ZD, 0, 219, 64, 8388608},
-            {ZD, 1, 209, 128, 5308416}, {ZS, 0, 163, 128, 1024000}, {ZS, 1, 118, 384, 1036800},
+            {ZD, 1, 209, 128, 5308416}, {ZS, 0, 163, 128, 1024000}, {ZS, 1, 119, 256, 1036800},
             {Z4, 0, 187, 64, 1036800},  {Z4, 1, 164, 384, 1048576},
         };
 
@@ -1337,8 +1344,8 @@ test_select_rule(void) {
              {20480, 36864, 61440, 73728, 80000, 92160, 93312, 192000, 196608, 240000, 279936, 622080, 663552}},
             {M, ZS, 0, 0, {207360, 276480, 576000, 1036800}},
             {M, ZS, 1, 0, {98304, 768000}},
-            {M, M, 1, 0, {256}},   /* a transform, on the desktop CPU */
-            {ZS, ZS, 1, 0, {256}}, /* accuracy (--leave-out) */
+            {M, M, 1, 0, {256}}, /* a transform, on the desktop CPU */
+            {ZS, ZS, 1, 1, {256}},
             {Z4, Z4, 0, 1, {24000}},
             {Z4, Z4, 0, 0, {13824}}, /* accuracy (--leave-out) */
             {Z4, Z4, 1, 1, {55296}},
