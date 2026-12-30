@@ -72,7 +72,7 @@ static NEVER_INLINE(void) PFFFT_REAL_FINALIZE(int Ncvec, const v4sf* in, v4sf* o
 
 #if PFFFT_REAL_ORDERED
     v4sf first[8], previous1, previous3;
-#define PFFFT_REAL_FIRST(k) uout[2 * dk * ((k) / 2)].f[(k) % 2]
+#define PFFFT_REAL_FIRST(k) uout[(ptrdiff_t)(2 * dk * ((k) / 2))].f[(k) % 2]
 #else
 #define PFFFT_REAL_FIRST(k) uout[k].f[0]
 #endif
@@ -125,10 +125,11 @@ static NEVER_INLINE(void) PFFFT_REAL_FINALIZE(int Ncvec, const v4sf* in, v4sf* o
         v4sf save_next = in[8 * k + 7];
 #if PFFFT_REAL_ORDERED
         v4sf block[8];
-        FUNC_REAL_FINALIZE_4X4(&save, &in[8 * k + 0], in + 8 * k + 1, e + k * 6, block);
+        FUNC_REAL_FINALIZE_4X4(&save, &in[8 * k + 0], in + (ptrdiff_t)(8 * k) + 1, e + (ptrdiff_t)(k * 6), block);
         pffft_real_store_ordered(block, out, dk, k, &previous1, &previous3);
 #else
-        FUNC_REAL_FINALIZE_4X4(&save, &in[8 * k + 0], in + 8 * k + 1, e + k * 6, out + k * 8);
+        FUNC_REAL_FINALIZE_4X4(&save, &in[8 * k + 0], in + (ptrdiff_t)(8 * k) + 1, e + (ptrdiff_t)(k * 6),
+                               out + (ptrdiff_t)(k * 8));
 #endif
         save = save_next;
     }
@@ -137,8 +138,10 @@ static NEVER_INLINE(void) PFFFT_REAL_FINALIZE(int Ncvec, const v4sf* in, v4sf* o
      their high pairs without reading back those individual scalar stores.
      Use byte offsets to copy part of each vector's object representation. */
     const size_t pair_bytes = 2 * sizeof(float);
-    memcpy((unsigned char*)&out[2 * dk] + pair_bytes, (const unsigned char*)&previous1 + pair_bytes, pair_bytes);
-    memcpy((unsigned char*)&out[6 * dk] + pair_bytes, (const unsigned char*)&previous3 + pair_bytes, pair_bytes);
+    memcpy((unsigned char*)&out[(ptrdiff_t)(2 * dk)] + pair_bytes, (const unsigned char*)&previous1 + pair_bytes,
+           pair_bytes);
+    memcpy((unsigned char*)&out[(ptrdiff_t)(6 * dk)] + pair_bytes, (const unsigned char*)&previous3 + pair_bytes,
+           pair_bytes);
 #endif
 }
 
@@ -158,7 +161,7 @@ static NEVER_INLINE(void) PFFFT_REAL_PREPROCESS(int Ncvec, const v4sf* in, v4sf*
     const v4sf* first = in;
 #endif
     for (k = 0; k < 4; ++k) {
-        Xr.f[k] = ((const float*)first)[8 * k];
+        Xr.f[k] = ((const float*)first)[(ptrdiff_t)(8 * k)];
         Xi.f[k] = ((const float*)first)[8 * k + 4];
     }
 
@@ -179,9 +182,9 @@ static NEVER_INLINE(void) PFFFT_REAL_PREPROCESS(int Ncvec, const v4sf* in, v4sf*
     for (k = 1; k < dk; ++k) {
 #if PFFFT_REAL_ORDERED
         pffft_real_load_ordered(in, block, dk, k);
-        FUNC_REAL_PREPROCESS_4X4(block, e + k * 6, out + (8 * k - 1), 0);
+        FUNC_REAL_PREPROCESS_4X4(block, e + (ptrdiff_t)(k * 6), out + (8 * k - 1), 0);
 #else
-        FUNC_REAL_PREPROCESS_4X4(in + 8 * k, e + k * 6, out + (8 * k - 1), 0);
+        FUNC_REAL_PREPROCESS_4X4(in + (ptrdiff_t)(8 * k), e + (ptrdiff_t)(k * 6), out + (8 * k - 1), 0);
 #endif
     }
 

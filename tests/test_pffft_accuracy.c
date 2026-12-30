@@ -1008,7 +1008,8 @@ test_lines_size(int N, int cplx, int sched, int split_two, int offsets) {
                         for (ow = 0; ow < (offsets && !nullwork ? 4 : 1); ++ow) {
                             for (oi = 0; oi < (offsets && !inplace && !oo && !ow ? 2 : 1); ++oi) {
                                 /* offsets in floats: 4 per 16 bytes */
-                                float *x = xb + 4 * oi, *y = yb + 4 * oo, *w = nullwork ? NULL : wb + 4 * ow;
+                                float *x = xb + (ptrdiff_t)(4 * oi), *y = yb + (ptrdiff_t)(4 * oo),
+                                      *w = nullwork ? NULL : wb + (ptrdiff_t)(4 * ow);
                                 const int aligned = !oo && !ow;
                                 const unsigned long before = pffft_internal_line_store_calls(PFFFT_LINES_COUNT_CALLS);
                                 if (inplace) {
@@ -1238,12 +1239,12 @@ test_split_rules(void) {
     const int nat = PFFFT_BACKEND_NATIVE;
     PFFFT_Setup* probe = pffft_internal_new_setup(128, PFFFT_REAL, PFFFT_BACKEND_W8);
     check_split_rule("limit 0", 4096, 0, nat, 1, 0, 2 * s4, 0);
-    check_split_rule("limit = array", 4096, 0, nat, 1, 4 * 4096, 0, 0);
+    check_split_rule("limit = array", 4096, 0, nat, 1, 4ull * 4096, 0, 0);
     check_split_rule("limit = array - 1", 4096, 0, nat, 1, 4 * 4096 - 1, s4, 0);
     check_split_rule("limit = block", 4096, 0, nat, 1, 4096, s4, 0);
     check_split_rule("limit = block - 1", 4096, 0, nat, 1, 4096 - 1, 2 * s4, 0);
     check_split_rule("no limit", 4096, 0, nat, 1, ~0ull, 0, 0);
-    if (t_split_min_real() >= 4 * 4096) { /* (a build may set lower limits) */
+    if (t_split_min_real() >= 4ull * 4096) { /* (a build may set lower limits) */
         check_split_rule("default limits", 4096, 0, nat, 0, 0, 0, 0);
     }
     check_split_rule("NO_SPLIT, limit 0", 4096, 0, nat | PFFFT_BACKEND_NO_SPLIT, 1, 0, 0, 0);
@@ -1257,7 +1258,7 @@ test_split_rules(void) {
     check_split_rule("SPLIT, two passes", 64, 1, nat | PFFFT_BACKEND_SPLIT, 0, 0, 0, 0);
     /* complex plans that do not start with radix 4 */
     check_split_rule("limit 0", 576, 1, nat, 1, 0, 2 * s4, 0);
-    check_split_rule("limit = array", 576, 1, nat, 1, 8 * 576, 0, 0);
+    check_split_rule("limit = array", 576, 1, nat, 1, 8ull * 576, 0, 0);
     check_split_rule("DEPTH_FIRST, limit 0", 576, 1, nat | PFFFT_BACKEND_DEPTH_FIRST, 1, 0, 2 * s4, 0);
     check_split_rule("DEPTH_FIRST, SPLIT", 576, 1, nat | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_SPLIT, 0, 0, s4, 0);
     /* radix-4-led ones: depth first wins where the build has it */
@@ -1292,7 +1293,7 @@ test_split_rules(void) {
         pffft_destroy_setup(probe);
         check_split_rule("8 lanes, limit 0", 2048, 0, w8, 1, 0, 2 * t_split, 0);
         check_split_rule("8 lanes, limit = block", 2048, 0, w8, 1, 2048, t_split, 0);
-        check_split_rule("8 lanes, limit = array", 2048, 0, w8, 1, 4 * 2048, 0, 0);
+        check_split_rule("8 lanes, limit = array", 2048, 0, w8, 1, 4ull * 2048, 0, 0);
         check_split_rule("8 lanes, SPLIT", 2048, 0, w8 | PFFFT_BACKEND_SPLIT, 0, 0, t_split, 0);
         check_split_rule("8 lanes, NO_SPLIT, limit 0", 2048, 0, w8 | PFFFT_BACKEND_NO_SPLIT, 1, 0, 0, 0);
         check_split_rule("8 lanes, complex SPLIT", 1024, 1, w8 | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_BREADTH_FIRST, 0,

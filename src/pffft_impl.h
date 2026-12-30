@@ -1491,7 +1491,8 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
     if (backend != PFFFT_BACKEND_NATIVE) {
         unsigned long long l2 = 0;
         const int cls = pffft_wide_supports(N, transform) ? pffft_wide_cpu_class_of(&ops, &l2, &vendor) : -1;
-        const int w8_df = pffft_df_by_size(N, transform, depth_first, PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE);
+        const int w8_df =
+            pffft_df_by_size(N, transform, depth_first, (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE));
         int w8 = cls >= 0 && backend == PFFFT_BACKEND_W8;
 #if defined(PFFFT_WIDE_ALL_SIZES)
         /* benchmarking: every supported size on every capable CPU */

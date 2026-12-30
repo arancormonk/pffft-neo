@@ -213,7 +213,7 @@ pffft_df_levels(int N, int depth_first) {
 
 /* a depth-first setup: the order of the regions of a slice, 4^(df_levels
    - 1) entries after the twiddles when df_levels > 1 */
-static ALWAYS_INLINE(int*) pffft_df_rev(const SETUP_STRUCT* s) { return (int*)(s->data + 2 * s->Ncvec); }
+static ALWAYS_INLINE(int*) pffft_df_rev(const SETUP_STRUCT* s) { return (int*)(s->data + (ptrdiff_t)(2 * s->Ncvec)); }
 #endif
 
 #if PFFFT_SPLIT && (SIMD_SZ == 4) && !defined(PFFFT_VARIANT_TU_PART)
@@ -289,7 +289,7 @@ FUNC_NEW_SETUP(int N, pffft_transform_t transform, int depth_first, int split, u
 #else
     (void)depth_first;
 #endif
-    s->data = (v4sf*)FUNC_ALIGNED_MALLOC(2 * s->Ncvec * sizeof(v4sf) + (size_t)k * sizeof(int));
+    s->data = (v4sf*)FUNC_ALIGNED_MALLOC((size_t)(2 * s->Ncvec) * sizeof(v4sf) + (size_t)k * sizeof(int));
     if (!s->data) {
         free(s);
         return NULL;
@@ -373,7 +373,7 @@ reversed_copy(int N, const v4sf* in, int in_stride, v4sf* out) {
         v4sf h0, h1;
         /* indexed, not advanced past the last read: the callers start a few
            vectors into the buffer, so the pointer would end beyond it */
-        const v4sf* row = in + k * in_stride;
+        const v4sf* row = in + (ptrdiff_t)(k * in_stride);
         INTERLEAVE2(row[0], row[1], h0, h1);
         *--out = VSWAPHL(g1, h0);
         *--out = VSWAPHL(h0, h1);
@@ -418,15 +418,15 @@ pffft_real_zreorder(const SETUP_STRUCT* setup, const float* in, float* out, pfff
             INTERLEAVE2(vin[k * 8 + 0], vin[k * 8 + 1], vout[2 * (0 * dk + k) + 0], vout[2 * (0 * dk + k) + 1]);
             INTERLEAVE2(vin[k * 8 + 4], vin[k * 8 + 5], vout[2 * (2 * dk + k) + 0], vout[2 * (2 * dk + k) + 1]);
         }
-        reversed_copy(dk, (const v4sf*)(in + 2 * SIMD_SZ), 8, (v4sf*)(out + N / 2));
-        reversed_copy(dk, (const v4sf*)(in + 6 * SIMD_SZ), 8, (v4sf*)(out + N));
+        reversed_copy(dk, (const v4sf*)(in + (ptrdiff_t)(2 * SIMD_SZ)), 8, (v4sf*)(out + N / 2));
+        reversed_copy(dk, (const v4sf*)(in + (ptrdiff_t)(6 * SIMD_SZ)), 8, (v4sf*)(out + N));
     } else {
         for (k = 0; k < dk; ++k) {
             UNINTERLEAVE2(vin[2 * (0 * dk + k) + 0], vin[2 * (0 * dk + k) + 1], vout[k * 8 + 0], vout[k * 8 + 1]);
             UNINTERLEAVE2(vin[2 * (2 * dk + k) + 0], vin[2 * (2 * dk + k) + 1], vout[k * 8 + 4], vout[k * 8 + 5]);
         }
-        unreversed_copy(dk, (v4sf*)(in + N / 4), (v4sf*)(out + N - 6 * SIMD_SZ), -8);
-        unreversed_copy(dk, (v4sf*)(in + 3 * N / 4), (v4sf*)(out + N - 2 * SIMD_SZ), -8);
+        unreversed_copy(dk, (v4sf*)(in + N / 4), (v4sf*)(out + N - (ptrdiff_t)(6 * SIMD_SZ)), -8);
+        unreversed_copy(dk, (v4sf*)(in + 3 * N / 4), (v4sf*)(out + N - (ptrdiff_t)(2 * SIMD_SZ)), -8);
     }
 }
 
@@ -677,16 +677,16 @@ static ALWAYS_INLINE(void) pffft_real_store_reverse(v4sf re, v4sf im, v4sf* out,
 
 static ALWAYS_INLINE(void)
     pffft_real_store_ordered(const v4sf* block, v4sf* out, int dk, int k, v4sf* previous1, v4sf* previous3) {
-    INTERLEAVE2(block[0], block[1], out[2 * k], out[2 * k + 1]);
+    INTERLEAVE2(block[0], block[1], out[(ptrdiff_t)(2 * k)], out[2 * k + 1]);
     INTERLEAVE2(block[4], block[5], out[4 * dk + 2 * k], out[4 * dk + 2 * k + 1]);
-    pffft_real_store_reverse(block[2], block[3], out + 2 * dk, dk, k, previous1);
-    pffft_real_store_reverse(block[6], block[7], out + 6 * dk, dk, k, previous3);
+    pffft_real_store_reverse(block[2], block[3], out + (ptrdiff_t)(2 * dk), dk, k, previous1);
+    pffft_real_store_reverse(block[6], block[7], out + (ptrdiff_t)(6 * dk), dk, k, previous3);
 }
 
 static ALWAYS_INLINE(void) pffft_real_load_ordered(const v4sf* in, v4sf* block, int dk, int k) {
     const int j1 = 4 * dk - 2 * k, j3 = 8 * dk - 2 * k;
     v4sf a, b;
-    UNINTERLEAVE2(in[2 * k], in[2 * k + 1], block[0], block[1]);
+    UNINTERLEAVE2(in[(ptrdiff_t)(2 * k)], in[2 * k + 1], block[0], block[1]);
     UNINTERLEAVE2(in[4 * dk + 2 * k], in[4 * dk + 2 * k + 1], block[4], block[5]);
     /* Three aligned loads cover each reversed block. At k=0 the highest
      pair wraps to the quarter's first vector, never beyond the buffer. */
@@ -1005,14 +1005,14 @@ static void
 pffft_cplx_split_first_fwd(int p, int m, const v4sf* in, v4sf* out, const float* wa) {
     const int idot = 2 * m;
     if (p == 4) {
-        passf4_il_ps(idot, in, out, wa, wa + idot, wa + 2 * idot, -1.f);
+        passf4_il_ps(idot, in, out, wa, wa + idot, wa + (ptrdiff_t)(2 * idot), -1.f);
     } else if (p == 2) {
         passf2_il_ps(idot, in, out, wa, -1.f);
     } else if (p == 3) {
         passf3_il_ps(idot, in, out, wa, wa + idot, -1.f);
     } else {
         assert(p == 5);
-        passf5_il_ps(idot, in, out, wa, wa + idot, wa + 2 * idot, wa + 3 * idot, -1.f);
+        passf5_il_ps(idot, in, out, wa, wa + idot, wa + (ptrdiff_t)(2 * idot), wa + (ptrdiff_t)(3 * idot), -1.f);
     }
 }
 
@@ -1022,14 +1022,14 @@ static void
 pffft_cplx_split_first_fwd_ip(int p, int m, v4sf* c, const float* wa) {
     const int idot = 2 * m;
     if (p == 4) {
-        passf4_il_ip_ps(idot, c, wa, wa + idot, wa + 2 * idot, -1.f);
+        passf4_il_ip_ps(idot, c, wa, wa + idot, wa + (ptrdiff_t)(2 * idot), -1.f);
     } else if (p == 2) {
         passf2_il_ip_ps(idot, c, wa, -1.f);
     } else if (p == 3) {
         passf3_il_ip_ps(idot, c, wa, wa + idot, -1.f);
     } else {
         assert(p == 5);
-        passf5_il_ip_ps(idot, c, wa, wa + idot, wa + 2 * idot, wa + 3 * idot, -1.f);
+        passf5_il_ip_ps(idot, c, wa, wa + idot, wa + (ptrdiff_t)(2 * idot), wa + (ptrdiff_t)(3 * idot), -1.f);
     }
 }
 #endif
@@ -1040,14 +1040,14 @@ static void
 pffft_cplx_split_first_bwd_ip(int p, int m, v4sf* c, const float* wa) {
     const int idot = 2 * m;
     if (p == 4) {
-        passf4_ip_ps(idot, c, wa, wa + idot, wa + 2 * idot, +1.f);
+        passf4_ip_ps(idot, c, wa, wa + idot, wa + (ptrdiff_t)(2 * idot), +1.f);
     } else if (p == 2) {
         passf2_ip_ps(idot, c, wa, +1.f);
     } else if (p == 3) {
         passf3_ip_ps(idot, c, wa, wa + idot, +1.f);
     } else {
         assert(p == 5);
-        passf5_ip_ps(idot, c, wa, wa + idot, wa + 2 * idot, wa + 3 * idot, +1.f);
+        passf5_ip_ps(idot, c, wa, wa + idot, wa + (ptrdiff_t)(2 * idot), wa + (ptrdiff_t)(3 * idot), +1.f);
     }
 }
 #endif
@@ -1489,8 +1489,8 @@ FUNC_ZCONVOLVE_ZP(const SETUP_STRUCT* s, const float* x, const float* hzp, float
         ((v4sf_union*)vab)[1].f[3] = xv1.f[3] * hv0.f[3];
     }
     for (j = 1; j < np; ++j) {
-        v4sf hr = vh[2 * j];
-        vab[2 * j] = VMUL(vx[2 * j], hr);
+        v4sf hr = vh[(ptrdiff_t)(2 * j)];
+        vab[(ptrdiff_t)(2 * j)] = VMUL(vx[(ptrdiff_t)(2 * j)], hr);
         vab[2 * j + 1] = VMUL(vx[2 * j + 1], hr);
     }
     return 0;
@@ -1595,8 +1595,8 @@ pffft_transform_internal_nosimd(const SETUP_STRUCT* setup, const float* input, f
         /* extra copy required: an unordered transform in place with an odd number of passes */
         assert(input == output && !ordered);
         for (k = 0; k < Ncvec; ++k) {
-            float a = buff[ib][2 * k], b = buff[ib][2 * k + 1];
-            output[2 * k] = a;
+            float a = buff[ib][(ptrdiff_t)(2 * k)], b = buff[ib][2 * k + 1];
+            output[(ptrdiff_t)(2 * k)] = a;
             output[2 * k + 1] = b;
         }
         ib = !ib;

@@ -93,14 +93,14 @@ static ALWAYS_INLINE(void) PF_CODELET_NAME(passf2)(int ido, int l1, const v4sf* 
     int k, i;
     int l1ido = l1 * ido;
     if (ido <= 2) {
-        for (k = 0; k < l1ido; k += ido, ch += ido, cc += 2 * ido) {
+        for (k = 0; k < l1ido; k += ido, ch += ido, cc += (ptrdiff_t)(2 * ido)) {
             VST(ch, 0, VADD(VLD(cc, 0), VLD(cc, ido + 0)));
             VST(ch, l1ido, VSUB(VLD(cc, 0), VLD(cc, ido + 0)));
             VST(ch, 1, VADD(VLD(cc, 1), VLD(cc, ido + 1)));
             VST(ch, l1ido + 1, VSUB(VLD(cc, 1), VLD(cc, ido + 1)));
         }
     } else {
-        for (k = 0; k < l1ido; k += ido, ch += ido, cc += 2 * ido) {
+        for (k = 0; k < l1ido; k += ido, ch += ido, cc += (ptrdiff_t)(2 * ido)) {
             for (i = 0; i < ido - 1; i += 2) {
                 v4sf tr2 = VSUB(VLD(cc, i + 0), VLD(cc, i + ido + 0));
                 v4sf ti2 = VSUB(VLD(cc, i + 1), VLD(cc, i + ido + 1));
@@ -132,11 +132,11 @@ static ALWAYS_INLINE(void)
     int l1ido = l1 * ido;
     float wr1, wi1, wr2, wi2;
     assert(ido >= 2); /* ido == 2 (one complex element) is reached when SIMD_SZ == 1 */
-    for (k = 0; k < l1ido; k += ido, cc += 3 * ido, ch += ido) {
+    for (k = 0; k < l1ido; k += ido, cc += (ptrdiff_t)(3 * ido), ch += ido) {
         for (i = 0; i < ido - 1; i += 2) {
             PF_PREFETCH(ch + i, 1);
             PF_PREFETCH(ch + i + l1ido, 1);
-            PF_PREFETCH(ch + i + 2 * l1ido, 1);
+            PF_PREFETCH(ch + i + (ptrdiff_t)(2 * l1ido), 1);
             tr2 = VADD(VLD(cc, i + ido), VLD(cc, i + 2 * ido));
             cr2 = SVMADD(taur, tr2, VLD(cc, i));
             VST(ch, i, VADD(VLD(cc, i), tr2));
@@ -173,11 +173,11 @@ static ALWAYS_INLINE(void)
     v4sf ci2, ci3, ci4, cr2, cr3, cr4, ti1, ti2, ti3, ti4, tr1, tr2, tr3, tr4;
     int l1ido = l1 * ido;
     if (ido == 2) {
-        for (k = 0; k < l1ido; k += ido, ch += ido, cc += 4 * ido) {
+        for (k = 0; k < l1ido; k += ido, ch += ido, cc += (ptrdiff_t)(4 * ido)) {
             PF_PREFETCH(ch, 1);
             PF_PREFETCH(ch + l1ido, 1);
-            PF_PREFETCH(ch + 2 * l1ido, 1);
-            PF_PREFETCH(ch + 3 * l1ido, 1);
+            PF_PREFETCH(ch + (ptrdiff_t)(2 * l1ido), 1);
+            PF_PREFETCH(ch + (ptrdiff_t)(3 * l1ido), 1);
             tr1 = VSUB(VLD(cc, 0), VLD(cc, 2 * ido + 0));
             tr2 = VADD(VLD(cc, 0), VLD(cc, 2 * ido + 0));
             ti1 = VSUB(VLD(cc, 1), VLD(cc, 2 * ido + 1));
@@ -197,13 +197,13 @@ static ALWAYS_INLINE(void)
             VST(ch, 3 * l1ido + 1, VSUB_FSIGN(ti1, ti4, fsign));
         }
     } else {
-        for (k = 0; k < l1ido; k += ido, ch += ido, cc += 4 * ido) {
+        for (k = 0; k < l1ido; k += ido, ch += ido, cc += (ptrdiff_t)(4 * ido)) {
             for (i = 0; i < ido - 1; i += 2) {
                 float wr1, wi1, wr2, wi2, wr3, wi3;
                 PF_PREFETCH(ch + i, 1);
                 PF_PREFETCH(ch + i + l1ido, 1);
-                PF_PREFETCH(ch + i + 2 * l1ido, 1);
-                PF_PREFETCH(ch + i + 3 * l1ido, 1);
+                PF_PREFETCH(ch + i + (ptrdiff_t)(2 * l1ido), 1);
+                PF_PREFETCH(ch + i + (ptrdiff_t)(3 * l1ido), 1);
                 tr1 = VSUB(VLD(cc, i + 0), VLD(cc, i + 2 * ido + 0));
                 tr2 = VADD(VLD(cc, i + 0), VLD(cc, i + 2 * ido + 0));
                 ti1 = VSUB(VLD(cc, i + 1), VLD(cc, i + 2 * ido + 1));
@@ -275,7 +275,7 @@ static ALWAYS_INLINE(void)
 #endif
 
     assert(ido >= 2); /* ido == 2 (one complex element) is reached when SIMD_SZ == 1 */
-    for (k = 0; k < l1; ++k, cc += 5 * ido, ch += ido) {
+    for (k = 0; k < l1; ++k, cc += (ptrdiff_t)(5 * ido), ch += ido) {
         for (i = 0; i < ido - 1; i += 2) {
             ti5 = VSUB(VLD(cc, cc_idx(i, 2)), VLD(cc, cc_idx(i, 5)));
             ti2 = VADD(VLD(cc, cc_idx(i, 2)), VLD(cc, cc_idx(i, 5)));
@@ -378,7 +378,7 @@ static ALWAYS_INLINE(void)
     for (i = 0; i < ido - 1; i += 2) {
         PF_PREFETCH(ch + i, 1);
         PF_PREFETCH(ch + i + ido, 1);
-        PF_PREFETCH(ch + i + 2 * ido, 1);
+        PF_PREFETCH(ch + i + (ptrdiff_t)(2 * ido), 1);
         PF_UNINTERLEAVE2(VLD(in, i), VLD(in, i + 1), c0r, c0i);
         PF_UNINTERLEAVE2(VLD(in, i + ido), VLD(in, i + ido + 1), c1r, c1i);
         PF_UNINTERLEAVE2(VLD(in, i + 2 * ido), VLD(in, i + 2 * ido + 1), c2r, c2i);
@@ -440,8 +440,8 @@ static ALWAYS_INLINE(void)
         v4sf y[8];
         PF_UNINTERLEAVE2(VLD(in, 0), VLD(in, 1), c0r, c0i);
         PF_UNINTERLEAVE2(VLD(in, ido), VLD(in, ido + 1), c1r, c1i);
-        PF_UNINTERLEAVE2(VLD(in, 2 * ido), VLD(in, 2 * ido + 1), c2r, c2i);
-        PF_UNINTERLEAVE2(VLD(in, 3 * ido), VLD(in, 3 * ido + 1), c3r, c3i);
+        PF_UNINTERLEAVE2(VLD(in, (ptrdiff_t)(2 * ido)), VLD(in, 2 * ido + 1), c2r, c2i);
+        PF_UNINTERLEAVE2(VLD(in, (ptrdiff_t)(3 * ido)), VLD(in, 3 * ido + 1), c3r, c3i);
         passf4_il_butterfly(c0r, c0i, c1r, c1i, c2r, c2i, c3r, c3i, fsign, y);
         VST(ch, 0 * ido + 0, y[0]);
         VST(ch, 0 * ido + 1, y[1]);
@@ -457,8 +457,8 @@ static ALWAYS_INLINE(void)
             float wr1, wi1, wr2, wi2, wr3, wi3;
             PF_PREFETCH(ch + i, 1);
             PF_PREFETCH(ch + i + ido, 1);
-            PF_PREFETCH(ch + i + 2 * ido, 1);
-            PF_PREFETCH(ch + i + 3 * ido, 1);
+            PF_PREFETCH(ch + i + (ptrdiff_t)(2 * ido), 1);
+            PF_PREFETCH(ch + i + (ptrdiff_t)(3 * ido), 1);
             PF_UNINTERLEAVE2(VLD(in, i), VLD(in, i + 1), c0r, c0i);
             PF_UNINTERLEAVE2(VLD(in, i + ido), VLD(in, i + ido + 1), c1r, c1i);
             PF_UNINTERLEAVE2(VLD(in, i + 2 * ido), VLD(in, i + 2 * ido + 1), c2r, c2i);

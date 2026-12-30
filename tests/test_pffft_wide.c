@@ -1674,8 +1674,8 @@ static void
 run_modes(PFFFT_Setup* s, const float* x, float* out, float* work, int nf) {
     pffft_transform(s, x, out, work, PFFFT_FORWARD);
     pffft_transform(s, x, out + nf, work, PFFFT_BACKWARD);
-    pffft_transform_ordered(s, x, out + 2 * nf, work, PFFFT_FORWARD);
-    pffft_transform_ordered(s, x, out + 3 * nf, work, PFFFT_BACKWARD);
+    pffft_transform_ordered(s, x, out + (ptrdiff_t)(2 * nf), work, PFFFT_FORWARD);
+    pffft_transform_ordered(s, x, out + (ptrdiff_t)(3 * nf), work, PFFFT_BACKWARD);
 }
 
 static const char* const t_mode_names[4] = {"forward", "backward", "ordered forward", "ordered backward"};
@@ -1687,7 +1687,7 @@ static void
 check_modes_differ(const float* native, const float* fma, int nf, int N, const char* what) {
     int m;
     for (m = 0; m < 4; ++m) {
-        if (memcmp(native + m * nf, fma + m * nf, sizeof(float) * (size_t)nf) == 0) {
+        if (memcmp(native + (ptrdiff_t)(m * nf), fma + (ptrdiff_t)(m * nf), sizeof(float) * (size_t)nf) == 0) {
             ++failures;
             printf("FAIL: v3: %s: %s results of the FMA transforms equal the native ones (N=%d)\n", what,
                    t_mode_names[m], N);
@@ -2004,7 +2004,9 @@ test_v3_setup(void) {
             /* breadth-first forward bits whatever the schedule */
             if (forced[want]) {
                 check(memcmp(out, ref[want], sizeof(float) * (size_t)nf) == 0
-                          && memcmp(out + 2 * nf, ref[want] + 2 * nf, sizeof(float) * (size_t)nf) == 0,
+                          && memcmp(out + (ptrdiff_t)(2 * nf), ref[want] + (ptrdiff_t)(2 * nf),
+                                    sizeof(float) * (size_t)nf)
+                                 == 0,
                       "v3: forward bits of the breadth-first setup", N, request);
             }
             if (twin[0] && twin[1] && N >= 48 && !baseline_fma) {
@@ -3602,7 +3604,7 @@ cleanup:
    small stack), without optimization too, where every inlined copy of a
    function keeps stack space of its own. Runs before other threads: glibc may
    give a new thread the stack of one that has ended, a larger one too. */
-#define STACK_LIMIT (128 * 1024)
+#define STACK_LIMIT_KIB 128
 
 static void*
 stack_main(void* arg) {
@@ -3659,11 +3661,11 @@ test_stack(void) {
         check(0, "stack: attributes", 0, 0);
         return;
     }
-    if (pthread_attr_setstacksize(&attr, STACK_LIMIT) != 0) {
-        printf("no threads with %d KiB of stack here: not tested\n", STACK_LIMIT / 1024);
+    if (pthread_attr_setstacksize(&attr, (size_t)STACK_LIMIT_KIB * 1024) != 0) {
+        printf("no threads with %d KiB of stack here: not tested\n", STACK_LIMIT_KIB);
     } else {
         /* a crash from here on: they need more */
-        printf("transforms in a thread with %d KiB of stack\n", STACK_LIMIT / 1024);
+        printf("transforms in a thread with %d KiB of stack\n", STACK_LIMIT_KIB);
         (void)fflush(stdout);
         if (pthread_create(&thread, &attr, stack_main, &bad) != 0) {
             check(0, "stack: pthread_create", 0, 0);

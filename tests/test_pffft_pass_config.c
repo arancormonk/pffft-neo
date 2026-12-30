@@ -53,8 +53,8 @@ typedef struct {
      ip,                                                                                                               \
      T_STR(PFFFT_TERMINAL_RADIX8),                                                                                     \
      T_STR(PFFFT_INPLACE_FIRST_PASS),                                                                                  \
-     2 * PFFFT_TERMINAL_RADIX8,                                                                                        \
-     2 * PFFFT_INPLACE_FIRST_PASS,                                                                                     \
+     (long long)(2 * PFFFT_TERMINAL_RADIX8),                                                                           \
+     (long long)(2 * PFFFT_INPLACE_FIRST_PASS),                                                                        \
      PFFFT_TERMINAL_RADIX8 - 1,                                                                                        \
      PFFFT_INPLACE_FIRST_PASS - 1,                                                                                     \
      -PFFFT_TERMINAL_RADIX8,                                                                                           \
@@ -304,7 +304,7 @@ typedef struct {
     {what,                                                                                                             \
      df,                                                                                                               \
      T_STR(PFFFT_DEPTH_FIRST),                                                                                         \
-     2 * PFFFT_DEPTH_FIRST,                                                                                            \
+     (long long)(2 * PFFFT_DEPTH_FIRST),                                                                               \
      PFFFT_DEPTH_FIRST - 1,                                                                                            \
      -PFFFT_DEPTH_FIRST,                                                                                               \
      PFFFT_DEPTH_FIRST && 0,                                                                                           \
@@ -369,9 +369,9 @@ typedef struct {
      (long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL),                                                                   \
      (long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_AMD),                                                                     \
      (long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53),                                                                 \
-     2 * PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL,                                                                            \
-     2 * PFFFT_DEPTH_FIRST_MIN_BYTES_AMD,                                                                              \
-     2 * PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53}
+     (long long)(2 * PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL),                                                               \
+     (long long)(2 * PFFFT_DEPTH_FIRST_MIN_BYTES_AMD),                                                                 \
+     (long long)(2 * PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53)}
 
 #undef PFFFT_PASS_CONFIG_H
 #undef PFFFT_DEPTH_FIRST_MIN_BYTES
@@ -506,7 +506,7 @@ typedef struct {
       (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_AMD), (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53)},                   \
      {(long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX), (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL),                    \
       (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD), (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53)},             \
-     2 * PFFFT_SPLIT_MAX_BYTES_REAL_INTEL}
+     (long long)(2 * PFFFT_SPLIT_MAX_BYTES_REAL_INTEL)}
 
 /* a build that defines PFFFT_SPLIT_MAX_BYTES_REAL, as an expression
    without parentheses too (-DPFFFT_SPLIT_MAX_BYTES_REAL=4096+4096), and

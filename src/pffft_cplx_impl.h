@@ -137,13 +137,13 @@ PFFFT_CPLX_FINALIZE(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
         PFFFT_CPLX_GATHER_LOAD(r2, i2);
         PFFFT_CPLX_GATHER_LOAD(r3, i3);
 #elif PFFFT_CPLX_STREAMS
-        r0 = in[2 * k];
+        r0 = in[(ptrdiff_t)(2 * k)];
         i0 = in[2 * k + 1];
-        r1 = in[2 * (dk + k)];
+        r1 = in[(ptrdiff_t)(2 * (dk + k))];
         i1 = in[2 * (dk + k) + 1];
-        r2 = in[2 * (2 * dk + k)];
+        r2 = in[(ptrdiff_t)(2 * (2 * dk + k))];
         i2 = in[2 * (2 * dk + k) + 1];
-        r3 = in[2 * (3 * dk + k)];
+        r3 = in[(ptrdiff_t)(2 * (3 * dk + k))];
         i3 = in[2 * (3 * dk + k) + 1];
 #else
     r0 = in[8 * k + 0];
@@ -206,26 +206,26 @@ PFFFT_CPLX_FINALIZE(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
             if (k == 1) {
                 PF_LINES_COUNT(PFFFT_LINES_COUNT_FINALIZE);
             }
-            out[2 * (k - 1)] = w[0];
+            out[(ptrdiff_t)(2 * (k - 1))] = w[0];
             out[2 * (k - 1) + 1] = w[1];
-            INTERLEAVE2(r0, i0, out[2 * k], out[2 * k + 1]);
-            out[2 * (dk + k - 1)] = w[2];
+            INTERLEAVE2(r0, i0, out[(ptrdiff_t)(2 * k)], out[2 * k + 1]);
+            out[(ptrdiff_t)(2 * (dk + k - 1))] = w[2];
             out[2 * (dk + k - 1) + 1] = w[3];
-            INTERLEAVE2(r1, i1, out[2 * (dk + k)], out[2 * (dk + k) + 1]);
-            out[2 * (2 * dk + k - 1)] = w[4];
+            INTERLEAVE2(r1, i1, out[(ptrdiff_t)(2 * (dk + k))], out[2 * (dk + k) + 1]);
+            out[(ptrdiff_t)(2 * (2 * dk + k - 1))] = w[4];
             out[2 * (2 * dk + k - 1) + 1] = w[5];
-            INTERLEAVE2(r2, i2, out[2 * (2 * dk + k)], out[2 * (2 * dk + k) + 1]);
-            out[2 * (3 * dk + k - 1)] = w[6];
+            INTERLEAVE2(r2, i2, out[(ptrdiff_t)(2 * (2 * dk + k))], out[2 * (2 * dk + k) + 1]);
+            out[(ptrdiff_t)(2 * (3 * dk + k - 1))] = w[6];
             out[2 * (3 * dk + k - 1) + 1] = w[7];
-            INTERLEAVE2(r3, i3, out[2 * (3 * dk + k)], out[2 * (3 * dk + k) + 1]);
+            INTERLEAVE2(r3, i3, out[(ptrdiff_t)(2 * (3 * dk + k))], out[2 * (3 * dk + k) + 1]);
             continue;
         }
 #endif
 #if PFFFT_CPLX_ORDERED
-        INTERLEAVE2(r0, i0, out[2 * k], out[2 * k + 1]);
-        INTERLEAVE2(r1, i1, out[2 * (dk + k)], out[2 * (dk + k) + 1]);
-        INTERLEAVE2(r2, i2, out[2 * (2 * dk + k)], out[2 * (2 * dk + k) + 1]);
-        INTERLEAVE2(r3, i3, out[2 * (3 * dk + k)], out[2 * (3 * dk + k) + 1]);
+        INTERLEAVE2(r0, i0, out[(ptrdiff_t)(2 * k)], out[2 * k + 1]);
+        INTERLEAVE2(r1, i1, out[(ptrdiff_t)(2 * (dk + k))], out[2 * (dk + k) + 1]);
+        INTERLEAVE2(r2, i2, out[(ptrdiff_t)(2 * (2 * dk + k))], out[2 * (2 * dk + k) + 1]);
+        INTERLEAVE2(r3, i3, out[(ptrdiff_t)(2 * (3 * dk + k))], out[2 * (3 * dk + k) + 1]);
 #else
         *out++ = r0;
         *out++ = i0;
@@ -252,10 +252,10 @@ PFFFT_CPLX_PREPROCESS(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
 #endif
     for (k = 0; k < dk; ++k) {
 #if PFFFT_CPLX_ORDERED
-        UNINTERLEAVE2(in[2 * k], in[2 * k + 1], r0, i0);
-        UNINTERLEAVE2(in[2 * (dk + k)], in[2 * (dk + k) + 1], r1, i1);
-        UNINTERLEAVE2(in[2 * (2 * dk + k)], in[2 * (2 * dk + k) + 1], r2, i2);
-        UNINTERLEAVE2(in[2 * (3 * dk + k)], in[2 * (3 * dk + k) + 1], r3, i3);
+        UNINTERLEAVE2(in[(ptrdiff_t)(2 * k)], in[2 * k + 1], r0, i0);
+        UNINTERLEAVE2(in[(ptrdiff_t)(2 * (dk + k))], in[2 * (dk + k) + 1], r1, i1);
+        UNINTERLEAVE2(in[(ptrdiff_t)(2 * (2 * dk + k))], in[2 * (2 * dk + k) + 1], r2, i2);
+        UNINTERLEAVE2(in[(ptrdiff_t)(2 * (3 * dk + k))], in[2 * (3 * dk + k) + 1], r3, i3);
 #else
         r0 = in[8 * k + 0];
         i0 = in[8 * k + 1];
@@ -293,13 +293,13 @@ PFFFT_CPLX_PREPROCESS(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
         VTRANSPOSE4(i0, i1, i2, i3);
 
 #if PFFFT_CPLX_STREAMS
-        out[2 * k] = r0;
+        out[(ptrdiff_t)(2 * k)] = r0;
         out[2 * k + 1] = i0;
-        out[2 * (dk + k)] = r1;
+        out[(ptrdiff_t)(2 * (dk + k))] = r1;
         out[2 * (dk + k) + 1] = i1;
-        out[2 * (2 * dk + k)] = r2;
+        out[(ptrdiff_t)(2 * (2 * dk + k))] = r2;
         out[2 * (2 * dk + k) + 1] = i2;
-        out[2 * (3 * dk + k)] = r3;
+        out[(ptrdiff_t)(2 * (3 * dk + k))] = r3;
         out[2 * (3 * dk + k) + 1] = i3;
 #else
         *out++ = r0;

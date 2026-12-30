@@ -49,10 +49,18 @@ static PFFFT_SPLIT_INLINE unsigned long long
 pffft_split_max_bytes(pffft_transform_t transform, int cpu) {
     /* by transform (real, complex) and kind */
     static const long long limits[2][PFFFT_SPLIT_CPU_KINDS] = {
-        {(PFFFT_SPLIT_MAX_BYTES_REAL), (PFFFT_SPLIT_MAX_BYTES_REAL_INTEL), (PFFFT_SPLIT_MAX_BYTES_REAL_AMD),
-         (PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53)},
-        {(PFFFT_SPLIT_MAX_BYTES_COMPLEX), (PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL), (PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD),
-         (PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53)},
+        {
+            (long long)(PFFFT_SPLIT_MAX_BYTES_REAL),
+            (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL),
+            (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_AMD),
+            (long long)(PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53),
+        },
+        {
+            (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX),
+            (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL),
+            (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD),
+            (long long)(PFFFT_SPLIT_MAX_BYTES_COMPLEX_ARM_A53),
+        },
     };
     const long long limit =
         limits[transform == PFFFT_REAL ? 0 : 1][cpu >= 0 && cpu < PFFFT_SPLIT_CPU_KINDS ? cpu : PFFFT_SPLIT_CPU_OTHER];

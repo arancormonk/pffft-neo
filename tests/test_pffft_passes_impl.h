@@ -255,8 +255,9 @@ T_NAME(check_roots_kept)(void) {
         return fails;
     }
     T_FN(twiddle_root)(&roots, m[3], &c, &s);
-    fails += T_CHECK(roots.v[2 * 5] != 0 && roots.v[2 * 5 + 1] != 0 && roots.v[2 * 4] == 0 && roots.v[2 * 6] == 0);
-    roots.v[2 * 5] = 0.75f;
+    fails += T_CHECK(roots.v[(ptrdiff_t)(2 * 5)] != 0 && roots.v[2 * 5 + 1] != 0 && roots.v[(ptrdiff_t)(2 * 4)] == 0
+                     && roots.v[(ptrdiff_t)(2 * 6)] == 0);
+    roots.v[(ptrdiff_t)(2 * 5)] = 0.75f;
     roots.v[2 * 5 + 1] = 0.25f;
     for (k = 0; k < 8; ++k) {
         T_FN(twiddle_root)(&roots, m[k], &c, &s);

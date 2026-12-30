@@ -195,14 +195,14 @@ static ALWAYS_INLINE(void) pf_prefetch_line(const void* p, int dir) {
 #define PF_PREFETCH6(p, s)                                                                                             \
     PF_PREFETCH((p), 1);                                                                                               \
     PF_PREFETCH((p) + (s), 1);                                                                                         \
-    PF_PREFETCH((p) + 2 * (s), 1);                                                                                     \
-    PF_PREFETCH((p) + 3 * (s), 1);                                                                                     \
-    PF_PREFETCH((p) + 4 * (s), 1);                                                                                     \
-    PF_PREFETCH((p) + 5 * (s), 1)
+    PF_PREFETCH((p) + (ptrdiff_t)(2 * (s)), 1);                                                                        \
+    PF_PREFETCH((p) + (ptrdiff_t)(3 * (s)), 1);                                                                        \
+    PF_PREFETCH((p) + (ptrdiff_t)(4 * (s)), 1);                                                                        \
+    PF_PREFETCH((p) + (ptrdiff_t)(5 * (s)), 1)
 #define PF_PREFETCH8(p, s)                                                                                             \
     PF_PREFETCH6(p, s);                                                                                                \
-    PF_PREFETCH((p) + 6 * (s), 1);                                                                                     \
-    PF_PREFETCH((p) + 7 * (s), 1)
+    PF_PREFETCH((p) + (ptrdiff_t)(6 * (s)), 1);                                                                        \
+    PF_PREFETCH((p) + (ptrdiff_t)(7 * (s)), 1)
 
 /* the eight bodies of the regular codelets */
 #define PF_INPLACE_CODELETS 0
@@ -257,26 +257,26 @@ static ALWAYS_INLINE(void) passf4_lines_body(int ido, int l1, const v4sf* RESTRI
     int i, j, k;
     PF_LINES_COUNT(PFFFT_LINES_COUNT_PASSF4);
     if (ido == 2) {
-        for (k = 0; k < l1ido; k += 2 * ido, ch += 2 * ido, cc += 8 * ido) {
+        for (k = 0; k < l1ido; k += 2 * ido, ch += (ptrdiff_t)(2 * ido), cc += (ptrdiff_t)(8 * ido)) {
             PASSF4_LINES_ELEM(cc, 0, 0, o);
-            PASSF4_LINES_ELEM(cc + 4 * ido, 0, 0, q);
+            PASSF4_LINES_ELEM(cc + (ptrdiff_t)(4 * ido), 0, 0, q);
             for (j = 0; j < 4; ++j) {
-                VST(ch, j * l1ido + 0, o[2 * j]);
+                VST(ch, j * l1ido + 0, o[(ptrdiff_t)(2 * j)]);
                 VST(ch, j * l1ido + 1, o[2 * j + 1]);
-                VST(ch, j * l1ido + 2, q[2 * j]);
+                VST(ch, j * l1ido + 2, q[(ptrdiff_t)(2 * j)]);
                 VST(ch, j * l1ido + 3, q[2 * j + 1]);
             }
         }
         return;
     }
-    for (k = 0; k < l1ido; k += ido, ch += ido, cc += 4 * ido) {
+    for (k = 0; k < l1ido; k += ido, ch += ido, cc += (ptrdiff_t)(4 * ido)) {
         for (i = 0; i < ido - 1; i += 4) {
             PASSF4_LINES_ELEM(cc + i, i, 1, o);
             PASSF4_LINES_ELEM(cc + i + 2, i + 2, 1, q);
             for (j = 0; j < 4; ++j) {
-                VST(ch, i + j * l1ido + 0, o[2 * j]);
+                VST(ch, i + j * l1ido + 0, o[(ptrdiff_t)(2 * j)]);
                 VST(ch, i + j * l1ido + 1, o[2 * j + 1]);
-                VST(ch, i + j * l1ido + 2, q[2 * j]);
+                VST(ch, i + j * l1ido + 2, q[(ptrdiff_t)(2 * j)]);
                 VST(ch, i + j * l1ido + 3, q[2 * j + 1]);
             }
         }
@@ -380,10 +380,10 @@ static NEVER_INLINE(void) passf8_ps(int ido, int l1, const v4sf* cc, v4sf* ch, f
     if (fsign < 0) {
 #define PF_ST8(m, a, b)                                                                                                \
     {                                                                                                                  \
-        VST(ch, (m) * l1ido, a);                                                                                       \
+        VST(ch, (ptrdiff_t)((m) * l1ido), a);                                                                          \
         VST(ch, (m) * l1ido + 1, b);                                                                                   \
     }
-        for (k = 0; k < l1ido; k += ido, ch += ido, cc += 8 * ido) {
+        for (k = 0; k < l1ido; k += ido, ch += ido, cc += (ptrdiff_t)(8 * ido)) {
             PF_PREFETCH8(ch, l1ido);
             PF_PASS8(cc, 0, 1, PF_ST8)
         }
@@ -392,9 +392,9 @@ static NEVER_INLINE(void) passf8_ps(int ido, int l1, const v4sf* cc, v4sf* ch, f
 #define PF_ST8(m, a, b)                                                                                                \
     {                                                                                                                  \
         VST(ch, (m) * l1ido + 1, a);                                                                                   \
-        VST(ch, (m) * l1ido, b);                                                                                       \
+        VST(ch, (ptrdiff_t)((m) * l1ido), b);                                                                          \
     }
-        for (k = 0; k < l1ido; k += ido, ch += ido, cc += 8 * ido) {
+        for (k = 0; k < l1ido; k += ido, ch += ido, cc += (ptrdiff_t)(8 * ido)) {
             PF_PREFETCH8(ch, l1ido);
             PF_PASS8(cc, 1, 0, PF_ST8)
         }
@@ -550,10 +550,10 @@ static NEVER_INLINE(void) passf6_ps(int ido, int l1, const v4sf* cc, v4sf* ch, f
     if (fsign < 0) {
 #define PF_ST6(m, a, b)                                                                                                \
     {                                                                                                                  \
-        VST(ch, (m) * l1ido, a);                                                                                       \
+        VST(ch, (ptrdiff_t)((m) * l1ido), a);                                                                          \
         VST(ch, (m) * l1ido + 1, b);                                                                                   \
     }
-        for (k = 0; k < l1ido; k += ido, ch += ido, cc += 6 * ido) {
+        for (k = 0; k < l1ido; k += ido, ch += ido, cc += (ptrdiff_t)(6 * ido)) {
             PF_PREFETCH6(ch, l1ido);
             PF_PASS6(cc, 0, 1, PF_ST6)
         }
@@ -562,9 +562,9 @@ static NEVER_INLINE(void) passf6_ps(int ido, int l1, const v4sf* cc, v4sf* ch, f
 #define PF_ST6(m, a, b)                                                                                                \
     {                                                                                                                  \
         VST(ch, (m) * l1ido + 1, a);                                                                                   \
-        VST(ch, (m) * l1ido, b);                                                                                       \
+        VST(ch, (ptrdiff_t)((m) * l1ido), b);                                                                          \
     }
-        for (k = 0; k < l1ido; k += ido, ch += ido, cc += 6 * ido) {
+        for (k = 0; k < l1ido; k += ido, ch += ido, cc += (ptrdiff_t)(6 * ido)) {
             PF_PREFETCH6(ch, l1ido);
             PF_PASS6(cc, 1, 0, PF_ST6)
         }
@@ -578,7 +578,7 @@ static NEVER_INLINE(void) radf2_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
     int i, k, l1ido = l1 * ido;
     for (k = 0; k < l1ido; k += ido) {
         v4sf a = VLD(cc, k), b = VLD(cc, k + l1ido);
-        VST(ch, 2 * k, VADD(a, b));
+        VST(ch, (ptrdiff_t)(2 * k), VADD(a, b));
         VST(ch, 2 * (k + ido) - 1, VSUB(a, b));
     }
     if (ido < 2) {
@@ -611,7 +611,7 @@ static NEVER_INLINE(void) radb2_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
     int i, k, l1ido = l1 * ido;
     v4sf a, b, c, d, tr2, ti2;
     for (k = 0; k < l1ido; k += ido) {
-        a = VLD(cc, 2 * k);
+        a = VLD(cc, (ptrdiff_t)(2 * k));
         b = VLD(cc, 2 * (k + ido) - 1);
         VST(ch, k, VADD(a, b));
         VST(ch, k + l1ido, VSUB(a, b));
@@ -678,10 +678,11 @@ static NEVER_INLINE(void) radb2_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
 static ALWAYS_INLINE(void) radf3_dc(int ido, int l1, int k, const v4sf* RESTRICT cc, v4sf* RESTRICT ch) {
     static const float taur = (float)-0.5;                   /* cos(2*pi/3)   */
     static const float taui = (float)0.86602540378443864676; /* sin(2*pi/3) = sqrt(3)/2 */
-    v4sf cr2 = VADD(VLD(cc, (k + l1) * ido), VLD(cc, (k + 2 * l1) * ido));
-    VST(ch, 3 * k * ido, VADD(VLD(cc, k * ido), cr2));
-    VST(ch, (3 * k + 2) * ido, SVMUL(taui, VSUB(VLD(cc, (k + l1 * 2) * ido), VLD(cc, (k + l1) * ido))));
-    VST(ch, ido - 1 + (3 * k + 1) * ido, SVMADD(taur, cr2, VLD(cc, k * ido)));
+    v4sf cr2 = VADD(VLD(cc, (ptrdiff_t)((k + l1) * ido)), VLD(cc, (ptrdiff_t)((k + 2 * l1) * ido)));
+    VST(ch, (ptrdiff_t)(3 * k * ido), VADD(VLD(cc, (ptrdiff_t)(k * ido)), cr2));
+    VST(ch, (ptrdiff_t)((3 * k + 2) * ido),
+        SVMUL(taui, VSUB(VLD(cc, (ptrdiff_t)((k + l1 * 2) * ido)), VLD(cc, (ptrdiff_t)((k + l1) * ido)))));
+    VST(ch, ido - 1 + (3 * k + 1) * ido, SVMADD(taur, cr2, VLD(cc, (ptrdiff_t)(k * ido))));
 }
 
 static ALWAYS_INLINE(void) radf3_rows(int ido, int l1, int k, const v4sf* RESTRICT cc, v4sf* RESTRICT ch,
@@ -692,9 +693,9 @@ static ALWAYS_INLINE(void) radf3_rows(int ido, int l1, int k, const v4sf* RESTRI
     v4sf ci2, di2, di3, cr2, dr2, dr3, ti2, ti3, tr2, tr3, wr1, wi1, wr2, wi2;
     for (i = 2; i < ido; i += 2) {
         ic = ido - i;
-        PF_PREFETCH(ch + i - 1 + 3 * k * ido, 1);
-        PF_PREFETCH(ch + i - 1 + (3 * k + 2) * ido, 1);
-        PF_PREFETCH(ch + ic - 1 + (3 * k + 1) * ido, -1);
+        PF_PREFETCH(ch + i - 1 + (ptrdiff_t)(3 * k * ido), 1);
+        PF_PREFETCH(ch + i - 1 + (ptrdiff_t)((3 * k + 2) * ido), 1);
+        PF_PREFETCH(ch + ic - 1 + (ptrdiff_t)((3 * k + 1) * ido), -1);
         wr1 = LD_PS1(wa1[i - 2]);
         wi1 = LD_PS1(wa1[i - 1]);
         dr2 = VLD(cc, i - 1 + (k + l1) * ido);
@@ -728,9 +729,9 @@ static ALWAYS_INLINE(void) radf3_rows(int ido, int l1, int k, const v4sf* RESTRI
            X1 = x0 - x1 + x2 */
         v4sf x0 = VLD(cc, ido - 1 + k * ido), x1 = VLD(cc, ido - 1 + (k + l1) * ido);
         v4sf x2 = VLD(cc, ido - 1 + (k + 2 * l1) * ido), d = VSUB(x2, x1);
-        VST(ch, ido - 1 + 3 * k * ido, SVMADD(taur, d, x0));         /* Re X0 */
-        VST(ch, (3 * k + 1) * ido, SVMUL(minus_taui, VADD(x1, x2))); /* Im X0 */
-        VST(ch, ido - 1 + (3 * k + 2) * ido, VADD(x0, d));           /* X1 */
+        VST(ch, ido - 1 + 3 * k * ido, SVMADD(taur, d, x0));                      /* Re X0 */
+        VST(ch, (ptrdiff_t)((3 * k + 1) * ido), SVMUL(minus_taui, VADD(x1, x2))); /* Im X0 */
+        VST(ch, ido - 1 + (3 * k + 2) * ido, VADD(x0, d));                        /* X1 */
     }
 #else
     (void)even;
@@ -799,11 +800,11 @@ static ALWAYS_INLINE(void) radb3_dc(int ido, int l1, int k, const v4sf* RESTRICT
     assert(ido > 0); /* the radices of the passes to come, multiplied */
     tr2 = VLD(cc, ido - 1 + (3 * k + 1) * ido);
     tr2 = VADD(tr2, tr2);
-    cr2 = SVMADD(taur, tr2, VLD(cc, 3 * k * ido));
-    VST(ch, k * ido, VADD(VLD(cc, 3 * k * ido), tr2));
-    ci3 = SVMUL(taui_2, VLD(cc, (3 * k + 2) * ido));
-    VST(ch, (k + l1) * ido, VSUB(cr2, ci3));
-    VST(ch, (k + 2 * l1) * ido, VADD(cr2, ci3));
+    cr2 = SVMADD(taur, tr2, VLD(cc, (ptrdiff_t)(3 * k * ido)));
+    VST(ch, (ptrdiff_t)(k * ido), VADD(VLD(cc, (ptrdiff_t)(3 * k * ido)), tr2));
+    ci3 = SVMUL(taui_2, VLD(cc, (ptrdiff_t)((3 * k + 2) * ido)));
+    VST(ch, (ptrdiff_t)((k + l1) * ido), VSUB(cr2, ci3));
+    VST(ch, (ptrdiff_t)((k + 2 * l1) * ido), VADD(cr2, ci3));
 }
 
 static ALWAYS_INLINE(void) radb3_rows(int ido, int l1, int k, const v4sf* RESTRICT cc, v4sf* RESTRICT ch,
@@ -814,9 +815,9 @@ static ALWAYS_INLINE(void) radb3_rows(int ido, int l1, int k, const v4sf* RESTRI
     v4sf ci2, ci3, di2, di3, cr2, cr3, dr2, dr3, ti2, tr2;
     for (i = 2; i < ido; i += 2) {
         ic = ido - i;
-        PF_PREFETCH(ch + i - 1 + k * ido, 1);
-        PF_PREFETCH(ch + i - 1 + (k + l1) * ido, 1);
-        PF_PREFETCH(ch + i - 1 + (k + 2 * l1) * ido, 1);
+        PF_PREFETCH(ch + i - 1 + (ptrdiff_t)(k * ido), 1);
+        PF_PREFETCH(ch + i - 1 + (ptrdiff_t)((k + l1) * ido), 1);
+        PF_PREFETCH(ch + i - 1 + (ptrdiff_t)((k + 2 * l1) * ido), 1);
         tr2 = VADD(VLD(cc, i - 1 + (3 * k + 2) * ido), VLD(cc, ic - 1 + (3 * k + 1) * ido));
         cr2 = SVMADD(taur, tr2, VLD(cc, i - 1 + 3 * k * ido));
         VST(ch, i - 1 + k * ido, VADD(VLD(cc, i - 1 + 3 * k * ido), tr2));
@@ -841,7 +842,7 @@ static ALWAYS_INLINE(void) radb3_rows(int ido, int l1, int k, const v4sf* RESTRI
         static const float minus_taui_2 = (float)-1.7320508075688772935; /* -2*sin(pi/3) */
         /* the Nyquist terms from Re X0, Im X0 and X1 (see above), times 3:
            3 x0 = 2 Re X0 + X1, 3 x1, 3 x2 = +-(Re X0 - X1) - sqrt(3) Im X0 */
-        v4sf r = VLD(cc, ido - 1 + 3 * k * ido), im = VLD(cc, (3 * k + 1) * ido);
+        v4sf r = VLD(cc, ido - 1 + 3 * k * ido), im = VLD(cc, (ptrdiff_t)((3 * k + 1) * ido));
         v4sf q = VLD(cc, ido - 1 + (3 * k + 2) * ido);
         v4sf d = VSUB(r, q), w = SVMUL(minus_taui_2, im);
         VST(ch, ido - 1 + k * ido, VADD(VADD(r, r), q));
@@ -874,7 +875,7 @@ static NEVER_INLINE(void)
         for (k = 0; k < l1; k++) {
             PF_PREFETCH(ch + k, 1);
             PF_PREFETCH(ch + k + l1, 1);
-            PF_PREFETCH(ch + k + 2 * l1, 1);
+            PF_PREFETCH(ch + k + (ptrdiff_t)(2 * l1), 1);
             radb3_dc(1, l1, k, cc, ch);
         }
         return;
@@ -925,19 +926,20 @@ static ALWAYS_INLINE(void) radf4_groups(int ido, int l1, const v4sf* RESTRICT cc
                                         const float* wa2, const float* wa3) {
     static const float minus_hsqt2 = (float)-M_SQRT1_2;
     const int stride = l1 * ido;
-    for (int k = 0; k < l1; ++k, cc += ido, ch += 4 * ido) {
-        v4sf a0 = VLD(cc, 0), a1 = VLD(cc, stride), a2 = VLD(cc, 2 * stride), a3 = VLD(cc, 3 * stride);
+    for (int k = 0; k < l1; ++k, cc += ido, ch += (ptrdiff_t)(4 * ido)) {
+        v4sf a0 = VLD(cc, 0), a1 = VLD(cc, stride), a2 = VLD(cc, (ptrdiff_t)(2 * stride)),
+             a3 = VLD(cc, (ptrdiff_t)(3 * stride));
         v4sf tr1 = VADD(a1, a3), tr2 = VADD(a0, a2);
         VST(ch, 0, VADD(tr1, tr2));
         VST(ch, 2 * ido - 1, VSUB(a0, a2));
-        VST(ch, 2 * ido, VSUB(a3, a1));
+        VST(ch, (ptrdiff_t)(2 * ido), VSUB(a3, a1));
         VST(ch, 4 * ido - 1, VSUB(tr2, tr1));
 
         for (int i = 2; i < ido; i += 2) {
             PF_PREFETCH(ch + i - 1, 1);
-            PF_PREFETCH(ch + 2 * ido + i - 1, 1);
-            PF_PREFETCH(ch + 2 * ido - i - 1, -1);
-            PF_PREFETCH(ch + 4 * ido - i - 1, -1);
+            PF_PREFETCH(ch + (ptrdiff_t)(2 * ido) + i - 1, 1);
+            PF_PREFETCH(ch + (ptrdiff_t)(2 * ido) - i - 1, -1);
+            PF_PREFETCH(ch + (ptrdiff_t)(4 * ido) - i - 1, -1);
             v4sf cr2 = VLD(cc, stride + i - 1), ci2 = VLD(cc, stride + i);
             v4sf cr3 = VLD(cc, 2 * stride + i - 1), ci3 = VLD(cc, 2 * stride + i);
             v4sf cr4 = VLD(cc, 3 * stride + i - 1), ci4 = VLD(cc, 3 * stride + i);
@@ -967,7 +969,7 @@ static ALWAYS_INLINE(void) radf4_groups(int ido, int l1, const v4sf* RESTRICT cc
             VST(ch, ido - 1, VADD(tr, c));
             VST(ch, 3 * ido - 1, VSUB(c, tr));
             VST(ch, ido, VSUB(ti, d));
-            VST(ch, 3 * ido, VADD(ti, d));
+            VST(ch, (ptrdiff_t)(3 * ido), VADD(ti, d));
         }
     }
 }
@@ -1012,18 +1014,19 @@ static ALWAYS_INLINE(void) radf4_lines(int ido, int l1, const v4sf* RESTRICT cc,
     static const float minus_hsqt2 = (float)-M_SQRT1_2;
     const int stride = l1 * ido;
     PF_LINES_COUNT(PFFFT_LINES_COUNT_RADF4);
-    for (int k = 0; k < l1; ++k, cc += ido, ch += 4 * ido) {
+    for (int k = 0; k < l1; ++k, cc += ido, ch += (ptrdiff_t)(4 * ido)) {
         v4sf* RESTRICT s0 = ch;
         v4sf* RESTRICT s1 = ch + ido;
-        v4sf* RESTRICT s2 = ch + 2 * ido;
-        v4sf* RESTRICT s3 = ch + 3 * ido;
+        v4sf* RESTRICT s2 = ch + (ptrdiff_t)(2 * ido);
+        v4sf* RESTRICT s3 = ch + (ptrdiff_t)(3 * ido);
         /* o, q: the pairs of a step, in the order of the stores of
            radf4_groups: s0[i-1], s0[i], s2[i-1], s2[i], s1[ic-1], s1[ic],
            s3[ic-1], s3[ic] (ic = ido - i); x: the carried vectors */
         v4sf o[8], q[8], x0, x1, x2, x3, y0, y1, y2, y3;
         int i;
         {
-            v4sf a0 = VLD(cc, 0), a1 = VLD(cc, stride), a2 = VLD(cc, 2 * stride), a3 = VLD(cc, 3 * stride);
+            v4sf a0 = VLD(cc, 0), a1 = VLD(cc, stride), a2 = VLD(cc, (ptrdiff_t)(2 * stride)),
+                 a3 = VLD(cc, (ptrdiff_t)(3 * stride));
             v4sf tr1 = VADD(a1, a3), tr2 = VADD(a0, a2);
             x0 = VADD(tr1, tr2);
             x1 = VSUB(a0, a2);
@@ -1119,28 +1122,28 @@ static ALWAYS_INLINE(void) radb4_groups(int ido, int l1, const v4sf* RESTRICT cc
                                         const float* wa2, const float* wa3) {
     static const float minus_sqrt2 = (float)-M_SQRT2, two = 2.f;
     const int stride = l1 * ido;
-    for (int k = 0; k < l1; ++k, cc += 4 * ido, ch += ido) {
+    for (int k = 0; k < l1; ++k, cc += (ptrdiff_t)(4 * ido), ch += ido) {
 #if PF_PREFETCH_PASSES
         if (ido == 1) { /* the last backward pass: 4 streams l1 apart */
             PF_PREFETCH(ch, 1);
             PF_PREFETCH(ch + stride, 1);
-            PF_PREFETCH(ch + 2 * stride, 1);
-            PF_PREFETCH(ch + 3 * stride, 1);
+            PF_PREFETCH(ch + (ptrdiff_t)(2 * stride), 1);
+            PF_PREFETCH(ch + (ptrdiff_t)(3 * stride), 1);
         }
 #endif
         v4sf a = VLD(cc, 0), b = VLD(cc, 4 * ido - 1);
-        v4sf c = SVMUL(two, VLD(cc, 2 * ido)), d = SVMUL(two, VLD(cc, 2 * ido - 1));
+        v4sf c = SVMUL(two, VLD(cc, (ptrdiff_t)(2 * ido))), d = SVMUL(two, VLD(cc, 2 * ido - 1));
         v4sf sum = VADD(a, b), diff = VSUB(a, b);
         VST(ch, 0, VADD(sum, d));
         VST(ch, stride, VSUB(diff, c));
-        VST(ch, 2 * stride, VSUB(sum, d));
-        VST(ch, 3 * stride, VADD(diff, c));
+        VST(ch, (ptrdiff_t)(2 * stride), VSUB(sum, d));
+        VST(ch, (ptrdiff_t)(3 * stride), VADD(diff, c));
 
         for (int i = 2; i < ido; i += 2) {
             PF_PREFETCH(ch + i - 1, 1);
             PF_PREFETCH(ch + stride + i - 1, 1);
-            PF_PREFETCH(ch + 2 * stride + i - 1, 1);
-            PF_PREFETCH(ch + 3 * stride + i - 1, 1);
+            PF_PREFETCH(ch + (ptrdiff_t)(2 * stride) + i - 1, 1);
+            PF_PREFETCH(ch + (ptrdiff_t)(3 * stride) + i - 1, 1);
             v4sf r0 = VLD(cc, i - 1), r1 = VLD(cc, 2 * ido - i - 1);
             v4sf r2 = VLD(cc, 2 * ido + i - 1), r3 = VLD(cc, 4 * ido - i - 1);
             v4sf i0 = VLD(cc, i), i1 = VLD(cc, 2 * ido - i);
@@ -1167,7 +1170,7 @@ static ALWAYS_INLINE(void) radb4_groups(int ido, int l1, const v4sf* RESTRICT cc
         }
         if (ido % 2 == 0) {
             v4sf r1 = VLD(cc, ido - 1), r3 = VLD(cc, 3 * ido - 1);
-            v4sf i1 = VLD(cc, ido), i3 = VLD(cc, 3 * ido);
+            v4sf i1 = VLD(cc, ido), i3 = VLD(cc, (ptrdiff_t)(3 * ido));
             v4sf tr1 = VSUB(r1, r3), tr2 = VADD(r1, r3);
             v4sf ti1 = VADD(i3, i1), ti2 = VSUB(i3, i1);
             VST(ch, ido - 1, VADD(tr2, tr2));
@@ -1213,17 +1216,17 @@ static ALWAYS_INLINE(void) radb4_lines(int ido, int l1, const v4sf* RESTRICT cc,
     static const float minus_sqrt2 = (float)-M_SQRT2, two = 2.f;
     const int stride = l1 * ido;
     PF_LINES_COUNT(PFFFT_LINES_COUNT_RADB4);
-    for (int k = 0; k < l1; ++k, cc += 4 * ido, ch += ido) {
+    for (int k = 0; k < l1; ++k, cc += (ptrdiff_t)(4 * ido), ch += ido) {
         v4sf* RESTRICT s0 = ch;
         v4sf* RESTRICT s1 = ch + stride;
-        v4sf* RESTRICT s2 = ch + 2 * stride;
-        v4sf* RESTRICT s3 = ch + 3 * stride;
+        v4sf* RESTRICT s2 = ch + (ptrdiff_t)(2 * stride);
+        v4sf* RESTRICT s3 = ch + (ptrdiff_t)(3 * stride);
         /* o, q: a pair's outputs, two per block in block order */
         v4sf o[8], q[8], x0, x1, x2, x3, y0, y1, y2, y3;
         int i;
         {
             v4sf a = VLD(cc, 0), b = VLD(cc, 4 * ido - 1);
-            v4sf c = SVMUL(two, VLD(cc, 2 * ido)), d = SVMUL(two, VLD(cc, 2 * ido - 1));
+            v4sf c = SVMUL(two, VLD(cc, (ptrdiff_t)(2 * ido))), d = SVMUL(two, VLD(cc, 2 * ido - 1));
             v4sf sum = VADD(a, b), diff = VSUB(a, b);
             x0 = VADD(sum, d);
             x1 = VSUB(diff, c);
@@ -1257,7 +1260,7 @@ static ALWAYS_INLINE(void) radb4_lines(int ido, int l1, const v4sf* RESTRICT cc,
         RADB4_LINES_PAIR(ido - 2, o);
         {
             v4sf r1 = VLD(cc, ido - 1), r3 = VLD(cc, 3 * ido - 1);
-            v4sf i1 = VLD(cc, ido), i3 = VLD(cc, 3 * ido);
+            v4sf i1 = VLD(cc, ido), i3 = VLD(cc, (ptrdiff_t)(3 * ido));
             v4sf tr1 = VSUB(r1, r3), tr2 = VADD(r1, r3);
             v4sf ti1 = VADD(i3, i1), ti2 = VSUB(i3, i1);
             y0 = VADD(tr2, tr2);
@@ -1574,9 +1577,9 @@ static NEVER_INLINE(void) radb5_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
         for (k = 1; k <= l1; ++k) {
             PF_PREFETCH(ch + (k - 1), 1);
             PF_PREFETCH(ch + (k - 1) + l1, 1);
-            PF_PREFETCH(ch + (k - 1) + 2 * l1, 1);
-            PF_PREFETCH(ch + (k - 1) + 3 * l1, 1);
-            PF_PREFETCH(ch + (k - 1) + 4 * l1, 1);
+            PF_PREFETCH(ch + (k - 1) + (ptrdiff_t)(2 * l1), 1);
+            PF_PREFETCH(ch + (k - 1) + (ptrdiff_t)(3 * l1), 1);
+            PF_PREFETCH(ch + (k - 1) + (ptrdiff_t)(4 * l1), 1);
             radb5_dc(1, l1, k, cc, ch);
         }
         return;
@@ -1617,10 +1620,10 @@ static NEVER_INLINE(void) radf8_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
     assert(ido == 1);
     (void)ido; /* otherwise unused when assertions are disabled */
     for (k = 0; k < l1; ++k, ++cc, ch += 8) {
-        v4sf a0 = VLD(cc, 0), a4 = VLD(cc, 4 * l1);
-        v4sf a1 = VLD(cc, l1), a5 = VLD(cc, 5 * l1);
-        v4sf a2 = VLD(cc, 2 * l1), a6 = VLD(cc, 6 * l1);
-        v4sf a3 = VLD(cc, 3 * l1), a7 = VLD(cc, 7 * l1);
+        v4sf a0 = VLD(cc, 0), a4 = VLD(cc, (ptrdiff_t)(4 * l1));
+        v4sf a1 = VLD(cc, l1), a5 = VLD(cc, (ptrdiff_t)(5 * l1));
+        v4sf a2 = VLD(cc, (ptrdiff_t)(2 * l1)), a6 = VLD(cc, (ptrdiff_t)(6 * l1));
+        v4sf a3 = VLD(cc, (ptrdiff_t)(3 * l1)), a7 = VLD(cc, (ptrdiff_t)(7 * l1));
         v4sf s0 = VADD(a0, a4), d0 = VSUB(a0, a4);
         v4sf s1 = VADD(a1, a5), d1 = VSUB(a1, a5);
         v4sf s2 = VADD(a2, a6), d2 = VSUB(a2, a6), nd2 = VSUB(a6, a2);
@@ -1675,9 +1678,9 @@ static NEVER_INLINE(void) radb8_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
             v4sf p = VADD(r0, r4), a = VADD(r1, r3), c = VSUB(i3, i1);
             v4sf e0 = VMADD(two, r2, p), e2 = VMSUB(two, r2, p);
             VST(ch, 0, VMADD(two, a, e0));
-            VST(ch, 4 * l1, VMSUB(two, a, e0));
-            VST(ch, 2 * l1, VMADD(two, c, e2));
-            VST(ch, 6 * l1, VMSUB(two, c, e2));
+            VST(ch, (ptrdiff_t)(4 * l1), VMSUB(two, a, e0));
+            VST(ch, (ptrdiff_t)(2 * l1), VMADD(two, c, e2));
+            VST(ch, (ptrdiff_t)(6 * l1), VMSUB(two, c, e2));
         }
         for (cc = c0, ch = h0, k = 0; k < l1; ++k, cc += 8, ++ch) {
             v4sf r0 = VLD(cc, 0), r1 = VLD(cc, 1), i1 = VLD(cc, 2);
@@ -1685,10 +1688,10 @@ static NEVER_INLINE(void) radb8_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
             v4sf q = VSUB(r0, r4), b = VSUB(r1, r3), d = VADD(i1, i3);
             v4sf e1 = VMSUB(two, i2, q), e3 = VMADD(two, i2, q);
             v4sf f1 = VSUB(b, d), f3 = VADD(b, d);
-            VST(ch, 1 * l1, VMADD(sq2, f1, e1));
-            VST(ch, 5 * l1, VMSUB(sq2, f1, e1));
-            VST(ch, 3 * l1, VMSUB(sq2, f3, e3));
-            VST(ch, 7 * l1, VMADD(sq2, f3, e3));
+            VST(ch, (ptrdiff_t)(1 * l1), VMADD(sq2, f1, e1));
+            VST(ch, (ptrdiff_t)(5 * l1), VMSUB(sq2, f1, e1));
+            VST(ch, (ptrdiff_t)(3 * l1), VMSUB(sq2, f3, e3));
+            VST(ch, (ptrdiff_t)(7 * l1), VMADD(sq2, f3, e3));
         }
         return;
     }
@@ -1703,13 +1706,13 @@ static NEVER_INLINE(void) radb8_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
         v4sf e1 = VMSUB(two, i2, q), e3 = VMADD(two, i2, q);
         v4sf f1 = VSUB(b, d), f3 = VADD(b, d);
         VST(ch, 0, VMADD(two, a, e0));
-        VST(ch, 4 * l1, VMSUB(two, a, e0));
-        VST(ch, 2 * l1, VMADD(two, c, e2));
-        VST(ch, 6 * l1, VMSUB(two, c, e2));
-        VST(ch, 1 * l1, VMADD(sq2, f1, e1));
-        VST(ch, 5 * l1, VMSUB(sq2, f1, e1));
-        VST(ch, 3 * l1, VMSUB(sq2, f3, e3));
-        VST(ch, 7 * l1, VMADD(sq2, f3, e3));
+        VST(ch, (ptrdiff_t)(4 * l1), VMSUB(two, a, e0));
+        VST(ch, (ptrdiff_t)(2 * l1), VMADD(two, c, e2));
+        VST(ch, (ptrdiff_t)(6 * l1), VMSUB(two, c, e2));
+        VST(ch, (ptrdiff_t)(1 * l1), VMADD(sq2, f1, e1));
+        VST(ch, (ptrdiff_t)(5 * l1), VMSUB(sq2, f1, e1));
+        VST(ch, (ptrdiff_t)(3 * l1), VMSUB(sq2, f3, e3));
+        VST(ch, (ptrdiff_t)(7 * l1), VMADD(sq2, f3, e3));
     }
 } /* radb8 */
 
@@ -1731,8 +1734,8 @@ static NEVER_INLINE(void) radf6_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
     assert(ido == 1);
     (void)ido; /* otherwise unused when assertions are disabled */
     for (k = 0; k < l1; ++k, ++cc, ch += 6) {
-        v4sf x0 = VLD(cc, 0), x1 = VLD(cc, l1), x2 = VLD(cc, 2 * l1);
-        v4sf x3 = VLD(cc, 3 * l1), x4 = VLD(cc, 4 * l1), x5 = VLD(cc, 5 * l1);
+        v4sf x0 = VLD(cc, 0), x1 = VLD(cc, l1), x2 = VLD(cc, (ptrdiff_t)(2 * l1));
+        v4sf x3 = VLD(cc, (ptrdiff_t)(3 * l1)), x4 = VLD(cc, (ptrdiff_t)(4 * l1)), x5 = VLD(cc, (ptrdiff_t)(5 * l1));
         v4sf u0 = VADD(x0, x3), u1 = VADD(x2, x5), u2 = VADD(x4, x1);
         v4sf v0 = VSUB(x0, x3), v1 = VSUB(x2, x5), v2 = VSUB(x4, x1);
         v4sf su = VADD(u1, u2), sv = VADD(v1, v2);
@@ -1759,11 +1762,11 @@ static NEVER_INLINE(void) radb6_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
         v4sf v0 = VMADD(two, r1, x3), c = VSUB(x3, r1), d = VMUL(sq3, i1);
         v4sf u1 = VADD(a, b), u2 = VSUB(a, b), v1 = VSUB(c, d), v2 = VADD(c, d);
         VST(ch, 0, VADD(u0, v0));
-        VST(ch, 3 * l1, VSUB(u0, v0));
-        VST(ch, 2 * l1, VADD(u1, v1));
-        VST(ch, 5 * l1, VSUB(u1, v1));
-        VST(ch, 4 * l1, VADD(u2, v2));
-        VST(ch, 1 * l1, VSUB(u2, v2));
+        VST(ch, (ptrdiff_t)(3 * l1), VSUB(u0, v0));
+        VST(ch, (ptrdiff_t)(2 * l1), VADD(u1, v1));
+        VST(ch, (ptrdiff_t)(5 * l1), VSUB(u1, v1));
+        VST(ch, (ptrdiff_t)(4 * l1), VADD(u2, v2));
+        VST(ch, (ptrdiff_t)(1 * l1), VSUB(u2, v2));
     }
 } /* radb6 */
 #endif /* PFFFT_TERMINAL_RADIX8 */
@@ -1807,11 +1810,11 @@ static NEVER_INLINE(v4sf*)
             switch (ip) {
                 case 5:
                     l1 /= 5;
-                    radf5_ps(ido, l1, in, out, w, w + ido, w + 2 * ido, w + 3 * ido);
+                    radf5_ps(ido, l1, in, out, w, w + ido, w + (ptrdiff_t)(2 * ido), w + (ptrdiff_t)(3 * ido));
                     break;
                 case 4:
                     l1 /= 4;
-                    radf4_ps(ido, l1, in, out, w, w + ido, w + 2 * ido);
+                    radf4_ps(ido, l1, in, out, w, w + ido, w + (ptrdiff_t)(2 * ido));
                     break;
                 case 3:
                     l1 /= 3;
@@ -1859,11 +1862,11 @@ static NEVER_INLINE(v4sf*)
             switch (ip) {
                 case 5:
                     ido /= 5;
-                    radb5_ps(ido, l1, in, out, w, w + ido, w + 2 * ido, w + 3 * ido);
+                    radb5_ps(ido, l1, in, out, w, w + ido, w + (ptrdiff_t)(2 * ido), w + (ptrdiff_t)(3 * ido));
                     break;
                 case 4:
                     ido /= 4;
-                    radb4_ps(ido, l1, in, out, w, w + ido, w + 2 * ido);
+                    radb4_ps(ido, l1, in, out, w, w + ido, w + (ptrdiff_t)(2 * ido));
                     break;
                 case 3:
                     ido /= 3;
@@ -1965,14 +1968,14 @@ static NEVER_INLINE(void) rfft_split_interleave(int p, int m, const v4sf* RESTRI
 static void
 radf_split_ps(int p, int m, const v4sf* in, v4sf* out, const float* wa) {
     if (p == 4) {
-        radf4_ps(m, 1, in, out, wa, wa + m, wa + 2 * m);
+        radf4_ps(m, 1, in, out, wa, wa + m, wa + (ptrdiff_t)(2 * m));
     } else if (p == 2) {
         radf2_ps(m, 1, in, out, wa);
     } else if (p == 3) {
         radf3_ps(m, 1, in, out, wa, wa + m);
     } else {
         assert(p == 5);
-        radf5_ps(m, 1, in, out, wa, wa + m, wa + 2 * m, wa + 3 * m);
+        radf5_ps(m, 1, in, out, wa, wa + m, wa + (ptrdiff_t)(2 * m), wa + (ptrdiff_t)(3 * m));
     }
 }
 
@@ -1980,14 +1983,14 @@ radf_split_ps(int p, int m, const v4sf* in, v4sf* out, const float* wa) {
 static void
 radb_split_ps(int p, int m, const v4sf* in, v4sf* out, const float* wa) {
     if (p == 4) {
-        radb4_ps(m, 1, in, out, wa, wa + m, wa + 2 * m);
+        radb4_ps(m, 1, in, out, wa, wa + m, wa + (ptrdiff_t)(2 * m));
     } else if (p == 2) {
         radb2_ps(m, 1, in, out, wa);
     } else if (p == 3) {
         radb3_ps(m, 1, in, out, wa, wa + m);
     } else {
         assert(p == 5);
-        radb5_ps(m, 1, in, out, wa, wa + m, wa + 2 * m, wa + 3 * m);
+        radb5_ps(m, 1, in, out, wa, wa + m, wa + (ptrdiff_t)(2 * m), wa + (ptrdiff_t)(3 * m));
     }
 }
 
@@ -2660,12 +2663,12 @@ static NEVER_INLINE(void) passf5_il_ps(int ido, const v4sf* RESTRICT in, v4sf* R
 static ALWAYS_INLINE(void) passf4_ol_body(int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT out, float fsign) {
     const int ido = 2, l1ido = l1 * ido;
     int k;
-    for (k = 0; k < l1ido; k += ido, out += ido, cc += 4 * ido) {
+    for (k = 0; k < l1ido; k += ido, out += ido, cc += (ptrdiff_t)(4 * ido)) {
         v4sf y[8];
         PF_PREFETCH(out, 1);
         PF_PREFETCH(out + l1ido, 1);
-        PF_PREFETCH(out + 2 * l1ido, 1);
-        PF_PREFETCH(out + 3 * l1ido, 1);
+        PF_PREFETCH(out + (ptrdiff_t)(2 * l1ido), 1);
+        PF_PREFETCH(out + (ptrdiff_t)(3 * l1ido), 1);
         passf4_il_butterfly(VLD(cc, 0), VLD(cc, 1), VLD(cc, ido + 0), VLD(cc, ido + 1), VLD(cc, 2 * ido + 0),
                             VLD(cc, 2 * ido + 1), VLD(cc, 3 * ido + 0), VLD(cc, 3 * ido + 1), fsign, y);
         PF_INTERLEAVE2_ST(y[0], y[1], out, 0 * l1ido + 0, 0 * l1ido + 1);
@@ -2689,15 +2692,15 @@ static NEVER_INLINE(void) passf8_ol_ps(int l1, const v4sf* cc, v4sf* out, float 
     const int ido = 2, l1ido = l1 * ido;
     int k;
     if (fsign < 0) {
-#define PF_ST8(m, a, b) PF_INTERLEAVE2_ST(a, b, out, (m) * l1ido, (m) * l1ido + 1);
-        for (k = 0; k < l1ido; k += ido, out += ido, cc += 8 * ido) {
+#define PF_ST8(m, a, b) PF_INTERLEAVE2_ST(a, b, out, (ptrdiff_t)((m) * l1ido), (m) * l1ido + 1);
+        for (k = 0; k < l1ido; k += ido, out += ido, cc += (ptrdiff_t)(8 * ido)) {
             PF_PREFETCH8(out, l1ido);
             PF_PASS8(cc, 0, 1, PF_ST8)
         }
 #undef PF_ST8
     } else {
-#define PF_ST8(m, a, b) PF_INTERLEAVE2_ST(b, a, out, (m) * l1ido, (m) * l1ido + 1);
-        for (k = 0; k < l1ido; k += ido, out += ido, cc += 8 * ido) {
+#define PF_ST8(m, a, b) PF_INTERLEAVE2_ST(b, a, out, (ptrdiff_t)((m) * l1ido), (m) * l1ido + 1);
+        for (k = 0; k < l1ido; k += ido, out += ido, cc += (ptrdiff_t)(8 * ido)) {
             PF_PREFETCH8(out, l1ido);
             PF_PASS8(cc, 1, 0, PF_ST8)
         }
@@ -2712,15 +2715,15 @@ static NEVER_INLINE(void) passf6_ol_ps(int l1, const v4sf* cc, v4sf* out, float 
     const int ido = 2, l1ido = l1 * ido;
     int k;
     if (fsign < 0) {
-#define PF_ST6(m, a, b) PF_INTERLEAVE2_ST(a, b, out, (m) * l1ido, (m) * l1ido + 1);
-        for (k = 0; k < l1ido; k += ido, out += ido, cc += 6 * ido) {
+#define PF_ST6(m, a, b) PF_INTERLEAVE2_ST(a, b, out, (ptrdiff_t)((m) * l1ido), (m) * l1ido + 1);
+        for (k = 0; k < l1ido; k += ido, out += ido, cc += (ptrdiff_t)(6 * ido)) {
             PF_PREFETCH6(out, l1ido);
             PF_PASS6(cc, 0, 1, PF_ST6)
         }
 #undef PF_ST6
     } else {
-#define PF_ST6(m, a, b) PF_INTERLEAVE2_ST(b, a, out, (m) * l1ido, (m) * l1ido + 1);
-        for (k = 0; k < l1ido; k += ido, out += ido, cc += 6 * ido) {
+#define PF_ST6(m, a, b) PF_INTERLEAVE2_ST(b, a, out, (ptrdiff_t)((m) * l1ido), (m) * l1ido + 1);
+        for (k = 0; k < l1ido; k += ido, out += ido, cc += (ptrdiff_t)(6 * ido)) {
             PF_PREFETCH6(out, l1ido);
             PF_PASS6(cc, 1, 0, PF_ST6)
         }
@@ -2873,8 +2876,8 @@ static NEVER_INLINE(void) passf5_il_ip_ps(int ido, v4sf* c, const float* wa1, co
         const __m256 t4 = PF_RI_HILO(PF_RI_SUB(x3, x1), PF_RI_SUB(x1, x3));                                            \
         ST(ch, PF_RI_ADD(t2, t3));                                                                                     \
         ST(ch + l1ido, (fsign) > 0 ? PF_RI_ADD(t1, t4) : PF_RI_SUB(t1, t4));                                           \
-        ST(ch + 2 * l1ido, PF_RI_SUB(t2, t3));                                                                         \
-        ST(ch + 3 * l1ido, (fsign) > 0 ? PF_RI_SUB(t1, t4) : PF_RI_ADD(t1, t4));                                       \
+        ST(ch + (ptrdiff_t)(2 * l1ido), PF_RI_SUB(t2, t3));                                                            \
+        ST(ch + (ptrdiff_t)(3 * l1ido), (fsign) > 0 ? PF_RI_SUB(t1, t4) : PF_RI_ADD(t1, t4));                          \
     }
 
 #if PFFFT_TERMINAL_RADIX8
@@ -2895,9 +2898,9 @@ static NEVER_INLINE(void) passf5_il_ip_ps(int ido, v4sf* c, const float* wa1, co
             const __m256 t1 = PF_RI_SUB(s0, s2), t2 = PF_RI_ADD(s0, s2), t3 = PF_RI_ADD(s1, s3);                       \
             const __m256 t4 = PF_RIX(F, PF_RI_SUB(s1, s3), PF_RI_SUB(s3, s1));                                         \
             ST(ch, PF_RI_ADD(t2, t3));                                                                                 \
-            ST(ch + 2 * l1ido, PF_RI_ADD(t1, t4));                                                                     \
-            ST(ch + 4 * l1ido, PF_RI_SUB(t2, t3));                                                                     \
-            ST(ch + 6 * l1ido, PF_RI_SUB(t1, t4));                                                                     \
+            ST(ch + (ptrdiff_t)(2 * l1ido), PF_RI_ADD(t1, t4));                                                        \
+            ST(ch + (ptrdiff_t)(4 * l1ido), PF_RI_SUB(t2, t3));                                                        \
+            ST(ch + (ptrdiff_t)(6 * l1ido), PF_RI_SUB(t1, t4));                                                        \
         }                                                                                                              \
         {                                                                                                              \
             const __m256 d0 = PF_RI_SUB(PF_RI_LD(cc), PF_RI_LD(cc + 8));                                               \
@@ -2912,10 +2915,10 @@ static NEVER_INLINE(void) passf5_il_ip_ps(int ido, v4sf* c, const float* wa1, co
             const __m256 a = PF_RI_ADD(p1, p3), b = PF_RI_SUB(p1, p3);                                                 \
             const __m256 q3 = PF_RI(F, a, b), se = PF_RI_SWAP(PF_RI(F, b, a));                                         \
             const __m256 f = _mm256_fmadd_ps(k8, se, t1), g = _mm256_fnmadd_ps(k8, se, t1);                            \
-            ST(ch + 1 * l1ido, _mm256_fmadd_ps(k8, q3, t2));                                                           \
-            ST(ch + 3 * l1ido, PF_RI(F, f, g));                                                                        \
-            ST(ch + 5 * l1ido, _mm256_fnmadd_ps(k8, q3, t2));                                                          \
-            ST(ch + 7 * l1ido, PF_RI(F, g, f));                                                                        \
+            ST(ch + (ptrdiff_t)(1 * l1ido), _mm256_fmadd_ps(k8, q3, t2));                                              \
+            ST(ch + (ptrdiff_t)(3 * l1ido), PF_RI(F, f, g));                                                           \
+            ST(ch + (ptrdiff_t)(5 * l1ido), _mm256_fnmadd_ps(k8, q3, t2));                                             \
+            ST(ch + (ptrdiff_t)(7 * l1ido), PF_RI(F, g, f));                                                           \
         }                                                                                                              \
     }
 
@@ -2932,8 +2935,8 @@ static NEVER_INLINE(void) passf5_il_ip_ps(int ido, v4sf* c, const float* wa1, co
             const __m256 u = _mm256_mul_ps(taui, PF_RI_SWAP(PF_RI_SUB(s1, s2)));                                       \
             const __m256 a = PF_RI_ADD(c, u), b = PF_RI_SUB(c, u);                                                     \
             ST(ch, PF_RI_ADD(s0, t));                                                                                  \
-            ST(ch + 4 * l1ido, PF_RI(F, a, b));                                                                        \
-            ST(ch + 2 * l1ido, PF_RI(F, b, a));                                                                        \
+            ST(ch + (ptrdiff_t)(4 * l1ido), PF_RI(F, a, b));                                                           \
+            ST(ch + (ptrdiff_t)(2 * l1ido), PF_RI(F, b, a));                                                           \
         }                                                                                                              \
         {                                                                                                              \
             const __m256 d0 = PF_RI_SUB(PF_RI_LD(cc), PF_RI_LD(cc + 6));                                               \
@@ -2942,9 +2945,9 @@ static NEVER_INLINE(void) passf5_il_ip_ps(int ido, v4sf* c, const float* wa1, co
             const __m256 t = PF_RI_ADD(d1, d2), c = _mm256_fmadd_ps(taur, t, d0);                                      \
             const __m256 u = _mm256_mul_ps(taui, PF_RI_SWAP(PF_RI_SUB(d1, d2)));                                       \
             const __m256 a = PF_RI_ADD(c, u), b = PF_RI_SUB(c, u);                                                     \
-            ST(ch + 3 * l1ido, PF_RI_ADD(d0, t));                                                                      \
-            ST(ch + 1 * l1ido, PF_RI(F, a, b));                                                                        \
-            ST(ch + 5 * l1ido, PF_RI(F, b, a));                                                                        \
+            ST(ch + (ptrdiff_t)(3 * l1ido), PF_RI_ADD(d0, t));                                                         \
+            ST(ch + (ptrdiff_t)(1 * l1ido), PF_RI(F, a, b));                                                           \
+            ST(ch + (ptrdiff_t)(5 * l1ido), PF_RI(F, b, a));                                                           \
         }                                                                                                              \
     }
 #endif /* PFFFT_TERMINAL_RADIX8 */
@@ -3255,7 +3258,7 @@ static ALWAYS_INLINE(v4sf*) cfftf1_passes_ps(int n, v4sf* in, v4sf* out, int k1,
     if (interleave) {
         int k;
         for (k = 0; k < n; ++k) {
-            PF_INTERLEAVE2_ST(VLD(in, 2 * k), VLD(in, 2 * k + 1), il_out, 2 * k, 2 * k + 1);
+            PF_INTERLEAVE2_ST(VLD(in, (ptrdiff_t)(2 * k)), VLD(in, 2 * k + 1), il_out, (ptrdiff_t)(2 * k), 2 * k + 1);
         }
         return il_out;
     }
@@ -3316,22 +3319,26 @@ cfftf1_il_ps(int n, const v4sf* input, v4sf* work1, v4sf* work2, const float* wa
     if (input == work1 && ip != 8 && ip != 6) {
         /* an if-chain, not a switch: no jump table in the 8-lane code */
         if (ip == 4) {
-            passf4_il_ip_ps(idot, work1, &wa[0], &wa[idot], &wa[2 * idot], fsign);
+            passf4_il_ip_ps(idot, work1, &wa[0], &wa[idot], &wa[(ptrdiff_t)(2 * idot)], fsign);
         } else if (ip == 2) {
             passf2_il_ip_ps(idot, work1, &wa[0], fsign);
         } else if (ip == 3) {
             passf3_il_ip_ps(idot, work1, &wa[0], &wa[idot], fsign);
         } else {
             assert(ip == 5);
-            passf5_il_ip_ps(idot, work1, &wa[0], &wa[idot], &wa[2 * idot], &wa[3 * idot], fsign);
+            passf5_il_ip_ps(idot, work1, &wa[0], &wa[idot], &wa[(ptrdiff_t)(2 * idot)], &wa[(ptrdiff_t)(3 * idot)],
+                            fsign);
         }
         return PF_RI_TAIL(ri, n, work1, work2, 3, ip, (ip - 1) * idot, wa, ifac, isign);
     }
 #endif
     if (input != work1 && ip != 8 && ip != 6) {
         switch (ip) {
-            case 5: passf5_il_ps(idot, input, work1, &wa[0], &wa[idot], &wa[2 * idot], &wa[3 * idot], fsign); break;
-            case 4: passf4_il_ps(idot, input, work1, &wa[0], &wa[idot], &wa[2 * idot], fsign); break;
+            case 5:
+                passf5_il_ps(idot, input, work1, &wa[0], &wa[idot], &wa[(ptrdiff_t)(2 * idot)],
+                             &wa[(ptrdiff_t)(3 * idot)], fsign);
+                break;
+            case 4: passf4_il_ps(idot, input, work1, &wa[0], &wa[idot], &wa[(ptrdiff_t)(2 * idot)], fsign); break;
             case 3: passf3_il_ps(idot, input, work1, &wa[0], &wa[idot], fsign); break;
             default:
                 assert(ip == 2);
@@ -3341,7 +3348,8 @@ cfftf1_il_ps(int n, const v4sf* input, v4sf* work1, v4sf* work2, const float* wa
         return PF_RI_TAIL(ri, n, work1, work2, 3, ip, (ip - 1) * idot, wa, ifac, isign);
     }
     for (k = 0; k < n; ++k) {
-        PF_UNINTERLEAVE2_ST(VLD(input, 2 * k), VLD(input, 2 * k + 1), work2, 2 * k, 2 * k + 1);
+        PF_UNINTERLEAVE2_ST(VLD(input, (ptrdiff_t)(2 * k)), VLD(input, 2 * k + 1), work2, (ptrdiff_t)(2 * k),
+                            2 * k + 1);
     }
     return PF_RI_TAIL(ri, n, work2, work1, 2, 1, 0, wa, ifac, isign);
 }
@@ -3552,7 +3560,7 @@ static NEVER_INLINE(void) cfft_df_forward_ps(int n, v4sf* x, v4sf* tmp, int k1, 
                                              const int* ifac, int levels PF_RI_PARAM) {
     const int leaves = 1 << (2 * levels), nleaf = n / leaves;
     int leaf, level;
-    for (leaf = 0; leaf < leaves; ++leaf, x += 2 * nleaf) {
+    for (leaf = 0; leaf < leaves; ++leaf, x += (ptrdiff_t)(2 * nleaf)) {
         int idot = 2 * (n / 4), w = iw; /* a leg of the group of a level, and its twiddles */
         for (level = 0; level < levels; ++level, w += 3 * idot, idot /= 4) {
             if (leaf % (leaves >> (2 * level)) == 0) {
@@ -3578,12 +3586,13 @@ static NEVER_INLINE(void) cfft_df_backward_ps(int n, v4sf* x, v4sf* tmp, int k1,
     int leaf, level;
     for (leaf = 0; leaf < leaves; ++leaf) {
         int idot = 2 * nleaf, w = w_leaf; /* a leg of the group of a level, and its twiddles */
-        cfft_df_leaf_ps(nleaf, x + 2 * leaf * nleaf, tmp, k1 + levels, w_leaf, wa, ifac, +1 PF_RI_ARG(ri));
+        cfft_df_leaf_ps(nleaf, x + (ptrdiff_t)(2 * leaf * nleaf), tmp, k1 + levels, w_leaf, wa, ifac, +1 PF_RI_ARG(ri));
         for (level = levels - 1; level >= 0; --level, idot *= 4) {
             const int group = leaves >> (2 * level); /* its leaves */
             w -= 3 * idot;
             if ((leaf + 1) % group == 0) {
-                passb4_dit_ip_ps(idot, x + 2 * (leaf + 1 - group) * nleaf, &wa[w], &wa[w + idot], &wa[w + 2 * idot]);
+                passb4_dit_ip_ps(idot, x + (ptrdiff_t)(2 * (leaf + 1 - group) * nleaf), &wa[w], &wa[w + idot],
+                                 &wa[w + 2 * idot]);
             }
         }
     }
@@ -3600,19 +3609,19 @@ static NEVER_INLINE(void) cfftf1_df_natural_ps(int n, v4sf* x, v4sf* tmp, int k1
     if (deep > 0) {
         const int idot = 2 * (n / 4), regions = 1 << (2 * deep), nleaf = n / regions;
         const int tile = regions < (PFFFT_DEPTH_FIRST_TILE) ? regions : (PFFFT_DEPTH_FIRST_TILE);
-        v4sf* leaf_tmp = tmp + 2 * n;
+        v4sf* leaf_tmp = tmp + (ptrdiff_t)(2 * n);
         int j, q, c, c0;
         passf4_ps(idot, 1, x, tmp, &wa[iw], &wa[iw + idot], &wa[iw + 2 * idot], -1.f);
         for (j = 0; j < 4; ++j) {
-            cfft_df_forward_ps(n / 4, tmp + j * idot, leaf_tmp, k1 + 1, iw + 3 * idot, wa, ifac,
+            cfft_df_forward_ps(n / 4, tmp + (ptrdiff_t)(j * idot), leaf_tmp, k1 + 1, iw + 3 * idot, wa, ifac,
                                deep - 1 PF_RI_ARG(ri));
         }
         /* a tile of regions at a time: see PFFFT_DEPTH_FIRST_TILE */
         for (c0 = 0; c0 < regions; c0 += tile) {
             for (q = 0; q < nleaf; ++q) {
-                v4sf* to = x + 2 * (c0 + regions * q);
+                v4sf* to = x + (ptrdiff_t)(2 * (c0 + regions * q));
                 for (c = c0; c < c0 + tile; ++c, to += 2) {
-                    const v4sf* from = tmp + 2 * (rev[c] * nleaf + q);
+                    const v4sf* from = tmp + (ptrdiff_t)(2 * (rev[c] * nleaf + q));
                     VST(to, 0, VLD(from, 0));
                     VST(to, 1, VLD(from, 1));
                 }
@@ -3632,20 +3641,20 @@ static NEVER_INLINE(void) cfftb1_df_natural_ps(int n, v4sf* x, v4sf* tmp, int k1
     if (deep > 0) {
         const int idot = 2 * (n / 4), regions = 1 << (2 * deep), nleaf = n / regions;
         const int tile = regions < (PFFFT_DEPTH_FIRST_TILE) ? regions : (PFFFT_DEPTH_FIRST_TILE);
-        v4sf* leaf_tmp = tmp + 2 * n;
+        v4sf* leaf_tmp = tmp + (ptrdiff_t)(2 * n);
         int j, q, c, c0;
         for (c0 = 0; c0 < regions; c0 += tile) {
             for (q = 0; q < nleaf; ++q) {
-                const v4sf* from = x + 2 * (c0 + regions * q);
+                const v4sf* from = x + (ptrdiff_t)(2 * (c0 + regions * q));
                 for (c = c0; c < c0 + tile; ++c, from += 2) {
-                    v4sf* to = tmp + 2 * (rev[c] * nleaf + q);
+                    v4sf* to = tmp + (ptrdiff_t)(2 * (rev[c] * nleaf + q));
                     VST(to, 0, VLD(from, 0));
                     VST(to, 1, VLD(from, 1));
                 }
             }
         }
         for (j = 0; j < 4; ++j) {
-            cfft_df_backward_ps(n / 4, tmp + j * idot, leaf_tmp, k1 + 1, iw + 3 * idot, wa, ifac,
+            cfft_df_backward_ps(n / 4, tmp + (ptrdiff_t)(j * idot), leaf_tmp, k1 + 1, iw + 3 * idot, wa, ifac,
                                 deep - 1 PF_RI_ARG(ri));
         }
         passb4_dit_op_ps(idot, tmp, x, &wa[iw], &wa[iw + idot], &wa[iw + 2 * idot]);
@@ -3662,7 +3671,7 @@ static NEVER_INLINE(void) cfftf1_df_slices_ps(int n, v4sf* x, v4sf* tmp, int k1,
                                               const int* ifac, int top, int deep, const int* rev PF_RI_PARAM) {
     const int slices = 1 << (2 * top), nslice = n / slices;
     int slice, level;
-    for (slice = 0; slice < slices; ++slice, x += 2 * nslice) {
+    for (slice = 0; slice < slices; ++slice, x += (ptrdiff_t)(2 * nslice)) {
         int idot = 2 * (n / 4), w = iw;
         for (level = 0; level < top; ++level, w += 3 * idot, idot /= 4) {
             if (slice % (slices >> (2 * level)) == 0) {
@@ -3684,12 +3693,14 @@ static NEVER_INLINE(void) cfftb1_df_slices_ps(int n, v4sf* x, v4sf* tmp, int k1,
     int slice, level;
     for (slice = 0; slice < slices; ++slice) {
         int idot = 2 * nslice, w = w_slice;
-        cfftb1_df_natural_ps(nslice, x + 2 * slice * nslice, tmp, k1 + top, w_slice, wa, ifac, deep, rev PF_RI_ARG(ri));
+        cfftb1_df_natural_ps(nslice, x + (ptrdiff_t)(2 * slice * nslice), tmp, k1 + top, w_slice, wa, ifac, deep,
+                             rev PF_RI_ARG(ri));
         for (level = top - 1; level >= 0; --level, idot *= 4) {
             const int group = slices >> (2 * level); /* its slices */
             w -= 3 * idot;
             if ((slice + 1) % group == 0) {
-                passb4_dit_ip_ps(idot, x + 2 * (slice + 1 - group) * nslice, &wa[w], &wa[w + idot], &wa[w + 2 * idot]);
+                passb4_dit_ip_ps(idot, x + (ptrdiff_t)(2 * (slice + 1 - group) * nslice), &wa[w], &wa[w + idot],
+                                 &wa[w + 2 * idot]);
             }
         }
     }
@@ -3706,9 +3717,10 @@ cfftf1_df_ps(int n, const v4sf* input, v4sf* x, v4sf* tmp, const float* wa, cons
     const int idot = 2 * (n / 4);
     int j;
     assert(top >= 1 && ifac[2] == 4 && x != tmp && x != input);
-    passf4_il_ps(idot, input, x, &wa[0], &wa[idot], &wa[2 * idot], -1.f);
+    passf4_il_ps(idot, input, x, &wa[0], &wa[idot], &wa[(ptrdiff_t)(2 * idot)], -1.f);
     for (j = 0; j < 4; ++j) {
-        cfftf1_df_slices_ps(n / 4, x + j * idot, tmp, 3, 3 * idot, wa, ifac, top - 1, deep, rev PF_RI_ARG(ri));
+        cfftf1_df_slices_ps(n / 4, x + (ptrdiff_t)(j * idot), tmp, 3, 3 * idot, wa, ifac, top - 1, deep,
+                            rev PF_RI_ARG(ri));
     }
 }
 
@@ -3723,9 +3735,10 @@ cfftb1_df_ps(int n, v4sf* x, v4sf* out, v4sf* tmp, const float* wa, const int* i
     int j;
     assert(top >= 1 && ifac[2] == 4 && x != tmp && x != out);
     for (j = 0; j < 4; ++j) {
-        cfftb1_df_slices_ps(n / 4, x + j * idot, tmp, 3, 3 * idot, wa, ifac, top - 1, deep, rev PF_RI_ARG(ri));
+        cfftb1_df_slices_ps(n / 4, x + (ptrdiff_t)(j * idot), tmp, 3, 3 * idot, wa, ifac, top - 1, deep,
+                            rev PF_RI_ARG(ri));
     }
-    passb4_dit_ol_ps(idot, x, out, &wa[0], &wa[idot], &wa[2 * idot]);
+    passb4_dit_ol_ps(idot, x, out, &wa[0], &wa[idot], &wa[(ptrdiff_t)(2 * idot)]);
 }
 #endif /* PFFFT_DEPTH_FIRST */
 #endif /* !PFFFT_SHORT_TU_PART */

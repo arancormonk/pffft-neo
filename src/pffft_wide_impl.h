@@ -433,7 +433,7 @@ static W8_INLINE(void)
     VST(q1, 1, i[1]);
     VST(q1, step, r[2]);
     VST(q1, step + 1, i[2]);
-    VST(q1, 2 * step, r[3]);
+    VST(q1, (ptrdiff_t)(2 * step), r[3]);
     VST(q1, 2 * step + 1, i[3]);
 }
 
@@ -445,12 +445,12 @@ static W8_INLINE(void)
 typedef volatile v4sf w8_waiting;
 
 static W8_INLINE(void) w8_wait(w8_waiting* w, const v4sf* xr, const v4sf* xi, int j) {
-    w[2 * j] = xr[j];
+    w[(ptrdiff_t)(2 * j)] = xr[j];
     w[2 * j + 1] = xi[j];
 }
 
 static W8_INLINE(void) w8_resume(const w8_waiting* w, v4sf* xr, v4sf* xi, int j) {
-    xr[j] = w[2 * j];
+    xr[j] = w[(ptrdiff_t)(2 * j)];
     xi[j] = w[2 * j + 1];
 }
 #else
@@ -561,21 +561,22 @@ static W8_INLINE(void)
         v4sf xr[8], xi[8];
         W8_UNROLL
         for (j = 0; j < 8; ++j) {
-            const v4sf* p = streams ? in + 2 * (b / 2) + w8_df_stream(Ncvec, b, j) : in + 2 * j;
+            const v4sf* p =
+                streams ? in + (ptrdiff_t)(2 * (b / 2)) + w8_df_stream(Ncvec, b, j) : in + (ptrdiff_t)(2 * j);
             ar[j] = w8_read(p);
             ai[j] = w8_read(p + 1);
         }
         w8_forward_rows(ar, ai, e, 1, xr, xi);
         w8_dft8_even(xr, xi, -1.f);
-        w8_cplx_store(out + 2 * b, ordered, xr[0], xi[0]);
-        w8_cplx_store(out + 2 * (b + nb * 4), ordered, xr[2], xi[2]);
-        w8_cplx_store(out + 2 * (b + nb * 2), ordered, xr[1], xi[1]);
-        w8_cplx_store(out + 2 * (b + nb * 6), ordered, xr[3], xi[3]);
+        w8_cplx_store(out + (ptrdiff_t)(2 * b), ordered, xr[0], xi[0]);
+        w8_cplx_store(out + (ptrdiff_t)(2 * (b + nb * 4)), ordered, xr[2], xi[2]);
+        w8_cplx_store(out + (ptrdiff_t)(2 * (b + nb * 2)), ordered, xr[1], xi[1]);
+        w8_cplx_store(out + (ptrdiff_t)(2 * (b + nb * 6)), ordered, xr[3], xi[3]);
         w8_dft8_odd(xr + 4, xi + 4, -1.f);
-        w8_cplx_store(out + 2 * (b + nb), ordered, xr[4], xi[4]);
-        w8_cplx_store(out + 2 * (b + nb * 5), ordered, xr[6], xi[6]);
-        w8_cplx_store(out + 2 * (b + nb * 3), ordered, xr[5], xi[5]);
-        w8_cplx_store(out + 2 * (b + nb * 7), ordered, xr[7], xi[7]);
+        w8_cplx_store(out + (ptrdiff_t)(2 * (b + nb)), ordered, xr[4], xi[4]);
+        w8_cplx_store(out + (ptrdiff_t)(2 * (b + nb * 5)), ordered, xr[6], xi[6]);
+        w8_cplx_store(out + (ptrdiff_t)(2 * (b + nb * 3)), ordered, xr[5], xi[5]);
+        w8_cplx_store(out + (ptrdiff_t)(2 * (b + nb * 7)), ordered, xr[7], xi[7]);
     }
 }
 
@@ -590,7 +591,7 @@ static W8_INLINE(void)
         v4sf xr[8], xi[8];
         W8_UNROLL
         for (j = 0; j < 8; ++j) {
-            w8_cplx_load(in + 2 * (b + nb * j), ordered, &xr[j], &xi[j]);
+            w8_cplx_load(in + (ptrdiff_t)(2 * (b + nb * j)), ordered, &xr[j], &xi[j]);
         }
         w8_backward_rows(xr, xi, e, 1, q, q + step, step, half);
     }
@@ -720,10 +721,10 @@ static W8_INLINE(void) w8_real_store(float* out, int L, int b, int ordered, int 
         VST((v4sf*)out, 16 * b + 2 * s, *re);
         VST((v4sf*)out, 16 * b + 2 * s + 1, *im);
     } else if (s < 4) {
-        v4sf* o = (v4sf*)(out + 2 * (8 * b + L * s));
+        v4sf* o = (v4sf*)(out + (ptrdiff_t)(2 * (8 * b + L * s)));
         W8_STORE2(W8_INTERLEAVE2, *re, *im, o, 0, 1);
     } else {
-        float* c = out + 2 * (L * (s - 3) - 8 * (b + 1)); /* chunk C(b) */
+        float* c = out + (ptrdiff_t)(2 * (L * (s - 3) - 8 * (b + 1))); /* chunk C(b) */
         const v4sf r = _mm256_permutevar8x32_ps(*re, w8_rev_rot()), i = _mm256_permutevar8x32_ps(*im, w8_rev_rot());
         v4sf o0, o1;
         W8_INTERLEAVE2(r, i, o0, o1);
@@ -739,7 +740,7 @@ static W8_INLINE(void) w8_real_store(float* out, int L, int b, int ordered, int 
 static ALWAYS_INLINE(void) w8_real_store_ordered_finish(float* out, int L, const float* sr, const float* si) {
     int m;
     for (m = 0; m < 4; ++m) {
-        out[2 * (L / 2 + L * m)] = sr[m];
+        out[(ptrdiff_t)(2 * (L / 2 + L * m))] = sr[m];
         out[2 * (L / 2 + L * m) + 1] = si[m];
     }
 }
@@ -750,13 +751,13 @@ static W8_INLINE(void) w8_real_load(const float* in, int L, int b, int ordered, 
         *re = VLD((const v4sf*)in, 16 * b + 2 * s);
         *im = VLD((const v4sf*)in, 16 * b + 2 * s + 1);
     } else if (s < 4) {
-        const v4sf* i = (const v4sf*)(in + 2 * (8 * b + L * s));
+        const v4sf* i = (const v4sf*)(in + (ptrdiff_t)(2 * (8 * b + L * s)));
         W8_UNINTERLEAVE2(VLD(i, 0), VLD(i, 1), *re, *im);
     } else {
         /* undo the deinterleaving shuffle's lane order and reverse lanes 1..7 at once */
         const __m256i idx = _mm256_setr_epi32(0, 7, 6, 3, 2, 5, 4, 1);
-        const float* c = in + 2 * (L * (s - 3) - 8 * (b + 1));         /* chunk C(b) */
-        const float* z0 = b ? c + 16 : in + 2 * (L / 2 + L * (s - 4)); /* lane 0 */
+        const float* c = in + (ptrdiff_t)(2 * (L * (s - 3) - 8 * (b + 1)));         /* chunk C(b) */
+        const float* z0 = b ? c + 16 : in + (ptrdiff_t)(2 * (L / 2 + L * (s - 4))); /* lane 0 */
         const v4sf c0 = VLD((const v4sf*)c, 0), c1 = VLD((const v4sf*)c, 1);
         const v4sf r = _mm256_shuffle_ps(c0, c1, _MM_SHUFFLE(2, 0, 2, 0));
         const v4sf i = _mm256_shuffle_ps(c0, c1, _MM_SHUFFLE(3, 1, 3, 1));
@@ -779,13 +780,13 @@ static W8_INLINE(void)
     v4sf xr[8], xi[8];
     int t;
     ar[0] = w8_read(before);
-    ai[0] = w8_read(b ? in + 16 * b : &zero);
+    ai[0] = w8_read(b ? in + (ptrdiff_t)(16 * b) : &zero);
     W8_UNROLL
     for (t = 1; t < 8; ++t) {
-        ar[t] = w8_read(in + 16 * b + 2 * t - 1);
-        ai[t] = w8_read(in + 16 * b + 2 * t);
+        ar[t] = w8_read(in + (ptrdiff_t)(16 * b) + (ptrdiff_t)(2 * t) - 1);
+        ai[t] = w8_read(in + (ptrdiff_t)(16 * b) + (ptrdiff_t)(2 * t));
     }
-    w8_forward_rows(ar, ai, e + 14 * b, 0, xr, xi);
+    w8_forward_rows(ar, ai, e + (ptrdiff_t)(14 * b), 0, xr, xi);
     w8_dft8_even(xr, xi, -1.f); /* bins 0, 2, 4, 6: Y_0, Y_2, conj(Z_3), conj(Z_1) */
     if (b == 0) {
         xi[0] = W8_SET_LANE0(xi[0], xr[2]); /* F(N/2) */
@@ -837,7 +838,8 @@ static W8_INLINE(void)
     for (j = 0; j < 4; ++j) {
         xi[j + 4] = VSUB(VZERO(), xi[j + 4]);
     }
-    w8_backward_rows(xr, xi, e + 14 * b, 0, b ? out + 16 * b - 1 : first, out + 16 * b + 1, 2, 8);
+    w8_backward_rows(xr, xi, e + (ptrdiff_t)(14 * b), 0, b ? out + (ptrdiff_t)(16 * b) - 1 : first,
+                     out + (ptrdiff_t)(16 * b) + 1, 2, 8);
     if (b == 0) {
         VST(out, 0, first[0]);
     }
@@ -864,7 +866,7 @@ static W8_INLINE(void)
         assert(in != out);
         w8_real_finalize_block(in, in, fout, L, 0, e, ordered);
         for (b = 1; b < dk; ++b) {
-            w8_real_finalize_block(in, in + 16 * b - 1, fout, L, b, e, ordered);
+            w8_real_finalize_block(in, in + (ptrdiff_t)(16 * b) - 1, fout, L, b, e, ordered);
         }
     }
     W8_ZEROUPPER();
@@ -874,8 +876,8 @@ static W8_INLINE(void)
         w8_real_store_ordered_finish(fout, L, sub, sub + 4);
     } else {
         for (m = 0; m < 4; ++m) {
-            *(float*)(out + 8 + 2 * m) = sub[m];
-            *(float*)(out + 9 + 2 * m) = sub[4 + m];
+            *(float*)(out + 8 + (ptrdiff_t)(2 * m)) = sub[m];
+            *(float*)(out + 9 + (ptrdiff_t)(2 * m)) = sub[4 + m];
         }
     }
 }
@@ -975,8 +977,8 @@ W8_ENTRY(void) pffft_w8_zreorder(const PFFFT_Setup* setup, const float* in, floa
         if (direction == PFFFT_FORWARD) {
             float sr[4], si[4];
             for (m = 0; m < 4; ++m) { /* block 0's Z lanes 0: X[L/2 + L*m] */
-                sr[m] = in[(8 + 2 * m) * W8_SIMD_SZ];
-                si[m] = in[(9 + 2 * m) * W8_SIMD_SZ];
+                sr[m] = in[(ptrdiff_t)((8 + 2 * m) * W8_SIMD_SZ)];
+                si[m] = in[(ptrdiff_t)((9 + 2 * m) * W8_SIMD_SZ)];
             }
             if (W8_CLANG) {
                 w8_real_reorder_block(in, out, L, 0, 1);
@@ -1156,7 +1158,9 @@ static NEVER_INLINE(void)
 
 /* a depth-first setup: the order of the regions of a slice, 4^(df_levels
    - 1) entries after the twiddles when df_levels > 1 */
-static ALWAYS_INLINE(int*) w8_df_rev(const PFFFT_Setup* s) { return (int*)(s->e + 2 * s->Ncvec * W8_SIMD_SZ); }
+static ALWAYS_INLINE(int*) w8_df_rev(const PFFFT_Setup* s) {
+    return (int*)(s->e + (ptrdiff_t)(2 * s->Ncvec * W8_SIMD_SZ));
+}
 
 /* complex transforms of a depth-first setup: as pffft_transform_complex_df
    of the 4-lane code */
@@ -1460,8 +1464,8 @@ W8_ENTRY(int) pffft_w8_zconvolve_zp(const PFFFT_Setup* s, const float* x, const 
         VST(vab, 0, VMUL(x0, h0));
         VST(vab, 1, VMUL(x1, h0));
         for (j = 1; j < np; ++j) {
-            v4sf hr = VLD(vh, 2 * j);
-            VST(vab, 2 * j, VMUL(VLD(vx, 2 * j), hr));
+            v4sf hr = VLD(vh, (ptrdiff_t)(2 * j));
+            VST(vab, (ptrdiff_t)(2 * j), VMUL(VLD(vx, (ptrdiff_t)(2 * j)), hr));
             VST(vab, 2 * j + 1, VMUL(VLD(vx, 2 * j + 1), hr));
         }
         W8_ZEROUPPER();
@@ -1519,7 +1523,7 @@ pffft_w8_new_setup(int N, pffft_transform_t transform, int depth_first, int spli
         return NULL;
     }
     s->e = (float*)s->data;
-    s->twiddle = s->e + 2 * s->Ncvec * (W8_SIMD_SZ - 1);
+    s->twiddle = s->e + (ptrdiff_t)(2 * s->Ncvec * (W8_SIMD_SZ - 1));
 #if PFFFT_DEPTH_FIRST
     if (k) {
         cfft_df_rev(w8_df_rev(s), k);

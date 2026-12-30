@@ -415,7 +415,7 @@ t_check_setup_twiddles(const PFFFT_Setup* s, const char* backend) {
             const int first = cplx ? 0 : 1, count = cplx ? ido : (ido - 1) / 2;
             for (i = 0; i < count; ++i) {
                 t_twiddle_ld((first + i) * j * l1, n, &c, &sn);
-                bad += t_bits(wa[2 * i]) != t_bits(c) || t_bits(wa[2 * i + 1]) != t_bits(sn);
+                bad += t_bits(wa[(ptrdiff_t)(2 * i)]) != t_bits(c) || t_bits(wa[2 * i + 1]) != t_bits(sn);
             }
             wa += cplx ? 2 * ido : ido;
         }
