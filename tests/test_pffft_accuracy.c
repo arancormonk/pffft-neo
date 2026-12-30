@@ -2433,6 +2433,17 @@ main(int argc, char** argv) {
             }
         }
     }
+    {
+        /* longer ones, with rows of 125 vectors in radix 3 (4, 4, 3, 5, 5, 5)
+           and radix 5 (4, 4, 5, 5, 5, 5): loops that no shorter length runs */
+        static const int longer[] = {24000, 40000};
+        size_t i;
+        for (i = 0; i < sizeof longer / sizeof longer[0]; ++i) {
+            if (longer[i] > max_n) {
+                counts[0] += test_prefetch_size(longer[i], 0);
+            }
+        }
+    }
     printf("prefetching passes: compared %d REAL and %d COMPLEX sizes\n", counts[0], counts[1]);
     /* a build that has them compares some: the forced setups run them */
     if (pffft_internal_has_prefetch() && pffft_simd_size() == 4 && (!counts[0] || !counts[1])) {

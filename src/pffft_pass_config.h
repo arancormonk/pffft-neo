@@ -124,6 +124,16 @@
 #define PFFFT_REAL_RADIX6_MAX_BYTES_WIDE 0
 #endif
 
+/* PFFFT_PREFETCH_NEXT_MAX_BYTES: in the prefetching passes (PFFFT_PREFETCH,
+   pffft_passes_impl.h), the largest block of a forward real pass, its p rows
+   of ido vectors, up to which the pass prefetches the next block instead of
+   each row's own stream. Against 4 KiB, 2 KiB took up to 2% longer, 8 KiB
+   from 2% less to 1% more and 16 KiB from 2% less to 4% more (Haswell, 36
+   real lengths from 4096 to 262144 points, forward). */
+#ifndef PFFFT_PREFETCH_NEXT_MAX_BYTES
+#define PFFFT_PREFETCH_NEXT_MAX_BYTES 4096
+#endif
+
 /* PFFFT_V3_RI_MIN_BYTES: the 256-bit [re | im] kernels of the last complex
    pass (setups with PFFFT_SETUP_RI, pffft_passes_impl.h) take a pass whose
    ip * l1 elements have more than this many bytes, 32 each: the pass of a
@@ -542,6 +552,9 @@
 #endif
 #if (PFFFT_V3_RI_MIN_BYTES) < 0
 #error "PFFFT_V3_RI_MIN_BYTES must not be negative"
+#endif
+#if (PFFFT_PREFETCH_NEXT_MAX_BYTES) < 0
+#error "PFFFT_PREFETCH_NEXT_MAX_BYTES must not be negative"
 #endif
 #if (PFFFT_REAL_RADIX6_MAX_BYTES) < 0 || (PFFFT_REAL_RADIX6_MAX_BYTES_WIDE) < 0
 #error "PFFFT_REAL_RADIX6_MAX_BYTES and ..._MAX_BYTES_WIDE must not be negative"

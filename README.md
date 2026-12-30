@@ -260,10 +260,12 @@ as it is. Where it takes 4 lanes, `pffft_new_setup()` uses them on Intel big
 cores (family 6, not Atom, not hybrid parts) for arrays of at least half the
 level-1 data cache, and for complex transforms on Ice Lake server cores from 1
 MiB. On Haswell,
-from 32 KiB per array on, they typically took 20 to 38% off backward and 7
-to 27% off forward real transforms and 9 to 18% off complex ones, but at
-lengths with factors 5 less: 20000 real points ran 4.5% faster backward and
-0.8% slower forward. AMD CPUs, smaller transforms and the depth-first
+from 32 KiB per array on, they typically took 17 to 41% off backward and 8
+to 33% off forward real transforms and 9 to 18% off complex ones (GCC), but
+at lengths with factors 5 less: 20000 real points ran 8% faster backward and
+2% faster forward. With Clang, forward real transforms below 128 KiB gained
+less, and some lost time (8192 points 1%, 12000 points 2%, 20000 points 4%).
+AMD CPUs, smaller transforms and the depth-first
 schedule run the passes without prefetches, as do builds with
 `-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` and builds that compile `pffft.c` without
 `src/pffft_prefetch_tu.c` and `PFFFT_PREFETCH_TU` (CMake defines it).

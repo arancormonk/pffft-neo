@@ -293,6 +293,48 @@ endif()
 add_test(NAME test_pffft_accuracy_v3ri COMMAND test_pffft_accuracy_v3ri)
 set_tests_properties(test_pffft_accuracy_v3ri PROPERTIES SKIP_RETURN_CODE 77)
 
+# The lines that the prefetching passes store to and prefetch: the test
+# compiles their unit itself, with macros that record both
+# (test_prefetch_lines.c), next to the library's other sources and objects.
+if(TARGET pffft_prefetch_object)
+    add_executable(
+        test_prefetch_lines
+        test_prefetch_lines.c
+        ../src/pffft.c
+        ../src/pffft_common.c
+    )
+    pffft_target_options(test_prefetch_lines)
+    # the unit's transforms and pffft.c's cannot share a translation unit
+    set_target_properties(test_prefetch_lines PROPERTIES UNITY_BUILD OFF)
+    pffft_add_short_source(test_prefetch_lines)
+    foreach(
+        object
+        IN
+        ITEMS pffft_lines_object pffft_v3_object pffft_wide_object
+    )
+        if(TARGET ${object})
+            target_sources(
+                test_prefetch_lines
+                PRIVATE $<TARGET_OBJECTS:${object}>
+            )
+        endif()
+    endforeach()
+    target_include_directories(
+        test_prefetch_lines
+        PRIVATE $<TARGET_PROPERTY:PFFFT,INCLUDE_DIRECTORIES>
+    )
+    target_compile_definitions(
+        test_prefetch_lines
+        PRIVATE $<TARGET_PROPERTY:PFFFT,COMPILE_DEFINITIONS>
+    )
+    pffft_variant_options(test_prefetch_lines)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(test_prefetch_lines PRIVATE m)
+    endif()
+    add_test(NAME test_prefetch_lines COMMAND test_prefetch_lines)
+    set_tests_properties(test_prefetch_lines PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # Buffers in the caller's structs, with the library compiled together with
 # the caller (test_struct_buffers.c): included into the test (unity) with
 # every compiler, and linked with link-time optimization with GCC, the

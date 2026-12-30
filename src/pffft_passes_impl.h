@@ -156,12 +156,20 @@
   pffft.c stays as it is) every pass of that unit prefetches, except the
   in-place codelets (pffft_codelets_impl.h), used by the in-place first
   pass and the depth-first schedule, which were not measured with them.
-  Passes without PF_PREFETCH: radix 2 (the plans of PFFFT_TERMINAL_RADIX8
-  have none with 4 lanes), the complex radix 5 (0 to 2% slower with
-  prefetches on Haswell, as in upstream PFFFT), radf8_ps and radf6_ps and
-  the shapes whose output is one stream (the hardware prefetcher follows
-  it), except radf4_ps at ido 3 and 4, whose loop prefetches for its single
-  interior pair.
+  Passes without prefetches: radix 2 (the plans of PFFFT_TERMINAL_RADIX8
+  have none with 4 lanes) and the complex radix 5 (0 to 2% slower with
+  prefetches on Haswell, as in upstream PFFFT).
+
+  A forward real pass of radix p writes blocks of p rows of ido vectors,
+  one block after the other, and in a block every other row from its end.
+  Long rows are p streams like those of the other passes. In a short row
+  the line PF_PREFETCH_DIST bytes further on belongs to another row, and
+  the line as far back to a row that is written already: with prefetches of
+  those alone and ido 3 to 16, radf4 stored to 40 to 80% of its lines
+  without one. Where a block has at most PFFFT_PREFETCH_NEXT_MAX_BYTES, the
+  pass prefetches the lines of the next block instead, p vectors for each
+  element of a row (next in PF_PREFETCH_PAIR and PF_PREFETCH_ENDS), which
+  takes fewer prefetches too. tests/test_prefetch_lines.c counts the lines.
 
   - PF_PREFETCH_DIST is 128 bytes, two lines: 64 and 256 measured within 2%
     of it on Haswell, as on upstream PFFFT's Xeons.
@@ -179,16 +187,70 @@
 #define PF_PREFETCH_DIST 128
 
 /* prefetch the line PF_PREFETCH_DIST bytes after (dir = 1) or before
-   (dir = -1) p */
+   (dir = -1) p, or that of p (dir = 0) */
 static ALWAYS_INLINE(void) pf_prefetch_line(const void* p, int dir) {
     const uintptr_t a = (uintptr_t)p + (uintptr_t)(intptr_t)(dir * PF_PREFETCH_DIST);
     // NOLINTNEXTLINE(performance-no-int-to-ptr) -- the address may lie beyond the array: no pointer arithmetic.
     _mm_prefetch((const char*)a, _MM_HINT_T0);
 }
 
-#define PF_PREFETCH(p, dir) pf_prefetch_line(p, dir)
+/* the same for the lines of the n vectors (a constant, at most 12) from p on */
+static ALWAYS_INLINE(void) pf_prefetch_block(const v4sf* p, int n, int dir) {
+    pf_prefetch_line(p, dir);
+    if (n > 4) {
+        pf_prefetch_line(p + 4, dir);
+    }
+    if (n > 8) {
+        pf_prefetch_line(p + 8, dir);
+    }
+}
+
+/* whether the blocks of a forward real pass are short enough to prefetch the
+   next one (above), where there is one: not in a pass of one block (l1 1) */
+#define PF_PREFETCH_NEXT(p, ido)                                                                                       \
+    ((unsigned long long)(p) * (unsigned long long)(ido) * sizeof(v4sf)                                                \
+     <= (unsigned long long)(PFFFT_PREFETCH_NEXT_MAX_BYTES))
+
+/* a forward real pass of radix p, before it stores the elements i - 1 and i
+   (or their mirror images) of the rows of the block ch. next, a constant:
+   prefetch the block next_block instead of each row's own stream. */
+static ALWAYS_INLINE(void)
+    pf_prefetch_pair(const v4sf* ch, const v4sf* next_block, int p, int ido, int i, const int next) {
+    if (next) {
+        pf_prefetch_block(next_block + (ptrdiff_t)(p * (i - 1)), 2 * p, 0);
+        return;
+    }
+    pf_prefetch_line(ch + i - 1, 1);
+    pf_prefetch_line(ch + (ptrdiff_t)(2 * ido) + i - 1, 1);
+    if (p > 4) {
+        pf_prefetch_line(ch + (ptrdiff_t)(4 * ido) + i - 1, 1);
+    }
+    pf_prefetch_line(ch + (ptrdiff_t)(2 * ido) - i - 1, -1);
+    if (p > 3) {
+        pf_prefetch_line(ch + (ptrdiff_t)(4 * ido) - i - 1, -1);
+    }
+}
+
+/* the same for the first element of the rows and, with an even ido, the
+   last one, which are in no pair */
+static ALWAYS_INLINE(void) pf_prefetch_ends(const v4sf* next_block, int p, int ido, const int next) {
+    if (next) {
+        pf_prefetch_block(next_block, p, 0);
+        if (ido % 2 == 0) {
+            pf_prefetch_block(next_block + (ptrdiff_t)(p * (ido - 1)), p, 0);
+        }
+    }
+}
+
+#define PF_PREFETCH(p, dir)                               pf_prefetch_line(p, dir)
+#define PF_PREFETCH_BLOCK(p, n)                           pf_prefetch_block(p, n, 1)
+#define PF_PREFETCH_PAIR(ch, next_block, p, ido, i, next) pf_prefetch_pair(ch, next_block, p, ido, i, next)
+#define PF_PREFETCH_ENDS(next_block, p, ido, next)        pf_prefetch_ends(next_block, p, ido, next)
 #else
 #define PF_PREFETCH(p, dir)
+#define PF_PREFETCH_BLOCK(p, n)
+#define PF_PREFETCH_PAIR(ch, next_block, p, ido, i, next)
+#define PF_PREFETCH_ENDS(next_block, p, ido, next)
 #endif
 /* the streams p, p + s, ..., p + 5 s (or 7 s), forward; written out: MSVC
    does not unroll a loop of them */
@@ -671,6 +733,9 @@ static NEVER_INLINE(void) radb2_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
   elements first, as FFTPACK does, made the even-ido lengths up to 9%
   slower out of cache (4 lanes, Haswell). With an odd ido a pass keeps
   FFTPACK's loops, DC elements first, and radix 3 its ido == 3 fast path.
+  The prefetching passes, which run from half the level-1 cache on, make
+  one sweep with an odd ido too: of two sweeps each waited for the lines
+  of short rows.
   The *_dc and *_rows helpers are the bodies of those loops; even is a
   constant. Only terminal_merge_plan gives a 3 or a 5 an even ido, so
   without PFFFT_TERMINAL_RADIX8 the even-ido code is left out.
@@ -685,17 +750,22 @@ static ALWAYS_INLINE(void) radf3_dc(int ido, int l1, int k, const v4sf* RESTRICT
     VST(ch, ido - 1 + (3 * k + 1) * ido, SVMADD(taur, cr2, VLD(cc, (ptrdiff_t)(k * ido))));
 }
 
+/* next: as in PF_PREFETCH_PAIR, a constant like even (radf4_groups and
+   radf5_rows too) */
 static ALWAYS_INLINE(void) radf3_rows(int ido, int l1, int k, const v4sf* RESTRICT cc, v4sf* RESTRICT ch,
-                                      const float* wa1, const float* wa2, const int even) {
+                                      const float* wa1, const float* wa2, const int even, const int next) {
     static const float taur = (float)-0.5;                   /* cos(2*pi/3)   */
     static const float taui = (float)0.86602540378443864676; /* sin(2*pi/3) = sqrt(3)/2 */
     int i, ic;
     v4sf ci2, di2, di3, cr2, dr2, dr3, ti2, ti3, tr2, tr3, wr1, wi1, wr2, wi2;
+#if PF_PREFETCH_PASSES
+    const v4sf* next_block = ch + (ptrdiff_t)(3 * (k < l1 - 1 ? k + 1 : k) * ido); /* the last one: itself */
+#endif
+    (void)next; /* read by the prefetching passes only */
+    PF_PREFETCH_ENDS(next_block, 3, ido, next);
     for (i = 2; i < ido; i += 2) {
         ic = ido - i;
-        PF_PREFETCH(ch + i - 1 + (ptrdiff_t)(3 * k * ido), 1);
-        PF_PREFETCH(ch + i - 1 + (ptrdiff_t)((3 * k + 2) * ido), 1);
-        PF_PREFETCH(ch + ic - 1 + (ptrdiff_t)((3 * k + 1) * ido), -1);
+        PF_PREFETCH_PAIR(ch + (ptrdiff_t)(3 * k * ido), next_block, 3, ido, i, next);
         wr1 = LD_PS1(wa1[i - 2]);
         wi1 = LD_PS1(wa1[i - 1]);
         dr2 = VLD(cc, i - 1 + (k + l1) * ido);
@@ -738,6 +808,65 @@ static ALWAYS_INLINE(void) radf3_rows(int ido, int l1, int k, const v4sf* RESTRI
 #endif
 }
 
+#if PF_PREFETCH_PASSES
+/* The drivers of the prefetching unit, for radix 3 (here), 4 and 5, make one
+   sweep for every ido. PF_SWEEP defines a sweep as a function of its own:
+   loops that share a function share its registers, and side by side some
+   took up to 7% longer (Haswell). The drivers test for ido <= 1, not
+   ido == 1: that tells the compiler that ido is positive in the sweeps,
+   without which Clang's took up to 9% longer. */
+#define PF_SWEEP(name, ido_, even, next)                                                                               \
+    static NEVER_INLINE(void)                                                                                          \
+        name(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1, const float* wa2) {        \
+        int k;                                                                                                         \
+        (void)ido;                                                                                                     \
+        for (k = 0; k < l1; k++) {                                                                                     \
+            radf3_dc(ido_, l1, k, cc, ch);                                                                             \
+            radf3_rows(ido_, l1, k, cc, ch, wa1, wa2, even, next);                                                     \
+        }                                                                                                              \
+    }
+PF_SWEEP(radf3_next_three_ps, 3, 0, 1)
+#if PFFFT_TERMINAL_RADIX8
+PF_SWEEP(radf3_next_even_ps, ido, 1, 1)
+PF_SWEEP(radf3_even_ps, ido, 1, 0)
+#endif
+PF_SWEEP(radf3_next_odd_ps, ido, 0, 1)
+PF_SWEEP(radf3_odd_ps, ido, 0, 0)
+#undef PF_SWEEP
+
+static NEVER_INLINE(void)
+    radf3_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1, const float* wa2) {
+    int k, next;
+    if (ido <= 1) { /* 1: one stream */
+        for (k = 0; k < l1; k++) {
+            PF_PREFETCH_BLOCK(ch + (ptrdiff_t)(3 * k), 3);
+            radf3_dc(1, l1, k, cc, ch);
+        }
+        return;
+    }
+    next = l1 > 1 && PF_PREFETCH_NEXT(3, ido);
+    if (ido == 3 && next) {
+        radf3_next_three_ps(ido, l1, cc, ch, wa1, wa2);
+        return;
+    }
+#if PFFFT_TERMINAL_RADIX8
+    if (ido % 2 == 0) {
+        if (next) {
+            radf3_next_even_ps(ido, l1, cc, ch, wa1, wa2);
+        } else {
+            radf3_even_ps(ido, l1, cc, ch, wa1, wa2);
+        }
+        return;
+    }
+#endif
+    assert(ido % 2 != 0); /* else from terminal_merge_plan only */
+    if (next) {
+        radf3_next_odd_ps(ido, l1, cc, ch, wa1, wa2);
+    } else {
+        radf3_odd_ps(ido, l1, cc, ch, wa1, wa2);
+    }
+}
+#else
 static NEVER_INLINE(void)
     radf3_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1, const float* wa2) {
     static const float taur = (float)-0.5;                   /* cos(2*pi/3)   */
@@ -748,7 +877,7 @@ static NEVER_INLINE(void)
     if (ido % 2 == 0) {
         for (k = 0; k < l1; k++) {
             radf3_dc(ido, l1, k, cc, ch);
-            radf3_rows(ido, l1, k, cc, ch, wa1, wa2, 1);
+            radf3_rows(ido, l1, k, cc, ch, wa1, wa2, 1, 0);
         }
         return;
     }
@@ -789,9 +918,10 @@ static NEVER_INLINE(void)
         return;
     }
     for (k = 0; k < l1; k++) {
-        radf3_rows(ido, l1, k, cc, ch, wa1, wa2, 0);
+        radf3_rows(ido, l1, k, cc, ch, wa1, wa2, 0, 0);
     }
 } /* radf3 */
+#endif
 
 static ALWAYS_INLINE(void) radb3_dc(int ido, int l1, int k, const v4sf* RESTRICT cc, v4sf* RESTRICT ch) {
     static const float taur = (float)-0.5;                    /* cos(2*pi/3)   */
@@ -854,6 +984,50 @@ static ALWAYS_INLINE(void) radb3_rows(int ido, int l1, int k, const v4sf* RESTRI
 #endif
 }
 
+#if PF_PREFETCH_PASSES
+#define PF_SWEEP(name, ido_, even)                                                                                     \
+    static NEVER_INLINE(void)                                                                                          \
+        name(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1, const float* wa2) {        \
+        int k;                                                                                                         \
+        (void)ido;                                                                                                     \
+        for (k = 0; k < l1; k++) {                                                                                     \
+            radb3_dc(ido_, l1, k, cc, ch);                                                                             \
+            radb3_rows(ido_, l1, k, cc, ch, wa1, wa2, even);                                                           \
+        }                                                                                                              \
+    }
+PF_SWEEP(radb3_three_ps, 3, 0)
+PF_SWEEP(radb3_odd_ps, ido, 0)
+#undef PF_SWEEP
+
+static NEVER_INLINE(void)
+    radb3_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1, const float* wa2) {
+    int k;
+    if (ido <= 1) { /* 1: three streams l1 apart */
+        for (k = 0; k < l1; k++) {
+            PF_PREFETCH(ch + k, 1);
+            PF_PREFETCH(ch + k + l1, 1);
+            PF_PREFETCH(ch + k + (ptrdiff_t)(2 * l1), 1);
+            radb3_dc(1, l1, k, cc, ch);
+        }
+        return;
+    }
+    if (ido == 3) {
+        radb3_three_ps(ido, l1, cc, ch, wa1, wa2);
+        return;
+    }
+#if PFFFT_TERMINAL_RADIX8
+    if (ido % 2 == 0) {
+        for (k = 0; k < l1; k++) {
+            radb3_dc(ido, l1, k, cc, ch);
+            radb3_rows(ido, l1, k, cc, ch, wa1, wa2, 1);
+        }
+        return;
+    }
+#endif
+    assert(ido % 2 != 0); /* else from terminal_merge_plan only */
+    radb3_odd_ps(ido, l1, cc, ch, wa1, wa2);
+}
+#else
 static NEVER_INLINE(void)
     radb3_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1, const float* wa2) {
     static const float taur = (float)-0.5;                   /* cos(2*pi/3)   */
@@ -870,17 +1044,6 @@ static NEVER_INLINE(void)
     }
 #endif
     assert(ido % 2 != 0); /* else from terminal_merge_plan only */
-#if PF_PREFETCH_PASSES
-    if (ido == 1) { /* the DC loop alone, with its streams l1 apart */
-        for (k = 0; k < l1; k++) {
-            PF_PREFETCH(ch + k, 1);
-            PF_PREFETCH(ch + k + l1, 1);
-            PF_PREFETCH(ch + k + (ptrdiff_t)(2 * l1), 1);
-            radb3_dc(1, l1, k, cc, ch);
-        }
-        return;
-    }
-#endif
     for (k = 0; k < l1; k++) {
         radb3_dc(ido, l1, k, cc, ch);
     }
@@ -917,16 +1080,25 @@ static NEVER_INLINE(void)
         radb3_rows(ido, l1, k, cc, ch, wa1, wa2, 0);
     }
 } /* radb3 */
+#endif
 
 /* Each forward group reads ido vectors from each of four legs separated by
    stride, and writes 4 * ido consecutive vectors. The inverse exchanges
    those layouts. Handle DC, the interior pairs and (for even ido) Nyquist
    together to avoid separate sweeps over the same cache lines. */
 static ALWAYS_INLINE(void) radf4_groups(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
-                                        const float* wa2, const float* wa3) {
+                                        const float* wa2, const float* wa3, const int next) {
     static const float minus_hsqt2 = (float)-M_SQRT1_2;
     const int stride = l1 * ido;
+    (void)next; /* read by the prefetching passes only */
     for (int k = 0; k < l1; ++k, cc += ido, ch += (ptrdiff_t)(4 * ido)) {
+#if PF_PREFETCH_PASSES
+        const v4sf* next_block = ch + (ptrdiff_t)(k < l1 - 1 ? 4 * ido : 0); /* the last one: itself */
+        if (ido == 1) {                                                      /* the first forward pass: one stream */
+            PF_PREFETCH_BLOCK(ch, 4);
+        }
+#endif
+        PF_PREFETCH_ENDS(next_block, 4, ido, next);
         v4sf a0 = VLD(cc, 0), a1 = VLD(cc, stride), a2 = VLD(cc, (ptrdiff_t)(2 * stride)),
              a3 = VLD(cc, (ptrdiff_t)(3 * stride));
         v4sf tr1 = VADD(a1, a3), tr2 = VADD(a0, a2);
@@ -936,10 +1108,7 @@ static ALWAYS_INLINE(void) radf4_groups(int ido, int l1, const v4sf* RESTRICT cc
         VST(ch, 4 * ido - 1, VSUB(tr2, tr1));
 
         for (int i = 2; i < ido; i += 2) {
-            PF_PREFETCH(ch + i - 1, 1);
-            PF_PREFETCH(ch + (ptrdiff_t)(2 * ido) + i - 1, 1);
-            PF_PREFETCH(ch + (ptrdiff_t)(2 * ido) - i - 1, -1);
-            PF_PREFETCH(ch + (ptrdiff_t)(4 * ido) - i - 1, -1);
+            PF_PREFETCH_PAIR(ch, next_block, 4, ido, i, next);
             v4sf cr2 = VLD(cc, stride + i - 1), ci2 = VLD(cc, stride + i);
             v4sf cr3 = VLD(cc, 2 * stride + i - 1), ci3 = VLD(cc, 2 * stride + i);
             v4sf cr4 = VLD(cc, 3 * stride + i - 1), ci4 = VLD(cc, 3 * stride + i);
@@ -1095,6 +1264,37 @@ static ALWAYS_INLINE(void) radf4_lines(int ido, int l1, const v4sf* RESTRICT cc,
 
 /* Specialize the twiddle-free case and the two short legs with a single
    interior pair. The compiler can hoist their twiddles out of the group loop. */
+#if PF_PREFETCH_PASSES
+/* (see the drivers of radix 3) */
+#define PF_SWEEP(name, ido_, next)                                                                                     \
+    static NEVER_INLINE(void) name(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,      \
+                                   const float* wa2, const float* wa3) {                                               \
+        (void)ido;                                                                                                     \
+        radf4_groups(ido_, l1, cc, ch, wa1, wa2, wa3, next);                                                           \
+    }
+PF_SWEEP(radf4_next_three_ps, 3, 1)
+PF_SWEEP(radf4_next_four_ps, 4, 1)
+PF_SWEEP(radf4_next_ps, ido, 1)
+PF_SWEEP(radf4_long_ps, ido, 0)
+#undef PF_SWEEP
+
+static NEVER_INLINE(void) radf4_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
+                                   const float* wa2, const float* wa3) {
+    if (ido <= 1) {
+        radf4_groups(1, l1, cc, ch, wa1, wa2, wa3, 0);
+    } else if (l1 > 1 && PF_PREFETCH_NEXT(4, ido)) {
+        if (ido == 3) {
+            radf4_next_three_ps(ido, l1, cc, ch, wa1, wa2, wa3);
+        } else if (ido == 4) {
+            radf4_next_four_ps(ido, l1, cc, ch, wa1, wa2, wa3);
+        } else {
+            radf4_next_ps(ido, l1, cc, ch, wa1, wa2, wa3);
+        }
+    } else {
+        radf4_long_ps(ido, l1, cc, ch, wa1, wa2, wa3);
+    }
+}
+#else
 static NEVER_INLINE(void) radf4_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
                                    const float* wa2, const float* wa3) {
 #if defined(PF_LINE_STORES) && PF_LINE_STORES
@@ -1104,19 +1304,20 @@ static NEVER_INLINE(void) radf4_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
     }
 #endif
     if (ido == 1) {
-        radf4_groups(1, l1, cc, ch, wa1, wa2, wa3);
+        radf4_groups(1, l1, cc, ch, wa1, wa2, wa3, 0);
         return;
     }
     if (ido == 3) {
-        radf4_groups(3, l1, cc, ch, wa1, wa2, wa3);
+        radf4_groups(3, l1, cc, ch, wa1, wa2, wa3, 0);
         return;
     }
     if (ido == 4) {
-        radf4_groups(4, l1, cc, ch, wa1, wa2, wa3);
+        radf4_groups(4, l1, cc, ch, wa1, wa2, wa3, 0);
         return;
     }
-    radf4_groups(ido, l1, cc, ch, wa1, wa2, wa3);
+    radf4_groups(ido, l1, cc, ch, wa1, wa2, wa3, 0);
 }
+#endif
 
 static ALWAYS_INLINE(void) radb4_groups(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
                                         const float* wa2, const float* wa3) {
@@ -1339,7 +1540,7 @@ static ALWAYS_INLINE(void) radf5_dc(int ido, int l1, int k, const v4sf* RESTRICT
 
 static ALWAYS_INLINE(void)
     radf5_rows(int ido, int l1, int k, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1, const float* wa2,
-               const float* wa3, const float* wa4, const int even) {
+               const float* wa3, const float* wa4, const int even, const int next) {
     static const float tr11 = (float)0.30901699437494742410;  /* cos(2*pi/5) = (sqrt(5)-1)/4 */
     static const float ti11 = (float)0.95105651629515357212;  /* sin(2*pi/5) */
     static const float tr12 = (float)-0.80901699437494742410; /* cos(4*pi/5) = -(sqrt(5)+1)/4 */
@@ -1348,13 +1549,14 @@ static ALWAYS_INLINE(void)
     int i, ic;
     v4sf ci2, di2, ci4, ci5, di3, di4, di5, ci3, cr2, cr3, dr2, dr3, dr4, dr5, cr5, cr4, ti2, ti3, ti5, ti4, tr2, tr3,
         tr4, tr5;
+#if PF_PREFETCH_PASSES
+    const v4sf* next_block = ch + (ptrdiff_t)ch_idx(1, 1, k < l1 ? k + 1 : k); /* the last one: itself */
+#endif
+    (void)next; /* read by the prefetching passes only */
+    PF_PREFETCH_ENDS(next_block, 5, ido, next);
     for (i = 3; i <= ido; i += 2) {
         ic = idp2 - i;
-        PF_PREFETCH(ch + ch_idx(i - 1, 1, k), 1);
-        PF_PREFETCH(ch + ch_idx(i - 1, 3, k), 1);
-        PF_PREFETCH(ch + ch_idx(i - 1, 5, k), 1);
-        PF_PREFETCH(ch + ch_idx(ic - 1, 2, k), -1);
-        PF_PREFETCH(ch + ch_idx(ic - 1, 4, k), -1);
+        PF_PREFETCH_PAIR(ch + (ptrdiff_t)ch_idx(1, 1, k), next_block, 5, ido, i - 1, next); /* i counts from 1 here */
         dr2 = LD_PS1(wa1[i - 3]);
         di2 = LD_PS1(wa1[i - 2]);
         dr3 = LD_PS1(wa2[i - 3]);
@@ -1420,6 +1622,54 @@ static ALWAYS_INLINE(void)
 #endif
 }
 
+#if PF_PREFETCH_PASSES
+#define PF_SWEEP(name, ido_, even, next)                                                                               \
+    static NEVER_INLINE(void) name(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,      \
+                                   const float* wa2, const float* wa3, const float* wa4) {                             \
+        int k;                                                                                                         \
+        (void)ido;                                                                                                     \
+        for (k = 1; k <= l1; ++k) {                                                                                    \
+            radf5_dc(ido_, l1, k, cc, ch);                                                                             \
+            radf5_rows(ido_, l1, k, cc, ch, wa1, wa2, wa3, wa4, even, next);                                           \
+        }                                                                                                              \
+    }
+#if PFFFT_TERMINAL_RADIX8
+PF_SWEEP(radf5_next_even_ps, ido, 1, 1)
+PF_SWEEP(radf5_even_ps, ido, 1, 0)
+#endif
+PF_SWEEP(radf5_next_odd_ps, ido, 0, 1)
+PF_SWEEP(radf5_odd_ps, ido, 0, 0)
+#undef PF_SWEEP
+
+static NEVER_INLINE(void) radf5_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
+                                   const float* wa2, const float* wa3, const float* wa4) {
+    int k, next;
+    if (ido <= 1) { /* 1: one stream */
+        for (k = 1; k <= l1; ++k) {
+            PF_PREFETCH_BLOCK(ch + (ptrdiff_t)ch_idx(1, 1, k), 5);
+            radf5_dc(1, l1, k, cc, ch);
+        }
+        return;
+    }
+    next = l1 > 1 && PF_PREFETCH_NEXT(5, ido);
+#if PFFFT_TERMINAL_RADIX8
+    if (ido % 2 == 0) {
+        if (next) {
+            radf5_next_even_ps(ido, l1, cc, ch, wa1, wa2, wa3, wa4);
+        } else {
+            radf5_even_ps(ido, l1, cc, ch, wa1, wa2, wa3, wa4);
+        }
+        return;
+    }
+#endif
+    assert(ido % 2 != 0); /* else from terminal_merge_plan only */
+    if (next) {
+        radf5_next_odd_ps(ido, l1, cc, ch, wa1, wa2, wa3, wa4);
+    } else {
+        radf5_odd_ps(ido, l1, cc, ch, wa1, wa2, wa3, wa4);
+    }
+}
+#else
 static NEVER_INLINE(void) radf5_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
                                    const float* wa2, const float* wa3, const float* wa4) {
     int k;
@@ -1427,7 +1677,7 @@ static NEVER_INLINE(void) radf5_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
     if (ido % 2 == 0) {
         for (k = 1; k <= l1; ++k) {
             radf5_dc(ido, l1, k, cc, ch);
-            radf5_rows(ido, l1, k, cc, ch, wa1, wa2, wa3, wa4, 1);
+            radf5_rows(ido, l1, k, cc, ch, wa1, wa2, wa3, wa4, 1, 0);
         }
         return;
     }
@@ -1440,9 +1690,10 @@ static NEVER_INLINE(void) radf5_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
         return;
     }
     for (k = 1; k <= l1; ++k) {
-        radf5_rows(ido, l1, k, cc, ch, wa1, wa2, wa3, wa4, 0);
+        radf5_rows(ido, l1, k, cc, ch, wa1, wa2, wa3, wa4, 0, 0);
     }
 } /* radf5 */
+#endif
 
 #undef cc_idx
 #undef ch_idx
@@ -1559,6 +1810,47 @@ static ALWAYS_INLINE(void)
 #endif
 }
 
+#if PF_PREFETCH_PASSES
+#define PF_SWEEP(name, ido_, even)                                                                                     \
+    static NEVER_INLINE(void) name(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,      \
+                                   const float* wa2, const float* wa3, const float* wa4) {                             \
+        int k;                                                                                                         \
+        (void)ido;                                                                                                     \
+        for (k = 1; k <= l1; ++k) {                                                                                    \
+            radb5_dc(ido_, l1, k, cc, ch);                                                                             \
+            radb5_rows(ido_, l1, k, cc, ch, wa1, wa2, wa3, wa4, even);                                                 \
+        }                                                                                                              \
+    }
+PF_SWEEP(radb5_odd_ps, ido, 0)
+#undef PF_SWEEP
+
+static NEVER_INLINE(void) radb5_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
+                                   const float* wa2, const float* wa3, const float* wa4) {
+    int k;
+    if (ido <= 1) { /* 1: five streams l1 apart */
+        for (k = 1; k <= l1; ++k) {
+            PF_PREFETCH(ch + (k - 1), 1);
+            PF_PREFETCH(ch + (k - 1) + l1, 1);
+            PF_PREFETCH(ch + (k - 1) + (ptrdiff_t)(2 * l1), 1);
+            PF_PREFETCH(ch + (k - 1) + (ptrdiff_t)(3 * l1), 1);
+            PF_PREFETCH(ch + (k - 1) + (ptrdiff_t)(4 * l1), 1);
+            radb5_dc(1, l1, k, cc, ch);
+        }
+        return;
+    }
+#if PFFFT_TERMINAL_RADIX8
+    if (ido % 2 == 0) {
+        for (k = 1; k <= l1; ++k) {
+            radb5_dc(ido, l1, k, cc, ch);
+            radb5_rows(ido, l1, k, cc, ch, wa1, wa2, wa3, wa4, 1);
+        }
+        return;
+    }
+#endif
+    assert(ido % 2 != 0); /* else from terminal_merge_plan only */
+    radb5_odd_ps(ido, l1, cc, ch, wa1, wa2, wa3, wa4);
+}
+#else
 static NEVER_INLINE(void) radb5_ps(int ido, int l1, const v4sf* RESTRICT cc, v4sf* RESTRICT ch, const float* wa1,
                                    const float* wa2, const float* wa3, const float* wa4) {
     int k;
@@ -1572,19 +1864,6 @@ static NEVER_INLINE(void) radb5_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
     }
 #endif
     assert(ido % 2 != 0); /* else from terminal_merge_plan only */
-#if PF_PREFETCH_PASSES
-    if (ido == 1) { /* the DC loop alone, with its streams l1 apart */
-        for (k = 1; k <= l1; ++k) {
-            PF_PREFETCH(ch + (k - 1), 1);
-            PF_PREFETCH(ch + (k - 1) + l1, 1);
-            PF_PREFETCH(ch + (k - 1) + (ptrdiff_t)(2 * l1), 1);
-            PF_PREFETCH(ch + (k - 1) + (ptrdiff_t)(3 * l1), 1);
-            PF_PREFETCH(ch + (k - 1) + (ptrdiff_t)(4 * l1), 1);
-            radb5_dc(1, l1, k, cc, ch);
-        }
-        return;
-    }
-#endif
     for (k = 1; k <= l1; ++k) {
         radb5_dc(ido, l1, k, cc, ch);
     }
@@ -1595,6 +1874,7 @@ static NEVER_INLINE(void) radb5_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
         radb5_rows(ido, l1, k, cc, ch, wa1, wa2, wa3, wa4, 0);
     }
 } /* radb5 */
+#endif
 
 #undef cc_idx
 #undef ch_idx
@@ -1620,6 +1900,7 @@ static NEVER_INLINE(void) radf8_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
     assert(ido == 1);
     (void)ido; /* otherwise unused when assertions are disabled */
     for (k = 0; k < l1; ++k, ++cc, ch += 8) {
+        PF_PREFETCH_BLOCK(ch, 8);
         v4sf a0 = VLD(cc, 0), a4 = VLD(cc, (ptrdiff_t)(4 * l1));
         v4sf a1 = VLD(cc, l1), a5 = VLD(cc, (ptrdiff_t)(5 * l1));
         v4sf a2 = VLD(cc, (ptrdiff_t)(2 * l1)), a6 = VLD(cc, (ptrdiff_t)(6 * l1));
@@ -1734,6 +2015,7 @@ static NEVER_INLINE(void) radf6_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
     assert(ido == 1);
     (void)ido; /* otherwise unused when assertions are disabled */
     for (k = 0; k < l1; ++k, ++cc, ch += 6) {
+        PF_PREFETCH_BLOCK(ch, 6);
         v4sf x0 = VLD(cc, 0), x1 = VLD(cc, l1), x2 = VLD(cc, (ptrdiff_t)(2 * l1));
         v4sf x3 = VLD(cc, (ptrdiff_t)(3 * l1)), x4 = VLD(cc, (ptrdiff_t)(4 * l1)), x5 = VLD(cc, (ptrdiff_t)(5 * l1));
         v4sf u0 = VADD(x0, x3), u1 = VADD(x2, x5), u2 = VADD(x4, x1);
@@ -3760,6 +4042,10 @@ cfftb1_df_ps(int n, v4sf* x, v4sf* out, v4sf* tmp, const float* wa, const int* i
 #endif
 #undef PF_PASS_DIRECTIONS
 #undef PF_PREFETCH
+#undef PF_PREFETCH_BLOCK
+#undef PF_PREFETCH_PAIR
+#undef PF_PREFETCH_ENDS
+#undef PF_PREFETCH_NEXT
 #undef PF_PREFETCH6
 #undef PF_PREFETCH8
 #undef PF_PREFETCH_DIST
