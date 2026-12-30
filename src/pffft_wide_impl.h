@@ -635,10 +635,15 @@ static NEVER_INLINE(void) w8_cplx_preprocess_df_ordered(int Ncvec, const v4sf* i
 /* ---------------------------------------------------------------------- */
 /* real transforms                                                        */
 
-/* cos(pi/8), cos(2 pi/8) and cos(3 pi/8) */
-#define W8_COS1 0.92387953251128675613f
-#define W8_COS2 0.70710678118654752440f
-#define W8_COS3 0.38268343236508977173f
+/* cos(pi/8), cos(2 pi/8), cos(3 pi/8), and twice these: literals too, as MSVC
+   takes no arithmetic in a static initializer with /fp:strict, which builds
+   with PFFFT_DISABLE_FMA have */
+#define W8_COS1  0.92387953251128675613f
+#define W8_COS2  0.70710678118654752440f
+#define W8_COS3  0.38268343236508977173f
+#define W8_2COS1 1.84775906502257351226f
+#define W8_2COS2 1.41421356237309504880f
+#define W8_2COS3 0.76536686473017954346f
 
 /* X_m = sum_j b_j W16^(j(2m+1)): row j holds cos(pi j(2m+1)/8) for m = 0..3, then -sin(pi j(2m+1)/8) */
 static const float w8_nyq_fwd[8][8] = {
@@ -654,21 +659,24 @@ static const float w8_nyq_fwd[8][8] = {
 
 /* B_j = sum_m Re(X_m) 2cos(pi j(2m+1)/8) - Im(X_m) 2sin(pi j(2m+1)/8): row m, lane j */
 static const float w8_nyq_bwd_c[4][8] = {
-    {2.0f, 2 * W8_COS1, 2 * W8_COS2, 2 * W8_COS3, 0.0f, -2 * W8_COS3, -2 * W8_COS2, -2 * W8_COS1},
-    {2.0f, 2 * W8_COS3, -2 * W8_COS2, -2 * W8_COS1, 0.0f, 2 * W8_COS1, 2 * W8_COS2, -2 * W8_COS3},
-    {2.0f, -2 * W8_COS3, -2 * W8_COS2, 2 * W8_COS1, 0.0f, -2 * W8_COS1, 2 * W8_COS2, 2 * W8_COS3},
-    {2.0f, -2 * W8_COS1, 2 * W8_COS2, -2 * W8_COS3, 0.0f, 2 * W8_COS3, -2 * W8_COS2, 2 * W8_COS1},
+    {2.0f, W8_2COS1, W8_2COS2, W8_2COS3, 0.0f, -W8_2COS3, -W8_2COS2, -W8_2COS1},
+    {2.0f, W8_2COS3, -W8_2COS2, -W8_2COS1, 0.0f, W8_2COS1, W8_2COS2, -W8_2COS3},
+    {2.0f, -W8_2COS3, -W8_2COS2, W8_2COS1, 0.0f, -W8_2COS1, W8_2COS2, W8_2COS3},
+    {2.0f, -W8_2COS1, W8_2COS2, -W8_2COS3, 0.0f, W8_2COS3, -W8_2COS2, W8_2COS1},
 };
 /* see w8_nyq_bwd_c */
 static const float w8_nyq_bwd_s[4][8] = {
-    {0.0f, 2 * W8_COS3, 2 * W8_COS2, 2 * W8_COS1, 2.0f, 2 * W8_COS1, 2 * W8_COS2, 2 * W8_COS3},
-    {0.0f, 2 * W8_COS1, 2 * W8_COS2, -2 * W8_COS3, -2.0f, -2 * W8_COS3, 2 * W8_COS2, 2 * W8_COS1},
-    {0.0f, 2 * W8_COS1, -2 * W8_COS2, -2 * W8_COS3, 2.0f, -2 * W8_COS3, -2 * W8_COS2, 2 * W8_COS1},
-    {0.0f, 2 * W8_COS3, -2 * W8_COS2, 2 * W8_COS1, -2.0f, 2 * W8_COS1, -2 * W8_COS2, 2 * W8_COS3},
+    {0.0f, W8_2COS3, W8_2COS2, W8_2COS1, 2.0f, W8_2COS1, W8_2COS2, W8_2COS3},
+    {0.0f, W8_2COS1, W8_2COS2, -W8_2COS3, -2.0f, -W8_2COS3, W8_2COS2, W8_2COS1},
+    {0.0f, W8_2COS1, -W8_2COS2, -W8_2COS3, 2.0f, -W8_2COS3, -W8_2COS2, W8_2COS1},
+    {0.0f, W8_2COS3, -W8_2COS2, W8_2COS1, -2.0f, W8_2COS1, -W8_2COS2, W8_2COS3},
 };
 #undef W8_COS1
 #undef W8_COS2
 #undef W8_COS3
+#undef W8_2COS1
+#undef W8_2COS2
+#undef W8_2COS3
 
 /* Bins X_m = X[L/2 + L*m], m = 0..3, from the sub-transforms' Nyquist terms
    b_j (lanes of bv): X_m = sum_j b_j W16^(j(2m+1)), the real parts in lanes
