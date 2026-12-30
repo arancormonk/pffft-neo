@@ -239,7 +239,7 @@ def arguments(argv=None):
     parser.add_argument("--seconds", type=float, default=0.05, help="target time per measurement (default 0.05)")
     parser.add_argument("--labels", nargs=2, action=Once, default=["baseline", "candidate"], metavar=("BASE", "CAND"))
     parser.add_argument("--pads", action="store_true",
-                        help="time every pad of both builds' layout families (see README); the "
+                        help="time every pad of both builds' layout families (see docs/benchmarking.md); the "
                              "layout check trusts that the executables and linker maps are those "
                              "the build wrote, not copied or edited by hand")
     args = parser.parse_args(argv)

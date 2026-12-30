@@ -74,7 +74,7 @@ def project_files():
         "CMakeLists.txt", "CMakePresets.json", "README.md", ".clang-format",
         ".clang-format-ignore", ".clang-tidy", ".gitignore",
     )}
-    for directory in ("include", "src", "tests", "tools", "benchmarks", ".github", ".githooks"):
+    for directory in ("include", "src", "tests", "tools", "benchmarks", "docs", ".github", ".githooks"):
         for path in (ROOT / directory).rglob("*"):
             if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".license":
                 paths.add(path)

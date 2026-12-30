@@ -163,7 +163,7 @@ static const unsigned long long pffft_lines_finalize_min = (unsigned long long)(
   arithmetic, so the results have the same bits (but for a NaN's sign and
   payload); a compiler that contracts across expressions, reorders sums or
   evaluates scalars in excess precision rounds inlined code otherwise
-  (README.md).
+  (docs/cpu-selection.md, "Rounding and reproducibility").
 */
 #if (SIMD_SZ == 4) && !defined(PFFFT_SIMD_DISABLE) && defined(PFFFT_SHORT_TU) && !defined(PFFFT_DISABLE_SHORT)         \
     && PFFFT_TERMINAL_RADIX8

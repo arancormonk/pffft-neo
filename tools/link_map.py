@@ -483,7 +483,7 @@ def stub_note(family, *roles, changed=False):
     if not any(stubs) or (changed and all(s == stubs[0] for s in stubs)):
         return ""
     return ("; the linker added stubs (such as AArch64 Cortex-A53 erratum 843419 veneers), which depend on "
-            "where the code lies and change between pads: such a toolchain cannot run --pads (see README)")
+            "where the code lies and change between pads: such a toolchain cannot run --pads (see docs/benchmarking.md)")
 
 
 def check_family(executable):

@@ -70,8 +70,9 @@ done
 # inlined helper would keep a copy of it that nothing calls, which the audit
 # cannot prove: ALWAYS_INLINE leaves the helpers without hooks. Clang also
 # puts them in the functions of <immintrin.h>, unless it adds them after
-# inlining (README). Without a build type nothing is optimized, and the
-# helpers of the 8-lane steps are functions (W8_INLINE): no hooks there either.
+# inlining (docs/development.md). Without a build type nothing is optimized,
+# and the helpers of the 8-lane steps are functions (W8_INLINE): no hooks
+# there either.
 if [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]; then
   for build in gcc:Release:-finstrument-functions clang:Release:-finstrument-functions-after-inlining \
     clang::-finstrument-functions-after-inlining; do

@@ -21,9 +21,9 @@
   the counts of their loops as constants. So the results have the same bits,
   but for the sign and payload of a NaN, and where the compiler contracts
   across expressions, reorders sums or evaluates scalars in excess precision
-  (README.md). The idea and the nine lengths are those of PFFFT's
-  src/fft/short_lengths.hpp by Marton Danoczy
-  (https://github.com/marton78/pffft).
+  (docs/cpu-selection.md, "Rounding and reproducibility"). The idea and the
+  nine lengths are those of PFFFT's src/fft/short_lengths.hpp by Marton
+  Danoczy (https://github.com/marton78/pffft).
 
   A translation unit of its own, so that pffft.c compiles the code of a build
   without them. Baseline instruction set: compile it with the flags of

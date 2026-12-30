@@ -57,7 +57,7 @@ SCHEDULED = ("native-df", "w8-df", "native-bf", "w8-bf", "native-split", "w8-spl
              "native-v3-split", "native-v3-ri-df", "native-v3-nori-df", "native-v3-ri-bf", "native-v3-nori-bf",
              "native-v3-ri-split", "native-v3-nori-split")
 # Starting from upstream pffft's calibration (accuracy.py, b58f839) and
-# checked on this library: see README.md, "Compare FFT accuracy".
+# checked on this library: see docs/benchmarking.md, "Compare FFT accuracy".
 CASE_TOL = 0.05
 CLASS_TOL = 0.01
 SHOWN = 40

@@ -197,9 +197,9 @@ endif()
 # (add_compile_definitions(), a compiler default such as GCC's for the
 # gnu dialects) is not inspected; on scalar FMA builds such contraction
 # can give the split and depth-first schedules last bits that differ from
-# breadth first (README). So can targets that evaluate in excess precision
-# (x87, FLT_EVAL_METHOD != 0, as -m32 -mno-sse), which no flag here
-# changes.
+# breadth first (docs/cpu-selection.md). So can targets that evaluate in
+# excess precision (x87, FLT_EVAL_METHOD != 0, as -m32 -mno-sse), which no
+# flag here changes.
 # -ffp-contract=on for one configuration ("" without a build type)
 function(pffft_contract_on_config target config)
     if(config STREQUAL "")
@@ -645,7 +645,7 @@ function(pffft_reject_source_properties)
         )
     endif()
 endfunction()
-# (CMake 3.18 has no deferred calls: README)
+# (CMake 3.18 has no deferred calls: docs/building.md)
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
     cmake_language(
         DEFER DIRECTORY "${CMAKE_SOURCE_DIR}"
