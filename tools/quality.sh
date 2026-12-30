@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 shopt -s globstar nullglob
 
 python3 tools/check_licenses.py
+python3 tools/test_check_licenses.py
 tools/format.sh --check
 shellcheck tools/*.sh tests/*.sh .githooks/pre-commit
 actionlint .github/workflows/*.yml

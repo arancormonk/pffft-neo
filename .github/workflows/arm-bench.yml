@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 # Depth-first threshold sweep on GitHub's Arm64 Linux runners, started by
 # hand (tools/arm_bench.sh; README "Measure on Arm runners"). The results,
 # the schedules and the machine's CPU identification are uploaded as an

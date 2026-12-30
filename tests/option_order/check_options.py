@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 """Check that the targets compiling the library's code, or code linked
 with it, compile with PFFFT's options in PFFFT's order: in the compile
 commands of a build (compile_commands.json), the options of pffft.c in

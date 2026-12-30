@@ -3,6 +3,15 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+/* The setup structure is derived from src/pffft_priv_impl.h of PFFFT
+   (https://github.com/marton78/pffft).
+   Copyright (c) 2013  Julien Pommier ( pommier@modartt.com )
+   Copyright (c) 2020  Hayati Ayguen ( h_ayguen@web.de )
+   Copyright (c) 2020  Dario Mambro ( dario.mambro@gmail.com )
+   Copyright (c) 2004 the University Corporation for Atmospheric
+   Research ("UCAR"). All rights reserved.
+   License terms and disclaimer: third_party/pffft/LicenseRef-PFFFT.txt */
+
 /*
   Layout of PFFFT_Setup, shared by pffft_priv_impl.h and the 8-lane
   backend when MSVC compiles that as its own

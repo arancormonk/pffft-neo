@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later AND LicenseRef-PFFFT
 /* Modifications: Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com> */
+/* Derived from tests/test_fft_factors.c of PFFFT
+   (https://github.com/marton78/pffft), written by Hayati Ayguen.
+   The file has no notice of its own there; those of PFFFT are:
+   Copyright (c) 2020  Dario Mambro ( dario.mambro@gmail.com )
+   Copyright (c) 2019  Hayati Ayguen ( h_ayguen@web.de )
+   Copyright (c) 2013  Julien Pommier ( pommier@modartt.com )
+   License terms and disclaimer: third_party/pffft/LicenseRef-PFFFT.txt */
 #include "pffft/pffft.h"
 #include "test_size_arg.h"
 #include <limits.h>

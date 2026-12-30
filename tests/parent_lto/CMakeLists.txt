@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 # A parent project that turns on link-time optimization through its compile
 # options (T_LTO_OPTIONS), not CMake's INTERPROCEDURAL_OPTIMIZATION or the C
 # flags: the instruction audit (tests/isa_audit.cmake) must see it in the

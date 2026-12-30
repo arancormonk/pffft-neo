@@ -1,7 +1,14 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later AND LicenseRef-PFFFT
 /*
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
+
+/* The prototypes are derived from those of include/pffft/pffft.h of PFFFT
+   (https://github.com/marton78/pffft).
+   Copyright (c) 2013  Julien Pommier ( pommier@modartt.com )
+   Copyright (c) 2004 the University Corporation for Atmospheric
+   Research ("UCAR"). All rights reserved.
+   License terms and disclaimer: third_party/pffft/LicenseRef-PFFFT.txt */
 
 /*
   Entry points of the 8-lane backend when it is its own translation unit

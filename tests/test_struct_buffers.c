@@ -6,7 +6,9 @@
 /*
   Buffers that are members of the caller's structs, with the library compiled
   together with the caller (T_UNITY: this file includes the implementation;
-  otherwise the build links it with link-time optimization).
+  otherwise the build links it with link-time optimization). Written after the
+  test of the same name by Marton Danoczy in PFFFT
+  (https://github.com/marton78/pffft).
 
   The library reads and writes float buffers through its vector type and
   through v4sf_union. Where those are structs or unions that may not alias

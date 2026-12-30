@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later AND LicenseRef-PFFFT
 /* Modifications: Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com> */
+/* Derived from src/pffft_common.c of PFFFT (https://github.com/marton78/pffft).
+   Copyright (c) 2013  Julien Pommier ( pommier@modartt.com )
+   Copyright (c) 2020  Hayati Ayguen ( h_ayguen@web.de )
+   Copyright (c) 2020  Dario Mambro ( dario.mambro@gmail.com )
+   Copyright (c) 2004 the University Corporation for Atmospheric
+   Research ("UCAR"). All rights reserved.
+   License terms and disclaimer: third_party/pffft/LicenseRef-PFFFT.txt */
 #include "pffft.h"
 
 #include <stdint.h>

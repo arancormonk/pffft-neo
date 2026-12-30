@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 # A parent project whose options reach the library two ways: a directory
 # option (add_compile_options()) and an earlier one of PFFFT's own
 # (target_compile_options(BEFORE)). The targets that compile the library's

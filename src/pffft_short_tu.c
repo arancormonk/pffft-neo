@@ -1,7 +1,16 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later AND LicenseRef-PFFFT
 /*
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
+
+/* The parameters of the steps are derived from src/pffft_priv_impl.h of PFFFT
+   (https://github.com/marton78/pffft).
+   Copyright (c) 2013  Julien Pommier ( pommier@modartt.com )
+   Copyright (c) 2020  Hayati Ayguen ( h_ayguen@web.de )
+   Copyright (c) 2020  Dario Mambro ( dario.mambro@gmail.com )
+   Copyright (c) 2004 the University Corporation for Atmospheric
+   Research ("UCAR"). All rights reserved.
+   License terms and disclaimer: third_party/pffft/LicenseRef-PFFFT.txt */
 
 /*
   The transforms of the shortest 4-lane lengths, each in a function of its
@@ -12,7 +21,9 @@
   the counts of their loops as constants. So the results have the same bits,
   but for the sign and payload of a NaN, and where the compiler contracts
   across expressions, reorders sums or evaluates scalars in excess precision
-  (README.md).
+  (README.md). The idea and the nine lengths are those of PFFFT's
+  src/fft/short_lengths.hpp by Marton Danoczy
+  (https://github.com/marton78/pffft).
 
   A translation unit of its own, so that pffft.c compiles the code of a build
   without them. Baseline instruction set: compile it with the flags of

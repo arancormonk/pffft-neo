@@ -1,7 +1,12 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later AND LicenseRef-PFFFT
 /*
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
+
+/* The prototypes of validate_pffft_simd() and validate_pffft_simd_ex() are
+   derived from tests/test_pffft.c of PFFFT (https://github.com/marton78/pffft).
+   Copyright (c) 2013 Julien Pommier.
+   License terms and disclaimer: third_party/pffft/LicenseRef-PFFFT.txt */
 
 /*
   Library-internal entry points of pffft.c, for the tests. Not installed and

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 # A smoke test of bench_fft's +ri and +no-ri (CMakeLists.txt): runs
 # BENCH with the arguments ARGS (separated by spaces) and passes where its
 # output matches PASS, or CONTROL where the 4-lane FMA transforms are not

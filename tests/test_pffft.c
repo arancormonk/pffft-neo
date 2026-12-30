@@ -5,6 +5,9 @@
 
   Small test for PFFFT
 
+  From tests/test_pffft.c of PFFFT (https://github.com/marton78/pffft), with later
+  work by Hayati Ayguen, Marton Danoczy and others. License terms and disclaimer:
+  third_party/pffft/LicenseRef-PFFFT.txt
  */
 
 #include "pffft/pffft.h"

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 # A parent project that tunes the library with definitions of its own,
 # private to PFFFT: the tests that check the library's choices against its
 # tuning (test_pffft_accuracy_float, test_pffft_wide,

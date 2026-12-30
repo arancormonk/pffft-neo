@@ -6,6 +6,16 @@
  * see pffft_passes_impl.h.
  */
 
+/* Derived in part from src/pffft_priv_impl.h of PFFFT
+   (https://github.com/marton78/pffft), which is based on FFTPACKv4 by
+   Dr Paul Swarztrauber of NCAR.
+   Copyright (c) 2013  Julien Pommier ( pommier@modartt.com )
+   Copyright (c) 2020  Hayati Ayguen ( h_ayguen@web.de )
+   Copyright (c) 2020  Dario Mambro ( dario.mambro@gmail.com )
+   Copyright (c) 2004 the University Corporation for Atmospheric
+   Research ("UCAR"). All rights reserved.
+   License terms and disclaimer: third_party/pffft/LicenseRef-PFFFT.txt */
+
 /*
   8-lane AVX2 float backend for pffft.c.
 

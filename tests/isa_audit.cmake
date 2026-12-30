@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 # The instruction audit understands ELF and PE/COFF for x86-64. Whether
 # the library was built for baseline x86-64 is the audit's to read from
 # the library's marker (src/pffft_common.c), per build configuration.

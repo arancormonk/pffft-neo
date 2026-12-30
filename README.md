@@ -1,7 +1,11 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com> -->
 # pffft-neo
 
-pffft-neo is a single-precision FFT library derived from PFFFT and FFTPACK.
+pffft-neo is a single-precision FFT library derived from
+[PFFFT](https://github.com/marton78/pffft) by Julien Pommier, Hayati Ayguen,
+Dario Mambro, Márton Danóczy and others. PFFFT is based on FFTPACK by
+Dr Paul Swarztrauber of NCAR. See [License](#license).
 
 ## Quality checks
 
@@ -24,7 +28,11 @@ The hook checks staged content, including the staged formatting rules, and
 leaves both the index and working files intact.
 
 Run `python3 tools/check_licenses.py` for the SPDX and license-text check alone.
-When adding mixed-origin files, record their paths in the checker's `MIXED` set.
+It also checks the copyright line of each file, and that files with upstream
+code keep their upstream notice complete. It reads only the comment at the top
+of a file: it does not find a notice further down, nor code copied without one.
+When adding mixed-origin files, record their paths in the checker's `MIXED` table
+with the hash of the upstream notice, which the checker prints.
 Every clang-tidy warning fails the quality check, not only those that
 `.clang-tidy` makes errors of. The FFT kernels compute their indices as `int`,
 which holds them at every supported size (up to 2^26 points). Where a product
@@ -591,13 +599,17 @@ native depth-first schedule, about 1.5 minutes on 32 threads (`--jobs`).
 Copyright (C) 2026 by arancormonk. Starting November 22, 2026, arancormonk's
 original contributions to this distribution are licensed under the GNU General
 Public License, version 2 or (at your option) any later version
-(`GPL-2.0-or-later`). This includes work carried over from the
-[PFFFT fork](https://github.com/arancormonk/pffft/tree/2fb266307c0d73bc1efa3b076af6bef8fb517a00).
+(`GPL-2.0-or-later`). This includes arancormonk's work carried over from an
+earlier fork of PFFFT, which is no longer online. The fork's last commit in
+common with PFFFT is
+[aa16fd3](https://github.com/marton78/pffft/tree/aa16fd3db58de4ba5dae8b0438440bb9da46b6fa);
+some later changes of PFFFT were taken over by hand.
 See [LICENSE](LICENSE) for the full GPLv2 text.
 
 Inherited PFFFT and FFTPACK portions retain their original permissive terms.
 Files with both project and upstream contributions carry the SPDX expression
-`GPL-2.0-or-later AND LicenseRef-PFFFT`. See the
+`GPL-2.0-or-later AND LicenseRef-PFFFT` and keep the upstream
+copyright notice at the top. See the
 [upstream notices](third_party/pffft/LicenseRef-PFFFT.txt) for the copyright
 notices, redistribution conditions, and disclaimers, including those specific
 to the x86 FMA header. The [original PFFFT license](third_party/pffft/LICENSE.txt)
