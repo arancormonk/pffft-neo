@@ -14,7 +14,7 @@
 */
 
 #if defined(PFFFT_WIDE_TU) && defined(_MSC_VER) && !defined(__clang__)
-#if !defined(__AVX2__)
+#ifndef __AVX2__
 #error "pffft_wide_tu.c must be compiled with /arch:AVX2"
 #endif
 #define PFFFT_WIDE_TU_PART 1

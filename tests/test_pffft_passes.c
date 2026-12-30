@@ -276,7 +276,7 @@ t_twiddle_ld(int m, int n, float* c, float* s) {
    reads both targets together sees one t_test_twiddles(). */
 static const int t_twiddle_modes[] = {
     -1,
-#if defined(T_STRICT_FP)
+#ifdef T_STRICT_FP
 #ifdef FE_UPWARD
     FE_UPWARD,
 #endif

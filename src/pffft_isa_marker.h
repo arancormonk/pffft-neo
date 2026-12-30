@@ -53,12 +53,12 @@
     "pffft-isa-"                                                                                                       \
     "x86-64:baseline"
 #endif
-#if defined(PFFFT_DISABLE_FMA)
+#ifdef PFFFT_DISABLE_FMA
 #define PFFFT_ISA_MARKER PFFFT_ISA_CLASS ",fma=off"
 #else
 #define PFFFT_ISA_MARKER PFFFT_ISA_CLASS ",fma=on"
 #endif
-#if defined(_MSC_VER)
+#ifdef _MSC_VER
 extern const char pffft_isa_marker[];
 const char pffft_isa_marker[] = PFFFT_ISA_MARKER;
 #pragma comment(linker, "/include:pffft_isa_marker")
@@ -68,7 +68,7 @@ const char pffft_isa_marker[] = PFFFT_ISA_MARKER;
 #define PFFFT_ISA_RETAIN __attribute__((retain))
 #endif
 #endif
-#if !defined(PFFFT_ISA_RETAIN)
+#ifndef PFFFT_ISA_RETAIN
 #define PFFFT_ISA_RETAIN
 #endif
 static const char pffft_isa_marker[] __attribute__((used)) PFFFT_ISA_RETAIN = PFFFT_ISA_MARKER;

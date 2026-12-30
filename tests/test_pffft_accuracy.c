@@ -136,7 +136,7 @@ static float*
 alloc_buf(int n) {
     float* buffer = pffft_aligned_malloc(sizeof(float) * (size_t)n);
     if (!buffer) {
-        fputs("Could not allocate FFT test buffer\n", stderr);
+        (void)fputs("Could not allocate FFT test buffer\n", stderr);
         exit(EXIT_FAILURE);
     }
     return buffer;
@@ -593,9 +593,13 @@ test_size_helpers(void) {
        of one point) */
     {
         static const int bad[] = {2, 3, -1};
-        static const int backends[] = {PFFFT_BACKEND_AUTO, PFFFT_BACKEND_NATIVE, PFFFT_BACKEND_W8,
-                                       PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_SPLIT,
-                                       PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_DEPTH_FIRST};
+        static const int backends[] = {
+            PFFFT_BACKEND_AUTO,
+            PFFFT_BACKEND_NATIVE,
+            PFFFT_BACKEND_W8,
+            PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_SPLIT,
+            PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_DEPTH_FIRST,
+        };
         size_t b, t;
         for (t = 0; t < sizeof(bad) / sizeof(bad[0]); ++t) {
             const pffft_transform_t tt = (pffft_transform_t)bad[t];
@@ -808,8 +812,10 @@ static int
 test_v3_modes(int N, int cplx, int sched) {
     const pffft_transform_t tt = cplx ? PFFFT_COMPLEX : PFFFT_REAL;
     const int nf = cplx ? 2 * N : N;
-    PFFFT_Setup* s[2] = {pffft_internal_new_setup(N, tt, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | sched),
-                         pffft_internal_new_setup(N, tt, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3 | sched)};
+    PFFFT_Setup* s[2] = {
+        pffft_internal_new_setup(N, tt, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | sched),
+        pffft_internal_new_setup(N, tt, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3 | sched),
+    };
     float *x = alloc_buf(nf), *work = alloc_buf(nf), *y[2] = {alloc_buf(nf), alloc_buf(nf)};
     int k, mode, done = 0;
     for (k = 0; k < 2; ++k) {
@@ -834,11 +840,13 @@ test_v3_modes(int N, int cplx, int sched) {
                 }
             }
             if (memcmp(y[0], y[1], sizeof(float) * (size_t)nf) == 0) {
-                report_failure(mode == 0   ? "4-lane FMA forward results equal the native ones"
-                               : mode == 1 ? "4-lane FMA backward results equal the native ones"
-                               : mode == 2 ? "4-lane FMA ordered forward results equal the native ones"
-                                           : "4-lane FMA ordered backward results equal the native ones",
-                               N, cplx, 0);
+                static const char* const what[4] = {
+                    "4-lane FMA forward results equal the native ones",
+                    "4-lane FMA backward results equal the native ones",
+                    "4-lane FMA ordered forward results equal the native ones",
+                    "4-lane FMA ordered backward results equal the native ones",
+                };
+                report_failure(what[mode], N, cplx, 0);
             }
         }
         done = 1;
@@ -1077,7 +1085,8 @@ split_plan(int backend, int N, int cplx, int levels) {
     lanes = pffft_setup_simd_size(s);
     ok = t_split && count > 2 && (lanes == 4 || (lanes == 8 && !cplx));
     if (ok && levels > 1) {
-        ok = pffft_internal_depth_first_levels(s) ? 0 : count > 3 ? 2 : 1;
+        const int most = count > 3 ? 2 : 1;
+        ok = pffft_internal_depth_first_levels(s) ? 0 : most;
     }
     pffft_destroy_setup(s);
     return ok;
@@ -1359,7 +1368,7 @@ lines_finalize_size(void) {
 
 /* 1 in test_pffft_accuracy_v3ri (T_V3_RI_ONLY), which runs only the checks
    of the [re | im] kernels, on the instrumented copy that counts them */
-#if defined(T_V3_RI_ONLY)
+#ifdef T_V3_RI_ONLY
 static const int t_v3_ri_only = 1;
 #else
 static const int t_v3_ri_only = 0;
@@ -1370,7 +1379,7 @@ static const int t_v3_ri_only = 0;
    value this test reads, which shows that the definitions reached both.
    Everywhere else the tests take the threshold from the library
    (pffft_internal_v3_ri_min_bytes()), whatever definitions reached it. */
-#if defined(T_EXPECT_PARENT_PRIVATE_DEFINITION)
+#ifdef T_EXPECT_PARENT_PRIVATE_DEFINITION
 #define SIMD_SZ 4
 static const unsigned long long t_parent_ri_min_bytes = (unsigned long long)(PFFFT_V3_RI_MIN_BYTES);
 #undef SIMD_SZ
@@ -1379,8 +1388,9 @@ static const unsigned long long t_parent_ri_min_bytes = (unsigned long long)(PFF
 /* the schedules of the [re | im] checks */
 enum { RI_BF, RI_DF, RI_SPLIT1, RI_SPLIT0, RI_DEFAULT, RI_SCHEDULES };
 
-static const char* const ri_schedule_names[RI_SCHEDULES] = {"breadth first", "depth first", "split one level",
-                                                            "split limit 0", "default"};
+static const char* const ri_schedule_names[RI_SCHEDULES] = {
+    "breadth first", "depth first", "split one level", "split limit 0", "default",
+};
 
 static PFFFT_Setup*
 ri_setup(int N, int schedule, int arith) {
@@ -1432,11 +1442,12 @@ ri_expected(const PFFFT_Setup* s, int N, int forward, int* ip, int* nf) {
    without one */
 static int
 ri_counter(int ip, int form) {
-    const int base = ip == 4   ? PFFFT_V3_RI_COUNT_F4
-                     : ip == 8 ? PFFFT_V3_RI_COUNT_F8
-                     : ip == 6 ? PFFFT_V3_RI_COUNT_F6
-                               : -1;
-    return base < 0 ? -1 : base + form;
+    switch (ip) {
+        case 4: return PFFFT_V3_RI_COUNT_F4 + form;
+        case 6: return PFFFT_V3_RI_COUNT_F6 + form;
+        case 8: return PFFFT_V3_RI_COUNT_F8 + form;
+        default: return -1;
+    }
 }
 
 static unsigned long
@@ -1600,7 +1611,7 @@ canonical_bits(float v) {
 /* 1 in test_direct_short and test_direct_short_gnu (T_SHORT_ONLY), which run
    only the checks of the functions of the shortest lengths, on a library built
    from the source files alone (tests/direct_source) */
-#if defined(T_SHORT_ONLY)
+#ifdef T_SHORT_ONLY
 static const int t_short_only = 1;
 #else
 static const int t_short_only = 0;
@@ -1614,12 +1625,15 @@ static const int t_short_only = 0;
 static int
 short_required(void) {
     const char* require = getenv("PFFFT_TEST_REQUIRE_SHORT");
-#if defined(T_SHORT_OTHER_BITS)
+#ifdef T_SHORT_OTHER_BITS
     const int equal_bits = 1;
 #else
     const int equal_bits = 2;
 #endif
-    return !require ? 0 : strcmp(require, "1") == 0 ? equal_bits : strcmp(require, "present") == 0;
+    if (!require) {
+        return 0;
+    }
+    return strcmp(require, "1") == 0 ? equal_bits : strcmp(require, "present") == 0;
 }
 
 /* whether the build can have them: with SSE or NEON, not four scalar lanes,
@@ -1650,6 +1664,22 @@ same_choice(const PFFFT_Setup* a, const PFFFT_Setup* b) {
            && pffft_internal_line_stores(a) == pffft_internal_line_stores(b);
 }
 
+/* element k of the inputs of test_short_lengths(): 0 random, 1 zeros of both
+   signs, 2 negative zeros, 3 random with infinities */
+static float
+short_input(int input, int mode, int k) {
+    if (input == 1) {
+        return k % 3 ? 0.0f : -0.0f;
+    }
+    if (input == 2) {
+        return -0.0f;
+    }
+    if (input == 3 && (k * 7 + mode) % 11 < 2) {
+        return k % 2 ? INFINITY : -INFINITY;
+    }
+    return (float)urand();
+}
+
 /* The functions that the shortest 4-lane transforms have of their own
    (PFFFT_SHORT): every plain native setup to 512 points has one exactly if
    its length is in this list and the build has them, and none with
@@ -1667,12 +1697,14 @@ test_short_lengths(void) {
                         | PFFFT_BACKEND_BREADTH_FIRST;
     /* the automatic choice (8 lanes, the FMA copy, prefetching or line
        stores on some CPUs), and native setups with each schedule asked for */
-    static const int others[] = {PFFFT_BACKEND_AUTO,
-                                 PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3,
-                                 PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_SPLIT,
-                                 PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_DEPTH_FIRST,
-                                 PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_PREFETCH,
-                                 PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_LINES};
+    static const int others[] = {
+        PFFFT_BACKEND_AUTO,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_SPLIT,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_DEPTH_FIRST,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_PREFETCH,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_LINES,
+    };
     const int has = pffft_internal_has_short(), strict = short_required() == 2;
     float *x = alloc_buf(1024), *y = alloc_buf(1024), *z = alloc_buf(1024), *work = alloc_buf(1024);
     int cplx, N, i, k, mode, input, compared = 0, other_bits = 0;
@@ -1728,11 +1760,7 @@ test_short_lengths(void) {
                 float* w = mode & 8 ? NULL : work;
                 for (input = 0; input < 4; ++input) {
                     for (k = 0; k < nf; ++k) {
-                        x[k] = input == 0                ? (float)urand()
-                               : input == 1              ? (k % 3 ? 0.0f : -0.0f)
-                               : input == 2              ? -0.0f
-                               : (k * 7 + mode) % 11 < 2 ? (k % 2 ? INFINITY : -INFINITY)
-                                                         : (float)urand();
+                        x[k] = short_input(input, mode, k);
                     }
                     memcpy(y, x, sizeof(float) * (size_t)nf);
                     memcpy(z, x, sizeof(float) * (size_t)nf);
@@ -1780,7 +1808,13 @@ ri_special_input(float* x, int nf, int kind) {
             case 0: v = (float)ldexp(r, (int)(urand() * 250.0) - 140); break;
             case 1: v = k % 3 == 0 ? (float)ldexp(1.0 + k % 5, -149) : 0.0f; break;
             case 2: v = k % 17 == 3 ? (float)NAN : v; break;
-            default: v = k % 7 == 0 ? FLT_MAX : k % 7 == 3 ? -FLT_MAX : v; break;
+            default:
+                if (k % 7 == 0) {
+                    v = FLT_MAX;
+                } else if (k % 7 == 3) {
+                    v = -FLT_MAX;
+                }
+                break;
         }
         x[k] = (k % 2 == 0) == (r < 0.5) ? -v : v;
     }
@@ -1813,15 +1847,13 @@ test_v3_ri_special(void) {
         const int want = a ? ri_expected(a, N, form == 0, &ip, &passes) : 0;
         /* the form this build's plan and schedule take: the one named where
            the build has the schedule */
-        const int taken = form == 0 ? 0 : a ? ri_backward_form(a, passes, 0, 0) : form;
+        const int taken = (a && form != 0) ? ri_backward_form(a, passes, 0, 0) : form;
         const int counter = ri_counter(ip, taken);
         const unsigned long before = ri_calls(counter);
         /* with the default threshold and the merged terminal passes, each
            named path runs where the build has its schedule */
         const int named_path = pffft_internal_v3_ri_min_bytes() == 512 && t_terminal_radix8
-                               && (cases[c][1] == RI_SPLIT1 ? t_split
-                                   : cases[c][1] == RI_DF   ? t_depth_first
-                                                            : 1);
+                               && (cases[c][1] != RI_SPLIT1 || t_split) && (cases[c][1] != RI_DF || t_depth_first);
         if (!a || !b) {
             report_failure("[re | im] special: setup returned NULL", N, 1, form);
         }
@@ -1869,7 +1901,7 @@ test_v3_ri_special(void) {
    the targets together sees one test_v3_ri_direct(), called from one
    test_v3_ri(). */
 typedef int (*t_ri_pass_fn)(int ip, int l1, int form, const float* in, float* ri, float* loop);
-#if defined(T_V3_RI_HOOKS)
+#ifdef T_V3_RI_HOOKS
 static const t_ri_pass_fn t_v3_ri_pass = pffft_internal_v3_ri_pass;
 #else
 static const t_ri_pass_fn t_v3_ri_pass = NULL;
@@ -2112,7 +2144,7 @@ test_v3_ri(int max_n) {
         printf("[re | im] kernels: no 4-lane FMA transforms in this build or on this CPU\n");
         return 0;
     }
-#if defined(T_EXPECT_PARENT_PRIVATE_DEFINITION)
+#ifdef T_EXPECT_PARENT_PRIVATE_DEFINITION
     if (min_bytes != t_parent_ri_min_bytes) {
         printf("FAIL: the library's PFFFT_V3_RI_MIN_BYTES is %llu, the parent's definition %llu\n", min_bytes,
                t_parent_ri_min_bytes);
@@ -2180,7 +2212,7 @@ test_v3_ri(int max_n) {
 
 /* 1 in test_pffft_accuracy_lines (T_LINES_ONLY), which runs only the
    line-store checks, on the instrumented library */
-#if defined(T_LINES_ONLY)
+#ifdef T_LINES_ONLY
 static const int t_lines_only = 1;
 #else
 static const int t_lines_only = 0;
@@ -2504,9 +2536,11 @@ main(int argc, char** argv) {
         if (have_v3) {
             /* each mode with its own arithmetic: breadth first, and depth
                first (complex 4096: radix-4 passes from the start) */
-            static const int modes[][3] = {{1024, 0, PFFFT_BACKEND_BREADTH_FIRST},
-                                           {960, 1, PFFFT_BACKEND_BREADTH_FIRST},
-                                           {4096, 1, PFFFT_BACKEND_DEPTH_FIRST}};
+            static const int modes[][3] = {
+                {1024, 0, PFFFT_BACKEND_BREADTH_FIRST},
+                {960, 1, PFFFT_BACKEND_BREADTH_FIRST},
+                {4096, 1, PFFFT_BACKEND_DEPTH_FIRST},
+            };
             int m, compared = 0;
             for (m = 0; m < 3; ++m) {
                 compared += test_v3_modes(modes[m][0], modes[m][1], modes[m][2]);

@@ -155,7 +155,7 @@ static ALWAYS_INLINE(v4sf) VREV_C(v4sf A) {
 
 #endif
 
-#if !defined(SIMD_SZ)
+#ifndef SIMD_SZ
 typedef vsfscalar v4sf;
 
 #define SIMD_SZ 1

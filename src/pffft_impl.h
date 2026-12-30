@@ -66,7 +66,7 @@
 #include "pffft.h"
 
 /* detect compiler flavour */
-#if defined(_MSC_VER)
+#ifdef _MSC_VER
 #define COMPILER_MSVC
 #elif defined(__GNUC__)
 #define COMPILER_GCC
@@ -83,7 +83,7 @@
    first, before any conversion to a vector pointer */
 #define PFFFT_API_ALIGNED(p) ((((uintptr_t)(p)) & 0xF) == 0)
 
-#if defined(COMPILER_GCC)
+#ifdef COMPILER_GCC
 /* no_instrument_function: the hooks of -finstrument-functions take the
    address of the function they are in, for which GCC and Clang keep a copy
    of an inlined one that nothing calls (tools/quality.sh audits such a
@@ -188,7 +188,7 @@ static const unsigned long long pffft_lines_finalize_min = (unsigned long long)(
    FMA transforms for the tests (defined only for the instrumented copies
    that tests/CMakeLists.txt builds); PF_V3_RI_COUNT(c) counts c there
    (pffft_ri_count(), in pffft.c's part) and is nothing elsewhere */
-#if defined(PFFFT_V3_RI_HOOKS)
+#ifdef PFFFT_V3_RI_HOOKS
 #define PF_V3_RI_COUNT(c) pffft_ri_count(c)
 void pffft_ri_count(int counter);
 #else
@@ -214,7 +214,7 @@ void pffft_short_transform(const PFFFT_Setup* setup, const float* input, float* 
                            pffft_direction_t direction, int ordered);
 #endif
 
-#if defined(PFFFT_WIDE_TU_PART)
+#ifdef PFFFT_WIDE_TU_PART
 /*
   pffft_wide_tu.c: only the 8-lane backend (and nothing that runs before the
   CPU check), compiled with /arch:AVX2. pffft.c's own translation unit has
@@ -269,7 +269,7 @@ void pffft_native_transform_pf(const PFFFT_Setup* setup, const float* input, flo
                                pffft_direction_t direction);
 void pffft_native_transform_ordered_pf(const PFFFT_Setup* setup, const float* input, float* output, float* work,
                                        pffft_direction_t direction);
-void pffft_pf_transform_internal(const PFFFT_Setup* setup, const float* in, float* out, v4sf* work,
+void pffft_pf_transform_internal(const PFFFT_Setup* setup, const float* finput, float* foutput, v4sf* scratch,
                                  pffft_direction_t direction, int ordered);
 void pffft_native_zreorder(const PFFFT_Setup* setup, const float* input, float* output, pffft_direction_t direction);
 void pffft_cplx_finalize(int n, const v4sf* in, v4sf* out, const v4sf* e);
@@ -313,9 +313,8 @@ void pffft_native_transform_ln(const PFFFT_Setup* setup, const float* input, flo
                                pffft_direction_t direction);
 void pffft_native_transform_ordered_ln(const PFFFT_Setup* setup, const float* input, float* output, float* work,
                                        pffft_direction_t direction);
-void pffft_ln_transform_internal(const PFFFT_Setup* setup, const float* in, float* out, v4sf* work,
+void pffft_ln_transform_internal(const PFFFT_Setup* setup, const float* finput, float* foutput, v4sf* scratch,
                                  pffft_direction_t direction, int ordered);
-void pffft_zreorder(const PFFFT_Setup* setup, const float* input, float* output, pffft_direction_t direction);
 void pffft_cplx_finalize(int n, const v4sf* in, v4sf* out, const v4sf* e);
 void pffft_cplx_preprocess(int n, const v4sf* in, v4sf* out, const v4sf* e);
 #if PFFFT_LINES_HOOKS
@@ -340,7 +339,7 @@ void pffft_lines_count(int counter);
 */
 #if PFFFT_V3_BUILT
 #if defined(_MSC_VER) && !defined(__clang__)
-#if !defined(__AVX2__)
+#ifndef __AVX2__
 #error "pffft_v3_tu.c must be compiled with /arch:AVX2"
 #endif
 /* as in pffft_wide_tu.c: MSVC's inline cosl() and sinl() compiled here
@@ -522,7 +521,7 @@ void pffft_lines_count(int counter);
 #define FUNC_TRANSFORM_INTERNAL  pffft_transform_internal
 
 /* Internal symbols retained by the original single-precision implementation. */
-void pffft_transform_internal(const PFFFT_Setup* setup, const float* in, float* out, v4sf* work,
+void pffft_transform_internal(const PFFFT_Setup* setup, const float* finput, float* foutput, v4sf* scratch,
                               pffft_direction_t direction, int ordered);
 #if SIMD_SZ == 4
 void pffft_cplx_finalize(int n, const v4sf* in, v4sf* out, const v4sf* e);
@@ -563,8 +562,12 @@ pffft_internal_split_levels(const PFFFT_Setup* setup) {
 int
 pffft_internal_pass_config(int which) {
     /* in the order of the PFFFT_PASS_CONFIG_* numbers */
-    static const int config[PFFFT_PASS_CONFIG_COUNT] = {PFFFT_TERMINAL_RADIX8 ? 1 : 0, PFFFT_INPLACE_FIRST_PASS ? 1 : 0,
-                                                        PFFFT_DEPTH_FIRST ? 1 : 0, PFFFT_SPLIT ? 1 : 0};
+    static const int config[PFFFT_PASS_CONFIG_COUNT] = {
+        PFFFT_TERMINAL_RADIX8 ? 1 : 0,
+        PFFFT_INPLACE_FIRST_PASS ? 1 : 0,
+        PFFFT_DEPTH_FIRST ? 1 : 0,
+        PFFFT_SPLIT ? 1 : 0,
+    };
     return which >= 0 && which < PFFFT_PASS_CONFIG_COUNT ? config[which] : -1;
 }
 
@@ -609,9 +612,11 @@ pffft_internal_plan(const PFFFT_Setup* setup, int* count) {
 /* the PFFFT_DF_* value of the PFFFT_BACKEND_* flags */
 static int
 pffft_backend_depth_first(int backend) {
-    return (backend & PFFFT_BACKEND_DEPTH_FIRST)     ? PFFFT_DF_ON
-           : (backend & PFFFT_BACKEND_BREADTH_FIRST) ? PFFFT_DF_OFF
-                                                     : PFFFT_DF_AUTO;
+    int depth_first = PFFFT_DF_ON;
+    if (!(backend & PFFFT_BACKEND_DEPTH_FIRST)) {
+        depth_first = (backend & PFFFT_BACKEND_BREADTH_FIRST) ? PFFFT_DF_OFF : PFFFT_DF_AUTO;
+    }
+    return depth_first;
 }
 
 /* the PFFFT_SPLIT_* value of the PFFFT_BACKEND_* flags: PFFFT_BACKEND_SPLIT
@@ -619,9 +624,11 @@ pffft_backend_depth_first(int backend) {
    leave a setup unsplit */
 static int
 pffft_backend_split(int backend) {
-    return (backend & PFFFT_BACKEND_SPLIT)                                      ? PFFFT_SPLIT_ON
-           : (backend & (PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_BREADTH_FIRST)) ? PFFFT_SPLIT_OFF
-                                                                                : PFFFT_SPLIT_AUTO;
+    int split = PFFFT_SPLIT_ON;
+    if (!(backend & PFFFT_BACKEND_SPLIT)) {
+        split = (backend & (PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_BREADTH_FIRST)) ? PFFFT_SPLIT_OFF : PFFFT_SPLIT_AUTO;
+    }
+    return split;
 }
 
 /* the PFFFT_DF_* value of the flags in their order (pffft_internal.h): an
@@ -645,7 +652,14 @@ pffft_backend_schedule(int backend) {
 static int
 pffft_backend_ri(int backend) {
     const int ri = (backend & PFFFT_BACKEND_RI) != 0, no_ri = (backend & PFFFT_BACKEND_NO_RI) != 0;
-    return ri && no_ri ? -2 : ri ? 1 : no_ri ? -1 : 0;
+    int request = -2;
+    if (!(ri && no_ri)) {
+        request = 1;
+        if (!ri) {
+            request = no_ri ? -1 : 0;
+        }
+    }
+    return request;
 }
 
 /* the backend with PFFFT_BACKEND_V3 added where it asks for the [re | im]
@@ -660,17 +674,25 @@ pffft_backend_with_ri(int backend) {
 static int
 pffft_backend_v3(int backend) {
     const int v3 = (backend & PFFFT_BACKEND_V3) != 0, no_v3 = (backend & PFFFT_BACKEND_NO_V3) != 0;
+    int request = 1;
     if (v3 && (no_v3 || (backend & ~PFFFT_BACKEND_MODIFIERS) == PFFFT_BACKEND_W8)) {
         return -2;
     }
-    return v3 ? 1 : no_v3 ? -1 : 0;
+    if (!v3) {
+        request = no_v3 ? -1 : 0;
+    }
+    return request;
 }
 
 /* the prefetch mode of the PFFFT_BACKEND_* flags: 1 forced on, -1 off, 0
    as pffft_new_setup() picks it */
 static int
 pffft_backend_prefetch(int backend) {
-    return (backend & PFFFT_BACKEND_PREFETCH) ? 1 : (backend & PFFFT_BACKEND_NO_PREFETCH) ? -1 : 0;
+    int request = 1;
+    if (!(backend & PFFFT_BACKEND_PREFETCH)) {
+        request = (backend & PFFFT_BACKEND_NO_PREFETCH) ? -1 : 0;
+    }
+    return request;
 }
 
 int
@@ -683,7 +705,7 @@ pffft_internal_has_prefetch(void) {
     return PFFFT_PREFETCH;
 }
 
-#if defined(PFFFT_V3_TU)
+#ifdef PFFFT_V3_TU
 /* what pffft_v3_tu.c compiled, as its data says (it has no function where
    it compiles no copy); without the 8-lane backend's configuration nothing
    (the tests' scalar copies of pffft.c are not linked with it) */
@@ -712,7 +734,7 @@ const char pffft_v3_used_marker[] = "pffft-v3-copy:used";
 
 int
 pffft_internal_baseline_fma(void) {
-#if defined(PFFFT_X86_HAVE_FMA)
+#ifdef PFFFT_X86_HAVE_FMA
     return 1;
 #else
     return 0;
@@ -732,16 +754,16 @@ pffft_internal_x86_probe(void) {
 int
 pffft_internal_wide_policy(void) {
     int policy = 0;
-#if defined(PFFFT_WIDE_INFERRED)
+#ifdef PFFFT_WIDE_INFERRED
     policy |= PFFFT_WIDE_POLICY_INFERRED;
 #endif
-#if defined(PFFFT_WIDE_UNKNOWN_CPUS)
+#ifdef PFFFT_WIDE_UNKNOWN_CPUS
     policy |= PFFFT_WIDE_POLICY_UNKNOWN_CPUS;
 #endif
-#if defined(PFFFT_WIDE_ALL_SIZES)
+#ifdef PFFFT_WIDE_ALL_SIZES
     policy |= PFFFT_WIDE_POLICY_ALL_SIZES;
 #endif
-#if defined(PFFFT_DISABLE_FMA)
+#ifdef PFFFT_DISABLE_FMA
     policy |= PFFFT_WIDE_POLICY_UNFUSED;
 #endif
     return policy;
@@ -753,7 +775,11 @@ pffft_internal_wide_policy(void) {
    can have them) */
 static int
 pffft_backend_lines(int backend) {
-    return (backend & PFFFT_BACKEND_LINES) ? 1 : (backend & PFFFT_BACKEND_NO_LINES) ? -1 : 0;
+    int request = 1;
+    if (!(backend & PFFFT_BACKEND_LINES)) {
+        request = (backend & PFFFT_BACKEND_NO_LINES) ? -1 : 0;
+    }
+    return request;
 }
 #endif
 
@@ -853,7 +879,7 @@ pffft_internal_v3_ri_kernels(const PFFFT_Setup* setup, pffft_direction_t directi
     return (setup->kind & PFFFT_SETUP_RI) ? pffft_ri_plan_kernels(setup, direction) : 0;
 }
 
-#if defined(PFFFT_V3_RI_HOOKS)
+#ifdef PFFFT_V3_RI_HOOKS
 /* the counters of the [re | im] kernels (pffft_internal.h), in the
    instrumented copies of the tests only */
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -886,7 +912,7 @@ pffft_ri_counter(int counter) {
 
 unsigned long
 pffft_internal_v3_ri_calls(int counter) {
-#if defined(PFFFT_V3_RI_HOOKS)
+#ifdef PFFFT_V3_RI_HOOKS
     return counter >= 0 && counter < PFFFT_V3_RI_COUNTERS ? pffft_ri_counter(counter) : 0;
 #else
     (void)counter;
@@ -896,14 +922,14 @@ pffft_internal_v3_ri_calls(int counter) {
 
 int
 pffft_internal_v3_ri_hooks(void) {
-#if defined(PFFFT_V3_RI_HOOKS)
+#ifdef PFFFT_V3_RI_HOOKS
     return 1;
 #else
     return 0;
 #endif
 }
 
-#if defined(PFFFT_V3_RI_HOOKS)
+#ifdef PFFFT_V3_RI_HOOKS
 #if PFFFT_V3_BUILT
 int pffft_v3_ri_pass_check(int ip, int l1, int form, const float* in, float* ri, float* loop);
 #endif
@@ -933,7 +959,7 @@ pffft_internal_v3_ri_pass(int ip, int l1, int form, const float* in, float* ri, 
 }
 #endif
 
-#if defined(__GNUC__)
+#ifdef __GNUC__
 #define PFFFT_UNLIKELY(c) __builtin_expect((c) != 0, 0)
 #else
 #define PFFFT_UNLIKELY(c) (c)
@@ -1022,10 +1048,12 @@ pffft_arm_split_probe(const void* ctx) {
    PFFFT_LINES_NEVER */
 static unsigned long long
 pffft_lines_min_bytes(pffft_transform_t transform, int only_a53) {
-    const long long v =
-        transform == PFFFT_REAL
-            ? (only_a53 ? (long long)(PFFFT_LINES_MIN_BYTES_REAL_A53) : (long long)(PFFFT_LINES_MIN_BYTES_REAL))
-            : (only_a53 ? (long long)(PFFFT_LINES_MIN_BYTES_COMPLEX_A53) : (long long)(PFFFT_LINES_MIN_BYTES_COMPLEX));
+    long long v;
+    if (transform == PFFFT_REAL) {
+        v = only_a53 ? (long long)(PFFFT_LINES_MIN_BYTES_REAL_A53) : (long long)(PFFFT_LINES_MIN_BYTES_REAL);
+    } else {
+        v = only_a53 ? (long long)(PFFFT_LINES_MIN_BYTES_COMPLEX_A53) : (long long)(PFFFT_LINES_MIN_BYTES_COMPLEX);
+    }
     return v < 0 ? ~0ull : (unsigned long long)v;
 }
 
@@ -1239,13 +1267,13 @@ pffft_split_limit_for(int N, pffft_transform_t transform, int lanes, int split, 
 #if PFFFT_WIDE
 
 #include "pffft_wide_select.h"
-#if defined(PFFFT_WIDE_SEPARATE)
+#ifdef PFFFT_WIDE_SEPARATE
 #include "pffft_wide_api.h"
 #else
 #include "pffft_wide_impl.h"
 #endif
 /* <intrin.h> for MSVC and clang-cl, whose <cpuid.h> __cpuid macro clashes with it */
-#if defined(_MSC_VER)
+#ifdef _MSC_VER
 #include <intrin.h>
 #else
 #include <cpuid.h>
@@ -1254,7 +1282,7 @@ pffft_split_limit_for(int N, pffft_transform_t transform, int lanes, int split, 
 static void
 pffft_x86_cpuid(void* ctx, unsigned leaf, unsigned subleaf, unsigned* r) {
     (void)ctx;
-#if defined(_MSC_VER)
+#ifdef _MSC_VER
     {
         int v[4];
         __cpuidex(v, (int)leaf, (int)subleaf);
@@ -1325,7 +1353,7 @@ pffft_x86_xgetbv(void* ctx, unsigned index) {
 #endif
 }
 
-#if defined(PFFFT_DISABLE_FMA)
+#ifdef PFFFT_DISABLE_FMA
 #define PFFFT_W8_NEED_FMA 0
 #else
 #define PFFFT_W8_NEED_FMA 1
@@ -1355,7 +1383,7 @@ pffft_wide_cpu_class_of(const pffft_x86_cpu_ops* ops, unsigned long long* l2, in
         return -1;
     }
     cls = pffft_x86_wide_class(&id);
-#if defined(PFFFT_WIDE_UNKNOWN_CPUS)
+#ifdef PFFFT_WIDE_UNKNOWN_CPUS
     /* research: the Zen 3 table for every AVX2 CPU, whatever its class */
     if (cls != PFFFT_X86_WIDE_ZEN3) {
         cls = PFFFT_X86_WIDE_ZEN3;
@@ -1494,7 +1522,7 @@ pffft_new_setup_with(int N, pffft_transform_t transform, int backend, const pfff
         const int w8_df =
             pffft_df_by_size(N, transform, depth_first, (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_WIDE));
         int w8 = cls >= 0 && backend == PFFFT_BACKEND_W8;
-#if defined(PFFFT_WIDE_ALL_SIZES)
+#ifdef PFFFT_WIDE_ALL_SIZES
         /* benchmarking: every supported size on every capable CPU */
         w8 = cls >= 0;
 #endif

@@ -191,7 +191,7 @@ test(int N, int cplx, int useOrdered) {
                 }
             }
 
-            expextedMag = cplx ? amp : ((k == 0 || k == N / 2) ? amp : (amp / 2));
+            expextedMag = (cplx || k == 0 || k == N / 2) ? amp : (amp / 2);
             mag = sqrt(pwrCar) / N;
             if (fabs(mag - expextedMag) > MAG_ERR_LIMIT) {
                 retError = 1;
@@ -644,7 +644,7 @@ main(int argc, char** argv) {
 
         if (!strcmp(argv[i], "--test-simd")) {
             int numErrs = validate_pffft_simd_ex(stdout);
-            fprintf((numErrs != 0 ? stderr : stdout), "validate_pffft_simd_ex() returned %d errors!\n", numErrs);
+            (void)fprintf((numErrs != 0 ? stderr : stdout), "validate_pffft_simd_ex() returned %d errors!\n", numErrs);
             return (numErrs > 0 ? 1 : 0);
         }
     }

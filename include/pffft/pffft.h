@@ -136,7 +136,7 @@ typedef enum { PFFFT_REAL, PFFFT_COMPLEX } pffft_transform_t;
     multiple concurrent threads. 
   */
 PFFFT_EXPORT PFFFT_Setup* pffft_new_setup(int N, pffft_transform_t transform);
-PFFFT_EXPORT void pffft_destroy_setup(PFFFT_Setup*);
+PFFFT_EXPORT void pffft_destroy_setup(PFFFT_Setup* setup);
 /* 
      Perform a Fourier transform , The z-domain data is stored in the
      most efficient order for transforming it back, or using it for
@@ -341,7 +341,7 @@ PFFFT_EXPORT int pffft_nearest_transform_size(int N, pffft_transform_t cplx, int
     Allocate a buffer with the 16-byte alignment required for portable use.
   */
 PFFFT_EXPORT void* pffft_aligned_malloc(size_t nb_bytes);
-PFFFT_EXPORT void pffft_aligned_free(void*);
+PFFFT_EXPORT void pffft_aligned_free(void* p);
 
 #ifdef __cplusplus
 }

@@ -123,17 +123,42 @@ pffft_wide_default(int N, pffft_transform_t transform, int cls, int vendor, unsi
         [PFFFT_X86_WIDE_OFF] = {0, 0, 0, 0},
         /* complex sizes of this class and of PFFFT_X86_WIDE_COMPLEX: by rule */
         [PFFFT_X86_WIDE_INFERRED] = {pffft_wide_inferred_real_sizes, 0, PFFFT_WIDE_INFERRED_REAL_COUNT, 0},
-        [PFFFT_X86_WIDE_ZEN3] = {pffft_wide_zen3_real_sizes, pffft_wide_zen3_complex_sizes, PFFFT_WIDE_ZEN3_REAL_COUNT,
-                                 PFFFT_WIDE_ZEN3_COMPLEX_COUNT},
-        [PFFFT_X86_WIDE_ZEN4] = {pffft_wide_zen4_real_sizes, pffft_wide_zen4_complex_sizes, PFFFT_WIDE_ZEN4_REAL_COUNT,
-                                 PFFFT_WIDE_ZEN4_COMPLEX_COUNT},
-        [PFFFT_X86_WIDE_ZEN3_DESKTOP] = {pffft_wide_zen3_desktop_real_sizes, pffft_wide_zen3_desktop_complex_sizes,
-                                         PFFFT_WIDE_ZEN3_DESKTOP_REAL_COUNT, PFFFT_WIDE_ZEN3_DESKTOP_COMPLEX_COUNT},
-        [PFFFT_X86_WIDE_ZEN3_SERVER] = {pffft_wide_zen3_server_real_sizes, pffft_wide_zen3_server_complex_sizes,
-                                        PFFFT_WIDE_ZEN3_SERVER_REAL_COUNT, PFFFT_WIDE_ZEN3_SERVER_COMPLEX_COUNT},
+        [PFFFT_X86_WIDE_ZEN3] =
+            {
+                pffft_wide_zen3_real_sizes,
+                pffft_wide_zen3_complex_sizes,
+                PFFFT_WIDE_ZEN3_REAL_COUNT,
+                PFFFT_WIDE_ZEN3_COMPLEX_COUNT,
+            },
+        [PFFFT_X86_WIDE_ZEN4] =
+            {
+                pffft_wide_zen4_real_sizes,
+                pffft_wide_zen4_complex_sizes,
+                PFFFT_WIDE_ZEN4_REAL_COUNT,
+                PFFFT_WIDE_ZEN4_COMPLEX_COUNT,
+            },
+        [PFFFT_X86_WIDE_ZEN3_DESKTOP] =
+            {
+                pffft_wide_zen3_desktop_real_sizes,
+                pffft_wide_zen3_desktop_complex_sizes,
+                PFFFT_WIDE_ZEN3_DESKTOP_REAL_COUNT,
+                PFFFT_WIDE_ZEN3_DESKTOP_COMPLEX_COUNT,
+            },
+        [PFFFT_X86_WIDE_ZEN3_SERVER] =
+            {
+                pffft_wide_zen3_server_real_sizes,
+                pffft_wide_zen3_server_complex_sizes,
+                PFFFT_WIDE_ZEN3_SERVER_REAL_COUNT,
+                PFFFT_WIDE_ZEN3_SERVER_COMPLEX_COUNT,
+            },
         /* large complex sizes only: pffft_cpu_x86.h */
-        [PFFFT_X86_WIDE_HASWELL_X] = {pffft_wide_haswell_x_real_sizes, pffft_wide_haswell_x_complex_sizes,
-                                      PFFFT_WIDE_HASWELL_X_REAL_COUNT, PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT},
+        [PFFFT_X86_WIDE_HASWELL_X] =
+            {
+                pffft_wide_haswell_x_real_sizes,
+                pffft_wide_haswell_x_complex_sizes,
+                PFFFT_WIDE_HASWELL_X_REAL_COUNT,
+                PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT,
+            },
     };
     const int real = transform == PFFFT_REAL;
     const pffft_wide_tables_t* t;

@@ -63,7 +63,7 @@
 
 /* The functions pffft.c calls: external when the backend is its own
    translation unit (MSVC: pffft_wide_tu.c, see pffft_wide_api.h), else static. */
-#if defined(PFFFT_WIDE_SEPARATE)
+#ifdef PFFFT_WIDE_SEPARATE
 #include "pffft_wide_api.h"
 #define W8_ENTRY(return_type) NEVER_INLINE(return_type)
 #else
@@ -73,14 +73,14 @@
 #if defined(_MSC_VER) && !defined(__clang__)
 /* compiled with /arch:AVX2 (pffft_wide_tu.c, or the whole library) */
 #elif defined(__clang__)
-#if defined(PFFFT_DISABLE_FMA)
+#ifdef PFFFT_DISABLE_FMA
 #pragma clang attribute push(__attribute__((target("avx2"))), apply_to = function)
 #else
 #pragma clang attribute push(__attribute__((target("avx2,fma"))), apply_to = function)
 #endif
 #else
 #pragma GCC push_options
-#if defined(PFFFT_DISABLE_FMA)
+#ifdef PFFFT_DISABLE_FMA
 #pragma GCC target("avx2")
 #else
 #pragma GCC target("avx2,fma")
@@ -119,7 +119,7 @@ typedef __m256 pffft_v8sf __attribute__((aligned(16)));
 #define VADD(a, b) _mm256_add_ps(a, b)
 #define VSUB(a, b) _mm256_sub_ps(a, b)
 #define LD_PS1(p)  _mm256_set1_ps(p)
-#if defined(PFFFT_DISABLE_FMA)
+#ifdef PFFFT_DISABLE_FMA
 #define VMADD(a, b, c)  _mm256_add_ps(_mm256_mul_ps(a, b), c)
 #define VMSUB(a, b, c)  _mm256_sub_ps(c, _mm256_mul_ps(a, b))
 #define VMSUBR(a, b, c) _mm256_sub_ps(_mm256_mul_ps(a, b), c)
@@ -184,7 +184,7 @@ typedef __m256 pffft_v8sf __attribute__((aligned(16)));
 /* before a loop of a few steps over vectors on the stack, whose index a
    compiler must fold away. GCC and Clang do at -O3; GCC's -O2 and -Os and
    Clang's -Os leave the vectors in memory, or look the index up in a table */
-#if defined(__clang__)
+#ifdef __clang__
 #define W8_UNROLL _Pragma("clang loop unroll(full)")
 #elif defined(__GNUC__) && __GNUC__ >= 8
 #define W8_UNROLL _Pragma("GCC unroll 8")
@@ -218,7 +218,7 @@ typedef __m256 pffft_v8sf __attribute__((aligned(16)));
    - the reordering to the ordered real layout goes pair by pair, with block 0
      apart.
    All of this depends on the compiler: measure it again with a new one. */
-#if defined(__clang__)
+#ifdef __clang__
 #define W8_CLANG 1
 #else
 #define W8_CLANG 0
@@ -635,46 +635,40 @@ static NEVER_INLINE(void) w8_cplx_preprocess_df_ordered(int Ncvec, const v4sf* i
 /* ---------------------------------------------------------------------- */
 /* real transforms                                                        */
 
+/* cos(pi/8), cos(2 pi/8) and cos(3 pi/8) */
+#define W8_COS1 0.92387953251128675613f
+#define W8_COS2 0.70710678118654752440f
+#define W8_COS3 0.38268343236508977173f
+
 /* X_m = sum_j b_j W16^(j(2m+1)): row j holds cos(pi j(2m+1)/8) for m = 0..3, then -sin(pi j(2m+1)/8) */
 static const float w8_nyq_fwd[8][8] = {
     {1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f},
-    {0.92387953251128673848f, 0.38268343236508983729f, -0.38268343236508972627f, -0.92387953251128673848f,
-     -0.38268343236508978178f, -0.92387953251128673848f, -0.92387953251128673848f, -0.3826834323650898928f},
-    {0.70710678118654757274f, -0.70710678118654746172f, -0.70710678118654768376f, 0.70710678118654735069f,
-     -0.70710678118654746172f, -0.70710678118654757274f, 0.70710678118654746172f, 0.70710678118654768376f},
-    {0.38268343236508983729f, -0.92387953251128684951f, 0.92387953251128651644f, -0.3826834323650898928f,
-     -0.92387953251128673848f, 0.38268343236508967076f, 0.3826834323650903924f, -0.92387953251128673848f},
+    {W8_COS1, W8_COS3, -W8_COS3, -W8_COS1, -W8_COS3, -W8_COS1, -W8_COS1, -W8_COS3},
+    {W8_COS2, -W8_COS2, -W8_COS2, W8_COS2, -W8_COS2, -W8_COS2, W8_COS2, W8_COS2},
+    {W8_COS3, -W8_COS1, W8_COS1, -W8_COS3, -W8_COS1, W8_COS3, W8_COS3, -W8_COS1},
     {0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f, -1.0f, 1.0f},
-    {-0.38268343236508972627f, 0.92387953251128651644f, -0.92387953251128673848f, 0.38268343236509066996f,
-     -0.92387953251128673848f, 0.3826834323650903924f, 0.38268343236508983729f, -0.92387953251128640542f},
-    {-0.70710678118654746172f, 0.70710678118654768376f, 0.70710678118654657354f, -0.70710678118654735069f,
-     -0.70710678118654757274f, -0.70710678118654735069f, 0.70710678118654846092f, 0.70710678118654768376f},
-    {-0.92387953251128673848f, -0.3826834323650898928f, 0.38268343236509066996f, 0.92387953251128751564f,
-     -0.3826834323650898928f, -0.92387953251128673848f, -0.92387953251128640542f, -0.38268343236508783889f},
+    {-W8_COS3, W8_COS1, -W8_COS1, W8_COS3, -W8_COS1, W8_COS3, W8_COS3, -W8_COS1},
+    {-W8_COS2, W8_COS2, W8_COS2, -W8_COS2, -W8_COS2, -W8_COS2, W8_COS2, W8_COS2},
+    {-W8_COS1, -W8_COS3, W8_COS3, W8_COS1, -W8_COS3, -W8_COS1, -W8_COS1, -W8_COS3},
 };
 
 /* B_j = sum_m Re(X_m) 2cos(pi j(2m+1)/8) - Im(X_m) 2sin(pi j(2m+1)/8): row m, lane j */
 static const float w8_nyq_bwd_c[4][8] = {
-    {2.0f, 1.84775906502257347697f, 1.41421356237309514547f, 0.76536686473017967458f, 0.0f, -0.76536686473017945254f,
-     -1.41421356237309492343f, -1.84775906502257347697f},
-    {2.0f, 0.76536686473017967458f, -1.41421356237309492343f, -1.84775906502257369901f, 0.0f, 1.84775906502257303288f,
-     1.41421356237309536752f, -0.7653668647301797856f},
-    {2.0f, -0.76536686473017945254f, -1.41421356237309536752f, 1.84775906502257303288f, 0.0f, -1.84775906502257347697f,
-     1.41421356237309314707f, 0.76536686473018133992f},
-    {2.0f, -1.84775906502257347697f, 1.41421356237309470139f, -0.7653668647301797856f, 0.0f, 0.76536686473018133992f,
-     -1.41421356237309470139f, 1.84775906502257503128f},
+    {2.0f, 2 * W8_COS1, 2 * W8_COS2, 2 * W8_COS3, 0.0f, -2 * W8_COS3, -2 * W8_COS2, -2 * W8_COS1},
+    {2.0f, 2 * W8_COS3, -2 * W8_COS2, -2 * W8_COS1, 0.0f, 2 * W8_COS1, 2 * W8_COS2, -2 * W8_COS3},
+    {2.0f, -2 * W8_COS3, -2 * W8_COS2, 2 * W8_COS1, 0.0f, -2 * W8_COS1, 2 * W8_COS2, 2 * W8_COS3},
+    {2.0f, -2 * W8_COS1, 2 * W8_COS2, -2 * W8_COS3, 0.0f, 2 * W8_COS3, -2 * W8_COS2, 2 * W8_COS1},
 };
 /* see w8_nyq_bwd_c */
 static const float w8_nyq_bwd_s[4][8] = {
-    {0.0f, 0.76536686473017956356f, 1.41421356237309492343f, 1.84775906502257347697f, 2.0f, 1.84775906502257347697f,
-     1.41421356237309514547f, 0.7653668647301797856f},
-    {0.0f, 1.84775906502257347697f, 1.41421356237309514547f, -0.76536686473017934151f, -2.0f, -0.7653668647301807848f,
-     1.41421356237309470139f, 1.84775906502257347697f},
-    {0.0f, 1.84775906502257347697f, -1.41421356237309492343f, -0.7653668647301807848f, 2.0f, -0.76536686473017967458f,
-     -1.41421356237309692183f, 1.84775906502257281083f},
-    {0.0f, 0.7653668647301797856f, -1.41421356237309536752f, 1.84775906502257347697f, -2.0f, 1.84775906502257281083f,
-     -1.41421356237309536752f, 0.76536686473017567778f},
+    {0.0f, 2 * W8_COS3, 2 * W8_COS2, 2 * W8_COS1, 2.0f, 2 * W8_COS1, 2 * W8_COS2, 2 * W8_COS3},
+    {0.0f, 2 * W8_COS1, 2 * W8_COS2, -2 * W8_COS3, -2.0f, -2 * W8_COS3, 2 * W8_COS2, 2 * W8_COS1},
+    {0.0f, 2 * W8_COS1, -2 * W8_COS2, -2 * W8_COS3, 2.0f, -2 * W8_COS3, -2 * W8_COS2, 2 * W8_COS1},
+    {0.0f, 2 * W8_COS3, -2 * W8_COS2, 2 * W8_COS1, -2.0f, 2 * W8_COS1, -2 * W8_COS2, 2 * W8_COS3},
 };
+#undef W8_COS1
+#undef W8_COS2
+#undef W8_COS3
 
 /* Bins X_m = X[L/2 + L*m], m = 0..3, from the sub-transforms' Nyquist terms
    b_j (lanes of bv): X_m = sum_j b_j W16^(j(2m+1)), the real parts in lanes
@@ -1486,7 +1480,7 @@ pffft_w8_new_setup(int N, pffft_transform_t transform, int depth_first, int spli
     PFFFT_Setup* s;
     twiddle_roots roots;
     int k, m;
-#if !defined(PFFFT_WIDE_SEPARATE)
+#ifndef PFFFT_WIDE_SEPARATE
     assert(pffft_wide_supports(N, transform)); /* checked by the caller */
 #endif
     s = (PFFFT_Setup*)malloc(sizeof(PFFFT_Setup));

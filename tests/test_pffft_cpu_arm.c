@@ -22,13 +22,8 @@
   any check failed.
 */
 
-/* the system calls of pffft_cpu_arm.h's Linux readers (see pffft.c) */
-#if defined(__linux__) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE 1
-#endif
-
 #include <limits.h>
-#if !defined(_WIN32)
+#ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -325,7 +320,7 @@ test_rows(void) {
     T_CHECK(!pffft_arm_class_needed(-65536, PFFFT_COMPLEX, PFFFT_DF_AUTO));
 }
 
-#if defined(__GNUC__)
+#ifdef __GNUC__
 static int
 t_cached(int* cache, t_system* sys) {
     pffft_arm_cpu_ops ops;
@@ -474,7 +469,7 @@ t_write(const char* dir, const char* name, const char* text, size_t len) {
     if (snprintf(path, sizeof(path), "%s/%s", dir, name) >= (int)sizeof(path)) {
         return 0;
     }
-#if defined(_WIN32)
+#ifdef _WIN32
     {
         FILE* f = fopen(path, "wb");
         int ok;
@@ -587,14 +582,14 @@ main(void) {
     test_midr_class();
     test_scan();
     test_rows();
-#if defined(__GNUC__)
+#ifdef __GNUC__
     test_cached();
 #endif
 #if T_THREADS
     test_concurrent_first_calls();
 #endif
     test_fixtures(T_ARM_FIXTURES);
-#if defined(__linux__)
+#ifdef __linux__
     /* the Linux readers make the system calls themselves */
     T_CHECK(PFFFT_ARM_READ_SYSCALL);
 #endif

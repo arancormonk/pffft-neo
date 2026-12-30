@@ -22,9 +22,9 @@ test_float(int TL) {
             // NOLINTNEXTLINE(clang-analyzer-optin.taint.TaintedDiv)
             double near_off = (NTL - TL) * 100.0 / (double)TL;
 
-            fprintf(stderr,
-                    "testing float, %s, %s ..\tminimum transform %d; nearest transform for %d is %d (%.2f%% off)\n",
-                    (!dir_i) ? "FORWARD" : "BACKWARD", (!cplx_i) ? "REAL" : "COMPLEX", N_min, TL, NTL, near_off);
+            (void)fprintf(
+                stderr, "testing float, %s, %s ..\tminimum transform %d; nearest transform for %d is %d (%.2f%% off)\n",
+                (!dir_i) ? "FORWARD" : "BACKWARD", (!cplx_i) ? "REAL" : "COMPLEX", N_min, TL, NTL, near_off);
 
             /* step 0 when N_min == 1 (complex, SIMD_SZ==1): infinite loop */
             const int N_step = (N_min / 2) ? (N_min / 2) : 1;
@@ -45,24 +45,27 @@ test_float(int TL) {
                 }
                 tmp_f = (R == N_min) ? 1 : 0;
                 if (factorizable != tmp_f) {
-                    fprintf(stderr, "is_valid_size(%d) = %d, but factorization says %d\n", N, factorizable, tmp_f);
+                    (void)fprintf(stderr, "is_valid_size(%d) = %d, but factorization says %d\n", N, factorizable,
+                                  tmp_f);
                     return 1;
                 }
 
                 S = pffft_new_setup(N, cplx);
 
                 if (S && !factorizable) {
-                    fprintf(stderr,
-                            "fft setup successful, but NOT factorizable into min(=%d), 2^%d, 3^%d, 5^%d for N = %d (R "
-                            "= %d)\n",
-                            N_min, f2, f3, f5, N, R);
+                    (void)fprintf(
+                        stderr,
+                        "fft setup successful, but NOT factorizable into min(=%d), 2^%d, 3^%d, 5^%d for N = %d (R "
+                        "= %d)\n",
+                        N_min, f2, f3, f5, N, R);
                     return 1;
                 }
                 if (!S && factorizable) {
-                    fprintf(stderr,
-                            "fft setup UNsuccessful, but factorizable into min(=%d), 2^%d, 3^%d, 5^%d for N = %d (R = "
-                            "%d)\n",
-                            N_min, f2, f3, f5, N, R);
+                    (void)fprintf(
+                        stderr,
+                        "fft setup UNsuccessful, but factorizable into min(=%d), 2^%d, 3^%d, 5^%d for N = %d (R = "
+                        "%d)\n",
+                        N_min, f2, f3, f5, N, R);
                     return 1;
                 }
 
@@ -80,7 +83,7 @@ main(int argc, char* argv[]) {
     int N = (1 < argc) ? parse_test_size(argv[1], INT_MAX) : 2;
 
     if (N == 0) {
-        fprintf(stderr, "Expected a positive transform size\n");
+        (void)fprintf(stderr, "Expected a positive transform size\n");
         return 2;
     }
     return test_float(N);

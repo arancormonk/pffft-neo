@@ -305,7 +305,7 @@ describe(const PFFFT_Setup* setup, const std::string& op) {
 } // namespace
 
 int
-main(int argc, char** argv) {
+main(int argc, char* const* argv) {
     if (argc != 6 && argc != 7) {
         (void)std::fprintf(stderr,
                            "usage: %s real|complex OP N REPEATS SECONDS [BACKEND]\n"

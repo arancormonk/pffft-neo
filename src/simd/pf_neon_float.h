@@ -68,7 +68,7 @@ typedef union PF_MAY_ALIAS v4sf_union {
 #define VMUL(a, b)      vmulq_f32(a, b)
 #define VADD(a, b)      vaddq_f32(a, b)
 /* Use true fused multiply-add when available (AArch64 always, ARMv7 with VFPv4+) */
-#if defined(PFFFT_DISABLE_FMA)
+#ifdef PFFFT_DISABLE_FMA
 #define VMADD(a, b, c)  vaddq_f32(c, vmulq_f32(a, b))
 #define VMSUB(a, b, c)  vsubq_f32(c, vmulq_f32(a, b))
 #define VMSUBR(a, b, c) vsubq_f32(vmulq_f32(a, b), c)

@@ -92,8 +92,9 @@ fill(float* x, int n, unsigned seed) {
 
 /* the operations: bits 0 to 2 of a transform mode are backward, ordered and
    in place; then the others, the last two for real setups only */
+enum { OP_TRANSFORMS = 8 };
+
 enum {
-    OP_TRANSFORMS = 8,
     OP_REORDER_FWD = OP_TRANSFORMS,
     OP_REORDER_BWD,
     OP_ZCONV_ACC,
@@ -101,7 +102,7 @@ enum {
     OP_ZCONV,
     OP_CONVERT_ZP,
     OP_CONVOLVE_ZP,
-    OP_COUNT
+    OP_COUNT,
 };
 
 /* op on a (and b), to o; 0, or what the zero-phase operations return */

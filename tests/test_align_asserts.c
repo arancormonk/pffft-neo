@@ -30,7 +30,7 @@
 
 /* CMake defines _DEFAULT_SOURCE (fork, mmap and MAP_ANONYMOUS with -std=c99
    on glibc) and _DARWIN_C_SOURCE on Unix systems */
-#if defined(__APPLE__)
+#ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
 /* fork() exists on Unix systems that create processes (Emscripten and WASI
@@ -265,7 +265,7 @@ main(void) {
         NATIVE_BF = NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_PREFETCH,
         /* a length with functions of its own (pffft_short_tu.c) */
         SHORT = NATIVE_BF | PFFFT_BACKEND_NO_LINES,
-        V3 = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3
+        V3 = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3,
     };
 
     static const t_case cases[] = {
@@ -275,20 +275,40 @@ main(void) {
         {"native complex 64, its own functions", 64, PFFFT_COMPLEX, SHORT, 1},
         {"native real 512 split", 512, PFFFT_REAL, NATIVE | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_PREFETCH, 0},
         {"native complex 2048 split", 2048, PFFFT_COMPLEX, NATIVE | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_PREFETCH, 0},
-        {"native complex 1024 depth first", 1024, PFFFT_COMPLEX,
-         NATIVE | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT, 0},
-        {"native real 512 prefetch", 512, PFFFT_REAL,
-         NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_PREFETCH, 0},
+        {
+            "native complex 1024 depth first",
+            1024,
+            PFFFT_COMPLEX,
+            NATIVE | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT,
+            0,
+        },
+        {
+            "native real 512 prefetch",
+            512,
+            PFFFT_REAL,
+            NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_PREFETCH,
+            0,
+        },
         {"4-lane FMA real 128", 128, PFFFT_REAL, V3 | PFFFT_BACKEND_BREADTH_FIRST, 1},
         {"4-lane FMA complex 64", 64, PFFFT_COMPLEX, V3 | PFFFT_BACKEND_BREADTH_FIRST, 1},
         {"4-lane FMA real 512 split", 512, PFFFT_REAL, V3 | PFFFT_BACKEND_SPLIT, 0},
-        {"4-lane FMA complex 1024 depth first", 1024, PFFFT_COMPLEX,
-         V3 | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT, 0},
+        {
+            "4-lane FMA complex 1024 depth first",
+            1024,
+            PFFFT_COMPLEX,
+            V3 | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT,
+            0,
+        },
         {"8-lane real 128", 128, PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_NO_SPLIT, 1},
         {"8-lane complex 64", 64, PFFFT_COMPLEX, PFFFT_BACKEND_W8 | PFFFT_BACKEND_BREADTH_FIRST, 1},
         {"8-lane real 512 split", 512, PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_SPLIT, 0},
-        {"8-lane complex 2048 depth first", 2048, PFFFT_COMPLEX,
-         PFFFT_BACKEND_W8 | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT, 0},
+        {
+            "8-lane complex 2048 depth first",
+            2048,
+            PFFFT_COMPLEX,
+            PFFFT_BACKEND_W8 | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT,
+            0,
+        },
     };
     int i, k, w8_missing = 0, v3_missing = 0, status = 0;
     pid_t probe;

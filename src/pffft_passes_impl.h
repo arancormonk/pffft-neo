@@ -98,7 +98,7 @@
    (GCC put it after the function, behind two jumps, for the small
    transforms that take it); a setup with a kernel, 640 bytes or more,
    takes one jump more. */
-#if defined(__GNUC__)
+#ifdef __GNUC__
 #define PF_RI_RUNS(ri) __builtin_expect((ri) != 0, 0)
 #else
 #define PF_RI_RUNS(ri) (ri)
@@ -1771,7 +1771,7 @@ static NEVER_INLINE(void) radb6_ps(int ido, int l1, const v4sf* RESTRICT cc, v4s
 } /* radb6 */
 #endif /* PFFFT_TERMINAL_RADIX8 */
 
-#if !defined(PFFFT_SHORT_TU_PART) /* the functions of pffft_short_tu.c call the passes themselves */
+#ifndef PFFFT_SHORT_TU_PART /* the functions of pffft_short_tu.c call the passes themselves */
 static NEVER_INLINE(v4sf*)
     rfftf1_ps(int n, const v4sf* input_readonly, v4sf* work1, v4sf* work2, const float* wa, const int* ifac) {
     v4sf* in = (v4sf*)input_readonly;
@@ -1807,6 +1807,7 @@ static NEVER_INLINE(v4sf*)
             radf6_ps(ido, l1, in, out);
         } else
 #endif
+        {
             switch (ip) {
                 case 5:
                     l1 /= 5;
@@ -1826,6 +1827,7 @@ static NEVER_INLINE(v4sf*)
                     break;
                 default: assert(0); break;
             }
+        }
         ido = next_ido;
         if (out == work2) {
             out = work1;
@@ -1859,6 +1861,7 @@ static NEVER_INLINE(v4sf*)
             radb6_ps(ido, l1, in, out);
         } else
 #endif
+        {
             switch (ip) {
                 case 5:
                     ido /= 5;
@@ -1878,6 +1881,7 @@ static NEVER_INLINE(v4sf*)
                     break;
                 default: assert(0); break;
             }
+        }
         l1 *= ip;
 
         if (out == work2) {
@@ -2095,7 +2099,7 @@ rfftb_split_ps(int n, v4sf* a, v4sf* b, const float* wa, const int* ifac, int le
 }
 #endif /* PFFFT_SPLIT && (SIMD_SZ == 4) */
 
-#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
+#ifndef PFFFT_VARIANT_TU_PART /* setup only: not in the variant translation units */
 static int
 decompose(int n, int* ifac, const int* ntryh) {
     int nl = n, nf = 0, i, j = 0;
@@ -2159,7 +2163,7 @@ decompose(int n, int* ifac, const int* ntryh) {
 #if PF_TWIDDLE_DOUBLE
 #include <fenv.h>
 #endif
-#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
+#ifndef PFFFT_VARIANT_TU_PART /* setup only: not in the variant translation units */
 static void
 twiddle_cos_sin(int m, int n, float* c, float* s) {
     const long double pi_2 = 1.570796326794896619231321691639751442L;
@@ -2377,7 +2381,7 @@ twiddle_root(const twiddle_roots* roots, int m, float* c, float* s) {
   which is what rffti1_ps fills. A list without a 4 (one lane only:
   2, 3..., 5...) takes the radix-6 merge too.
 */
-#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
+#ifndef PFFFT_VARIANT_TU_PART /* setup only: not in the variant translation units */
 static int
 terminal_merge_plan(int* ifac, int radix6) {
     int nf = ifac[1], j = 3, k, merged = 6;
@@ -2413,7 +2417,7 @@ terminal_merge_plan(int* ifac, int radix6) {
 
 /* the factors of the real plan of n vectors of 'lanes' floats, as
    rffti1_ps stores them in ifac; returns their number */
-#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
+#ifndef PFFFT_VARIANT_TU_PART /* setup only: not in the variant translation units */
 static int
 rffti1_factors(int n, int lanes, int* ifac) {
     static const int ntryh[] = {4, 2, 3, 5, 0};
@@ -2462,7 +2466,7 @@ rffti1_ps(int n, float* wa, int* ifac, const twiddle_roots* roots) {
 
 /* the factors of the complex plan of n vector pairs of 'lanes' floats, as
    cffti1_ps stores them in ifac; returns their number */
-#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
+#ifndef PFFFT_VARIANT_TU_PART /* setup only: not in the variant translation units */
 static int
 cffti1_factors(int n, int lanes, int* ifac) {
     int nf;
@@ -2578,6 +2582,7 @@ cfftf1_ps(int n, const v4sf* input_readonly, v4sf* work1, v4sf* work2, const flo
             passf6_ps(idot, l1, in, out, isign);
         } else
 #endif
+        {
             switch (ip) {
                 case 8: {
                     passf8_ps(idot, l1, in, out, isign);
@@ -2602,6 +2607,7 @@ cfftf1_ps(int n, const v4sf* input_readonly, v4sf* work1, v4sf* work2, const flo
                 } break;
                 default: assert(0);
             }
+        }
         l1 = l2;
         iw += (ip - 1) * idot;
         if (out == work2) {
@@ -3083,7 +3089,7 @@ static NEVER_INLINE(void)
     }
 }
 
-#if defined(PFFFT_V3_RI_HOOKS)
+#ifdef PFFFT_V3_RI_HOOKS
 /* for the tests (the instrumented copy only; pffft_internal_v3_ri_pass()):
    one last pass of radix ip with l1 groups on 'in' (8 * ip * l1 floats),
    form 0 forward, 1 backward, 2 backward interleaving, by the kernel into
@@ -3134,7 +3140,7 @@ PF_PASS_NAME(ri_pass_check)(int ip, int l1, int form, const float* in, float* ri
 #endif
 #endif /* PF_V3_RI */
 
-#if !defined(PFFFT_SHORT_TU_PART)
+#ifndef PFFFT_SHORT_TU_PART
 /* the passes of cfftf1_ps from factor index k1 on, l1 and iw as cfftf1_ps
    has them there; 'in' holds the data and 'out' is the other buffer. With
    'interleave' set, the last pass stores interleaved into il_out when it
@@ -3213,6 +3219,7 @@ static ALWAYS_INLINE(v4sf*) cfftf1_passes_ps(int n, v4sf* in, v4sf* out, int k1,
             passf6_ps(idot, l1, in, out, isign);
         } else
 #endif
+        {
             switch (ip) {
                 case 8: {
                     passf8_ps(idot, l1, in, out, isign);
@@ -3237,6 +3244,7 @@ static ALWAYS_INLINE(v4sf*) cfftf1_passes_ps(int n, v4sf* in, v4sf* out, int k1,
                 } break;
                 default: assert(0);
             }
+        }
         l1 = l2;
         iw += (ip - 1) * idot;
         tmp = in;
@@ -3410,7 +3418,7 @@ cfftf1_il_ps(int n, const v4sf* input, v4sf* work1, v4sf* work2, const float* wa
 /* Whether the plan in ifac of a transform runs its first 'top' passes
    depth first (top: 1 with 4 lanes, 2 with 8, see above): they have to be
    radix-4 passes, and two more passes make the smallest leaf. */
-#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
+#ifndef PFFFT_VARIANT_TU_PART /* setup only: not in the variant translation units */
 static int
 cfft_df_top(const int* ifac, int top) {
     int k;

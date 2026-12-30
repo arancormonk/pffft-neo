@@ -546,8 +546,15 @@ foreach(
     endforeach()
 endforeach()
 
+# _GNU_SOURCE for the system calls of pffft_cpu_arm.h's Linux readers (see
+# pffft.c), whatever the flags of the build make of it: one group, of which
+# CMake drops no part that a parent project's options have too
+set(pffft_gnu_source
+    "$<$<PLATFORM_ID:Linux,Android>:SHELL:-U_GNU_SOURCE -D_GNU_SOURCE=1>"
+)
 add_executable(test_pffft_cpu_arm test_pffft_cpu_arm.c)
 pffft_target_options(test_pffft_cpu_arm)
+target_compile_options(test_pffft_cpu_arm PRIVATE "${pffft_gnu_source}")
 target_link_libraries(test_pffft_cpu_arm PRIVATE PFFFT)
 target_include_directories(test_pffft_cpu_arm PRIVATE ../src)
 target_compile_definitions(
@@ -581,7 +588,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             -Wl,--wrap=free
             -Wl,--wrap=syscall
     )
-    target_compile_options(test_setup_alloc PRIVATE -fno-lto)
+    target_compile_options(
+        test_setup_alloc
+        PRIVATE -fno-lto "${pffft_gnu_source}"
+    )
     add_test(NAME test_setup_alloc COMMAND test_setup_alloc)
     # the setups' CPU class on fixture systems: the expected class (in
     # builds with the Arm CPU probe)

@@ -78,7 +78,7 @@
 
 #include "pffft_setup.h" /* PFFFT_MAX_N, the setup structure */
 
-#if !defined(PFFFT_VARIANT_TU_PART) /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
+#ifndef PFFFT_VARIANT_TU_PART /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
 int
 FUNC_SIMD_SIZE(void) {
     return SIMD_SZ;
@@ -92,11 +92,8 @@ FUNC_MIN_FFT_SIZE(pffft_transform_t transform) {
     int simdSz = FUNC_SIMD_SIZE();
     if (transform == PFFFT_REAL) {
         return (2 * simdSz * simdSz);
-    } else if (transform == PFFFT_COMPLEX) {
-        return (simdSz * simdSz);
-    } else {
-        return 1;
     }
+    return (transform == PFFFT_COMPLEX) ? (simdSz * simdSz) : 1;
 }
 
 int
@@ -157,7 +154,7 @@ FUNC_SIMD_ARCH(void) {
 #define PF_UNINTERLEAVE2 UNINTERLEAVE2
 #define PF_INTERLEAVE2   INTERLEAVE2
 #endif
-#if defined(PFFFT_PREFETCH_TU_PART)
+#ifdef PFFFT_PREFETCH_TU_PART
 #define PF_PREFETCH_PASSES 1 /* pffft_prefetch_tu.c: every pass prefetches */
 #else
 #define PF_PREFETCH_PASSES 0
@@ -173,7 +170,7 @@ FUNC_SIMD_ARCH(void) {
 #undef PF_UNINTERLEAVE2
 #undef PF_INTERLEAVE2
 
-#if !defined(PF_SECOND_COPY) /* pffft.c compiles this file again (pffft_v3_impl.h) */
+#ifndef PF_SECOND_COPY /* pffft.c compiles this file again (pffft_v3_impl.h) */
 struct SETUP_STRUCT {
     PFFFT_SETUP_FIELDS(v4sf, float)
 };
@@ -192,7 +189,7 @@ struct SETUP_STRUCT {
    pffft_pass_config.h (pffft_internal_new_setup() has checked the size of
    the buffer); PFFFT_DF_ON, whenever the plan allows it and as deep as it
    allows; PFFFT_DF_OFF, never. */
-#if !defined(PFFFT_VARIANT_TU_PART) /* setup only: not in the variant translation units */
+#ifndef PFFFT_VARIANT_TU_PART /* setup only: not in the variant translation units */
 static int
 pffft_df_levels(int N, int depth_first) {
     const int forced = depth_first == PFFFT_DF_ON;
@@ -242,7 +239,7 @@ pffft_split_levels(const int* ifac, pffft_transform_t transform, int split, unsi
 }
 #endif
 
-#if !defined(PFFFT_VARIANT_TU_PART) /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
+#ifndef PFFFT_VARIANT_TU_PART /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
 SETUP_STRUCT*
 FUNC_NEW_SETUP(int N, pffft_transform_t transform, int depth_first, int split, unsigned long long split_max_bytes) {
     SETUP_STRUCT* s = 0;
@@ -258,15 +255,11 @@ FUNC_NEW_SETUP(int N, pffft_transform_t transform, int depth_first, int split, u
     /* unfortunately, the fft size must be a multiple of 16 for complex FFTs
      and 32 for real FFTs -- a lot of stuff would need to be rewritten to
      handle other cases (or maybe just switch to a scalar fft, I don't know..) */
-    if (transform == PFFFT_REAL) {
-        if ((N % (2 * SIMD_SZ * SIMD_SZ)) || N <= 0) {
-            return s;
-        }
+    if (transform == PFFFT_REAL && ((N % (2 * SIMD_SZ * SIMD_SZ)) || N <= 0)) {
+        return s;
     }
-    if (transform == PFFFT_COMPLEX) {
-        if ((N % (SIMD_SZ * SIMD_SZ)) || N <= 0) {
-            return s;
-        }
+    if (transform == PFFFT_COMPLEX && ((N % (SIMD_SZ * SIMD_SZ)) || N <= 0)) {
+        return s;
     }
     s = (SETUP_STRUCT*)malloc(sizeof(SETUP_STRUCT));
     if (!s) {
@@ -469,14 +462,14 @@ FUNC_ZREORDER(const SETUP_STRUCT* setup, const float* in, float* out, pffft_dire
 }
 #endif
 
-#if defined(COMPILER_MSVC)
+#ifdef COMPILER_MSVC
 #define PFFFT_CPLX_INLINE static __forceinline
 #else
 #define PFFFT_CPLX_INLINE static inline __attribute__((always_inline, no_instrument_function)) /* ALWAYS_INLINE */
 #endif
 #define PFFFT_CPLX_ORDERED 0
 #define PFFFT_CPLX_STREAMS 0
-#if defined(PFFFT_SHORT_TU_PART)
+#ifdef PFFFT_SHORT_TU_PART
 #define PFFFT_CPLX_SCOPE PFFFT_CPLX_INLINE
 #else
 #define PFFFT_CPLX_SCOPE
@@ -714,7 +707,7 @@ static ALWAYS_INLINE(void) pffft_real_load_ordered(const v4sf* in, v4sf* block, 
 #undef PFFFT_REAL_FINALIZE
 #undef PFFFT_REAL_PREPROCESS
 
-#if !defined(PFFFT_SHORT_TU_PART) /* the transforms' drivers, and what follows */
+#ifndef PFFFT_SHORT_TU_PART /* the transforms' drivers, and what follows */
 /* The steps alternate between the output and the scratch buffer, and the
    buffer of the first one is chosen so that the last one writes the output.
    In place that would make an unordered transform with an even number of
@@ -1239,7 +1232,7 @@ static NEVER_INLINE(void) pffft_transform_scheduled(const SETUP_STRUCT* setup, c
 }
 #endif
 
-#if !defined(PFFFT_VARIANT_TU_PART) /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
+#ifndef PFFFT_VARIANT_TU_PART /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
 void
 FUNC_ZCONVOLVE_ACCUMULATE(const SETUP_STRUCT* s, const float* a, const float* b, float* ab, float scaling) {
     assert(PFFFT_API_ALIGNED(a));
@@ -1740,7 +1733,7 @@ pffft_zconvolve_zp_nosimd(const SETUP_STRUCT* s, const float* x, const float* hz
 
 #endif /* #if ( SIMD_SZ == 4 )    * !defined(PFFFT_SIMD_DISABLE) */
 
-#if !defined(PFFFT_SHORT_TU_PART)
+#ifndef PFFFT_SHORT_TU_PART
 #if PFFFT_LINES && !defined(PFFFT_VARIANT_TU_PART)
 /* whether a transform of a setup with PFFFT_SETUP_LN takes the line-store
    passes (pffft_lines_tu.c): where the buffers it writes, the output and
@@ -1752,7 +1745,7 @@ pffft_zconvolve_zp_nosimd(const SETUP_STRUCT* s, const float* x, const float* hz
 
 #define PFFFT_OTHER_SETUP(setup) __builtin_expect((setup)->kind != PFFFT_SETUP_KIND_NATIVE, 0)
 #endif
-#if defined(PFFFT_LINES_TU_PART)
+#ifdef PFFFT_LINES_TU_PART
 /* the scratch buffer of the line-store transforms: the caller's, or for
    a NULL work buffer one on the stack, 64-byte aligned, for every step
    of the call (the drivers then allocate none) */
@@ -1850,7 +1843,7 @@ FUNC_TRANSFORM_UNORDRD(const SETUP_STRUCT* setup, const float* input, float* out
         return;
     }
 #else
-#if defined(PFFFT_LINES_TU_PART)
+#ifdef PFFFT_LINES_TU_PART
     PFFFT_LINES_SCRATCH(setup, work);
 #endif
 #if PFFFT_SHORT && !PFFFT_WIDE && !defined(PFFFT_VARIANT_TU_PART)
@@ -1882,7 +1875,7 @@ FUNC_TRANSFORM_ORDERED(const SETUP_STRUCT* setup, const float* input, float* out
         return;
     }
 #else
-#if defined(PFFFT_LINES_TU_PART)
+#ifdef PFFFT_LINES_TU_PART
     PFFFT_LINES_SCRATCH(setup, work);
 #endif
 #if PFFFT_SHORT && !PFFFT_WIDE && !defined(PFFFT_VARIANT_TU_PART)
@@ -1902,7 +1895,7 @@ FUNC_TRANSFORM_ORDERED(const SETUP_STRUCT* setup, const float* input, float* out
     pffft_transform_ordered_body(setup, input, output, work, direction);
 }
 
-#if !defined(PFFFT_VARIANT_TU_PART) /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
+#ifndef PFFFT_VARIANT_TU_PART /* not in pffft_prefetch_tu.c, pffft_lines_tu.c */
 #if (SIMD_SZ == 4)
 
 #define assertv4(v, f0, f1, f2, f3) assert((v).f[0] == (f0) && (v).f[1] == (f1) && (v).f[2] == (f2) && (v).f[3] == (f3))
@@ -1963,8 +1956,8 @@ static void
 pffft_assert1(float result, float ref, const char* vartxt, const char* functxt, int* numErrs, const char* f,
               int lineNo) {
     if (!(fabsf(result - ref) < 0.01F)) {
-        fprintf(stderr, "%s: assert for %s at %s(%d)\n  expected %f  value %f\n", functxt, vartxt, f, lineNo, ref,
-                result);
+        (void)fprintf(stderr, "%s: assert for %s at %s(%d)\n  expected %f  value %f\n", functxt, vartxt, f, lineNo, ref,
+                      result);
         ++(*numErrs);
     }
 }
@@ -2008,13 +2001,13 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: { }\n");
+            (void)fprintf(DbgOut, "\ninput: { }\n");
         }
         C.v = VZERO();
         if (DbgOut) {
-            fprintf(DbgOut, "VZERO(a) => C) => {\n");
-            fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "VZERO(a) => C) => {\n");
+            (void)fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(C, 0.0F, 0.0F, 0.0F, 0.0F, "VZERO() Out C");
     }
@@ -2028,15 +2021,15 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: a = {\n");
-            fprintf(DbgOut, "  Inp a:  %f\n", a);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: a = {\n");
+            (void)fprintf(DbgOut, "  Inp a:  %f\n", a);
+            (void)fprintf(DbgOut, "}\n");
         }
         C.v = LD_PS1(a);
         if (DbgOut) {
-            fprintf(DbgOut, "LD_PS1(a) => C) => {\n");
-            fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "LD_PS1(a) => C) => {\n");
+            (void)fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(C, 42.0F, 42.0F, 42.0F, 42.0F, "LD_PS1() Out C");
     }
@@ -2056,7 +2049,7 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         for (k = 0; k + 3 < 16; ++k) {
             const float* ptr = &a[k];
             if (DbgOut) {
-                fprintf(DbgOut, "\ninput: a = [ %f, %f, %f, %f ]\n", ptr[0], ptr[1], ptr[2], ptr[3]);
+                (void)fprintf(DbgOut, "\ninput: a = [ %f, %f, %f, %f ]\n", ptr[0], ptr[1], ptr[2], ptr[3]);
             }
             if (VALIGNED(ptr)) {
                 C.v = VLOAD_ALIGNED(ptr);
@@ -2068,9 +2061,9 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
                 ++numUnaligned;
             }
             if (DbgOut) {
-                fprintf(DbgOut, "C = VLOAD_%sALIGNED(&a[%d]) => {\n", pUn, k);
-                fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-                fprintf(DbgOut, "}\n");
+                (void)fprintf(DbgOut, "C = VLOAD_%sALIGNED(&a[%d]) => {\n", pUn, k);
+                (void)fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+                (void)fprintf(DbgOut, "}\n");
             }
 
             if (numAligned >= 1 && numUnaligned >= 4) {
@@ -2078,11 +2071,11 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
             }
         }
         if (numAligned < 1) {
-            fprintf(stderr, "VALIGNED() should have found at least 1 occurence!");
+            (void)fprintf(stderr, "VALIGNED() should have found at least 1 occurence!");
             ++numErrs;
         }
         if (numUnaligned < 4) {
-            fprintf(stderr, "!VALIGNED() should have found at least 4 occurences!");
+            (void)fprintf(stderr, "!VALIGNED() should have found at least 4 occurences!");
             ++numErrs;
         }
     }
@@ -2101,18 +2094,18 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: A,B = {\n");
-            fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: A,B = {\n");
+            (void)fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         /* Distinct operands expose lane mix-ups. Check the inputs after each
            arithmetic macro as well, since a macro could overwrite an argument. */
         C.v = VADD(A.v, B.v);
         if (DbgOut) {
-            fprintf(DbgOut, "C = VADD(A,B) => {\n");
-            fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "C = VADD(A,B) => {\n");
+            (void)fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(A, 11.0F, 12.0F, 13.0F, 14.0F, "VADD(): Inp A");
         PFFFT_ASSERT4(B, 21.0F, 22.0F, 23.0F, 24.0F, "VADD(): Inp B");
@@ -2133,16 +2126,16 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: A,B = {\n");
-            fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: A,B = {\n");
+            (void)fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         C.v = VSUB(A.v, B.v);
         if (DbgOut) {
-            fprintf(DbgOut, "C = VSUB(A,B) => {\n");
-            fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "C = VSUB(A,B) => {\n");
+            (void)fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(A, 21.0F, 23.0F, 25.0F, 27.0F, "VSUB(): Inp A");
         PFFFT_ASSERT4(B, 11.0F, 12.0F, 13.0F, 14.0F, "VSUB(): Inp B");
@@ -2163,16 +2156,16 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: A,B = {\n");
-            fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: A,B = {\n");
+            (void)fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         C.v = VMUL(A.v, B.v);
         if (DbgOut) {
-            fprintf(DbgOut, "C = VMUL(A,B) => {\n");
-            fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "C = VMUL(A,B) => {\n");
+            (void)fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(A, 11.0F, 12.0F, 13.0F, 14.0F, "VMUL(): Inp A");
         PFFFT_ASSERT4(B, 1.0F, 2.0F, 3.0F, 4.0F, "VMUL(): Inp B");
@@ -2196,17 +2189,17 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: A,B,C = {\n");
-            fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
-            fprintf(DbgOut, "  Inp C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: A,B,C = {\n");
+            (void)fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
+            (void)fprintf(DbgOut, "  Inp C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         D.v = VMADD(A.v, B.v, C.v);
         if (DbgOut) {
-            fprintf(DbgOut, "D = VMADD(A,B,C) => {\n");
-            fprintf(DbgOut, "  Out D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "D = VMADD(A,B,C) => {\n");
+            (void)fprintf(DbgOut, "  Out D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(A, 11.0F, 12.0F, 13.0F, 14.0F, "VMADD(): Inp A");
         PFFFT_ASSERT4(B, 1.0F, 2.0F, 3.0F, 4.0F, "VMADD(): Inp B");
@@ -2231,19 +2224,19 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: A,B,C = {\n");
-            fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
-            fprintf(DbgOut, "  Inp C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: A,B,C = {\n");
+            (void)fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
+            (void)fprintf(DbgOut, "  Inp C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         /* VMSUB subtracts the product from C. VMSUBR below reverses that
            subtraction, so the two checks expect opposite signs. */
         D.v = VMSUB(A.v, B.v, C.v);
         if (DbgOut) {
-            fprintf(DbgOut, "D = VMSUB(A,B,C) => {\n");
-            fprintf(DbgOut, "  Out D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "D = VMSUB(A,B,C) => {\n");
+            (void)fprintf(DbgOut, "  Out D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(A, 11.0F, 12.0F, 13.0F, 14.0F, "VMSUB(): Inp A");
         PFFFT_ASSERT4(B, 1.0F, 2.0F, 3.0F, 4.0F, "VMSUB(): Inp B");
@@ -2268,17 +2261,17 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: A,B,C = {\n");
-            fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
-            fprintf(DbgOut, "  Inp C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: A,B,C = {\n");
+            (void)fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
+            (void)fprintf(DbgOut, "  Inp C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         D.v = VMSUBR(A.v, B.v, C.v);
         if (DbgOut) {
-            fprintf(DbgOut, "D = VMSUBR(A,B,C) => {\n");
-            fprintf(DbgOut, "  Out D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "D = VMSUBR(A,B,C) => {\n");
+            (void)fprintf(DbgOut, "  Out D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(A, 11.0F, 12.0F, 13.0F, 14.0F, "VMSUBR(): Inp A");
         PFFFT_ASSERT4(B, 1.0F, 2.0F, 3.0F, 4.0F, "VMSUBR(): Inp B");
@@ -2325,12 +2318,13 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
             }
         }
         if (DbgOut) {
-            fprintf(DbgOut, "\nVADD_FSIGN, VSUB_FSIGN, VCPLXMUL_FSIGN => %d results differ from the multiplication\n",
-                    bad);
+            (void)fprintf(
+                DbgOut, "\nVADD_FSIGN, VSUB_FSIGN, VCPLXMUL_FSIGN => %d results differ from the multiplication\n", bad);
         }
         if (bad) {
-            fprintf(stderr, "VADD_FSIGN(), VSUB_FSIGN(), VCPLXMUL_FSIGN(): %d results differ from the multiplication\n",
-                    bad);
+            (void)fprintf(stderr,
+                          "VADD_FSIGN(), VSUB_FSIGN(), VCPLXMUL_FSIGN(): %d results differ from the multiplication\n",
+                          bad);
             ++numErrs;
         }
     }
@@ -2352,19 +2346,19 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: A,B = {\n");
-            fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: A,B = {\n");
+            (void)fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         /* Each input occupies its own range so every output identifies
            both its source vector and its original lane. */
         INTERLEAVE2(A.v, B.v, C.v, D.v);
         if (DbgOut) {
-            fprintf(DbgOut, "INTERLEAVE2(A,B, => C,D) => {\n");
-            fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "  Out D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "INTERLEAVE2(A,B, => C,D) => {\n");
+            (void)fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "  Out D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(A, 11.0F, 12.0F, 13.0F, 14.0F, "INTERLEAVE2() Inp A");
         PFFFT_ASSERT4(B, 21.0F, 22.0F, 23.0F, 24.0F, "INTERLEAVE2() Inp B");
@@ -2389,17 +2383,17 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: A,B = {\n");
-            fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: A,B = {\n");
+            (void)fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         UNINTERLEAVE2(A.v, B.v, C.v, D.v);
         if (DbgOut) {
-            fprintf(DbgOut, "UNINTERLEAVE2(A,B, => C,D) => {\n");
-            fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "  Out D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "UNINTERLEAVE2(A,B, => C,D) => {\n");
+            (void)fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "  Out D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(A, 11.0F, 12.0F, 13.0F, 14.0F, "UNINTERLEAVE2() Inp A");
         PFFFT_ASSERT4(B, 21.0F, 22.0F, 23.0F, 24.0F, "UNINTERLEAVE2() Inp B");
@@ -2424,21 +2418,21 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: A,B,C,D = {\n");
-            fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
-            fprintf(DbgOut, "  Inp C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "  Inp D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: A,B,C,D = {\n");
+            (void)fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
+            (void)fprintf(DbgOut, "  Inp C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "  Inp D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         VTRANSPOSE4(A.v, B.v, C.v, D.v);
         if (DbgOut) {
-            fprintf(DbgOut, "VTRANSPOSE4(A,B,C,D) => {\n");
-            fprintf(DbgOut, "  Out A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "  Out B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
-            fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "  Out D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "VTRANSPOSE4(A,B,C,D) => {\n");
+            (void)fprintf(DbgOut, "  Out A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "  Out B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
+            (void)fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "  Out D:  %f, %f, %f, %f\n", D.f[0], D.f[1], D.f[2], D.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(A, 11.0F, 21.0F, 31.0F, 41.0F, "VTRANSPOSE4(): Out A");
         PFFFT_ASSERT4(B, 12.0F, 22.0F, 32.0F, 42.0F, "VTRANSPOSE4(): Out B");
@@ -2460,16 +2454,16 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: A,B = {\n");
-            fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: A,B = {\n");
+            (void)fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "  Inp B:  %f, %f, %f, %f\n", B.f[0], B.f[1], B.f[2], B.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         C.v = VSWAPHL(A.v, B.v);
         if (DbgOut) {
-            fprintf(DbgOut, "C = VSWAPHL(A,B) => {\n");
-            fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "C = VSWAPHL(A,B) => {\n");
+            (void)fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(A, 11.0F, 12.0F, 13.0F, 14.0F, "VSWAPHL(): Inp A");
         PFFFT_ASSERT4(B, 21.0F, 22.0F, 23.0F, 24.0F, "VSWAPHL(): Inp B");
@@ -2487,17 +2481,17 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: A = {\n");
-            fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: A = {\n");
+            (void)fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         /* Scalar reversal moves individual lanes. Complex reversal below
            moves pairs while preserving real/imaginary order within each pair. */
         C.v = VREV_S(A.v);
         if (DbgOut) {
-            fprintf(DbgOut, "C = VREV_S(A) => {\n");
-            fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "C = VREV_S(A) => {\n");
+            (void)fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(A, 11.0F, 12.0F, 13.0F, 14.0F, "VREV_S(): Inp A");
         PFFFT_ASSERT4(C, 14.0F, 13.0F, 12.0F, 11.0F, "VREV_S(): Out C");
@@ -2511,15 +2505,15 @@ FUNC_VALIDATE_SIMD_EX(FILE* DbgOut) {
         }
 
         if (DbgOut) {
-            fprintf(DbgOut, "\ninput: A = {\n");
-            fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "\ninput: A = {\n");
+            (void)fprintf(DbgOut, "  Inp A:  %f, %f, %f, %f\n", A.f[0], A.f[1], A.f[2], A.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         C.v = VREV_C(A.v);
         if (DbgOut) {
-            fprintf(DbgOut, "C = VREV_C(A) => {\n");
-            fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
-            fprintf(DbgOut, "}\n");
+            (void)fprintf(DbgOut, "C = VREV_C(A) => {\n");
+            (void)fprintf(DbgOut, "  Out C:  %f, %f, %f, %f\n", C.f[0], C.f[1], C.f[2], C.f[3]);
+            (void)fprintf(DbgOut, "}\n");
         }
         PFFFT_ASSERT4(A, 11.0F, 12.0F, 13.0F, 14.0F, "VREV_C(): Inp A");
         PFFFT_ASSERT4(C, 13.0F, 14.0F, 11.0F, 12.0F, "VREV_C(): Out A");

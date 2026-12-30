@@ -475,9 +475,10 @@ static const t_thr_case t_thr_case_8 =
 static const t_thr_case t_thr_case_9 = T_THR_CAPTURE("thresholds, PFFFT_DEPTH_FIRST_MIN_BYTES_ARM_A53 (2 * 65536)",
                                                      8LL << 20, 512LL << 10, 16LL << 20, 131072);
 
-static const t_thr_case* const t_thr_cases[] = {&t_thr_case_1, &t_thr_case_2, &t_thr_case_3,
-                                                &t_thr_case_4, &t_thr_case_5, &t_thr_case_6,
-                                                &t_thr_case_7, &t_thr_case_8, &t_thr_case_9};
+static const t_thr_case* const t_thr_cases[] = {
+    &t_thr_case_1, &t_thr_case_2, &t_thr_case_3, &t_thr_case_4, &t_thr_case_5,
+    &t_thr_case_6, &t_thr_case_7, &t_thr_case_8, &t_thr_case_9,
+};
 
 /* the split limits of the Cortex-A53 class by default (the measured values
    of pffft_pass_config.h, written out here) */
@@ -515,7 +516,7 @@ typedef struct {
    may also define (a vendor's or class's override with the expression
    flags, a complex limit) is cleared first, so that every kind inherits
    the real one here and the complex ones are the defaults. */
-#if defined(T_SPLIT_LIMIT_EXPECTED)
+#ifdef T_SPLIT_LIMIT_EXPECTED
 #undef PFFFT_PASS_CONFIG_H
 #undef PFFFT_SPLIT_MAX_BYTES_REAL_INTEL
 #undef PFFFT_SPLIT_MAX_BYTES_REAL_AMD
@@ -619,7 +620,7 @@ static const t_split_case t_split_case_5 =
                     262144, 262144, 262144, 262144);
 
 static const t_split_case* const t_split_cases[] = {
-#if defined(T_SPLIT_LIMIT_EXPECTED)
+#ifdef T_SPLIT_LIMIT_EXPECTED
     &t_split_case_0,
 #endif
     &t_split_case_1, &t_split_case_2, &t_split_case_3, &t_split_case_4, &t_split_case_5,

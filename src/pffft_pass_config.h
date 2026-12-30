@@ -238,7 +238,7 @@
    the reverse), so a tile makes short runs on the one side and bounds the
    streams on the other. Tiles of 4 were fastest; of 16 and 64, up to 20%
    slower with 8 lanes at 2^20 points and several times slower with 4. */
-#if defined(PFFFT_DEPTH_FIRST_MIN_BYTES)
+#ifdef PFFFT_DEPTH_FIRST_MIN_BYTES
 /* the build's value, for every vendor and class that has none of its own */
 #ifndef PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL
 #define PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL (PFFFT_DEPTH_FIRST_MIN_BYTES)
@@ -347,7 +347,7 @@
    MiB real, 10% more at 32 MiB real, and 1% to 3% less (Zen 3) or 6% more
    (Haswell) at 36 and 60 MiB complex. */
 #define PFFFT_SPLIT_NEVER (-1)
-#if defined(PFFFT_SPLIT_MAX_BYTES_REAL)
+#ifdef PFFFT_SPLIT_MAX_BYTES_REAL
 /* the build's value, for every vendor that has none of its own */
 #ifndef PFFFT_SPLIT_MAX_BYTES_REAL_INTEL
 #define PFFFT_SPLIT_MAX_BYTES_REAL_INTEL (PFFFT_SPLIT_MAX_BYTES_REAL)
@@ -370,7 +370,7 @@
 #define PFFFT_SPLIT_MAX_BYTES_REAL_ARM_A53 PFFFT_SPLIT_NEVER
 #endif
 #endif
-#if defined(PFFFT_SPLIT_MAX_BYTES_COMPLEX)
+#ifdef PFFFT_SPLIT_MAX_BYTES_COMPLEX
 #ifndef PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL
 #define PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL (PFFFT_SPLIT_MAX_BYTES_COMPLEX)
 #endif

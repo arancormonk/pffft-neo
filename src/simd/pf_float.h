@@ -77,7 +77,7 @@ typedef float vsfscalar;
 #include "pf_neon_float.h"
 
 #ifndef SIMD_SZ
-#if !defined(PFFFT_SIMD_DISABLE)
+#ifndef PFFFT_SIMD_DISABLE
 #define PFFFT_SIMD_DISABLE /* fallback to scalar code */
 #endif
 #endif

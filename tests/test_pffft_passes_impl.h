@@ -243,8 +243,10 @@ T_NAME(check_roots)(int N, int hard) {
    take what the table holds, here others than the angle's */
 static int
 T_NAME(check_roots_kept)(void) {
-    static const float want[8][2] = {{0.75f, 0.25f},   {0.25f, 0.75f},   {-0.25f, 0.75f}, {-0.75f, 0.25f},
-                                     {-0.75f, -0.25f}, {-0.25f, -0.75f}, {0.25f, -0.75f}, {0.75f, -0.25f}};
+    static const float want[8][2] = {
+        {0.75f, 0.25f},   {0.25f, 0.75f},   {-0.25f, 0.75f}, {-0.75f, 0.25f},
+        {-0.75f, -0.25f}, {-0.25f, -0.75f}, {0.25f, -0.75f}, {0.75f, -0.25f},
+    };
     static const int m[8] = {5, 11, 21, 27, 37, 43, 53, 59};
     T_FN(twiddle_roots) roots;
     float c, s;
@@ -271,8 +273,9 @@ static int
 T_NAME(test_roots)(void) {
     /* the order and a root of it that plain double gives another float for
        (t_test_twiddles()) */
-    static const int large[][2] = {{1 << 17, 0},        {98304, 0},    {1 << 26, 0},
-                                   {56687040, 3504925}, {48828120, 0}, {3 << 24, 0}};
+    static const int large[][2] = {
+        {1 << 17, 0}, {98304, 0}, {1 << 26, 0}, {56687040, 3504925}, {48828120, 0}, {3 << 24, 0},
+    };
     const int saved = fegetround();
     int fails = T_NAME(check_roots_kept)(), N;
     size_t i, k;

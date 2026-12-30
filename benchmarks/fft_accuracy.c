@@ -171,7 +171,7 @@ enum {
     CHECK_LIMIT = 8,
     CHECK_LANES = 16,
     CHECK_SPLIT = 32,
-    CHECK_DF = 64
+    CHECK_DF = 64,
 };
 
 /* one output row: a backend, direction and ordering of one case */
@@ -452,10 +452,12 @@ reference_setup(const PFFFT_Setup* s, int N, int cplx, int* error) {
     if (!s || (!split_levels(s) && !pffft_internal_depth_first_levels(s))) {
         return NULL;
     }
+    flags |= v3_passes(s) ? ARITH_V3 : ARITH_NO_V3;
+    if (v3_passes(s)) {
+        flags |= ri_passes(s) ? ARITH_RI : ARITH_NO_RI;
+    }
     r = pffft_internal_new_setup(N, cplx ? PFFFT_COMPLEX : PFFFT_REAL,
-                                 (pffft_setup_simd_size(s) == 8 ? PFFFT_BACKEND_W8 : PFFFT_BACKEND_NATIVE)
-                                     | (v3_passes(s) ? ARITH_V3 : ARITH_NO_V3)
-                                     | (v3_passes(s) ? (ri_passes(s) ? ARITH_RI : ARITH_NO_RI) : 0) | flags);
+                                 (pffft_setup_simd_size(s) == 8 ? PFFFT_BACKEND_W8 : PFFFT_BACKEND_NATIVE) | flags);
     if (!r || split_levels(r) || pffft_internal_depth_first_levels(r)
         || pffft_setup_simd_size(r) != pffft_setup_simd_size(s) || v3_passes(r) != v3_passes(s)
         || ri_passes(r) != ri_passes(s)) {

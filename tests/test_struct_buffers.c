@@ -59,7 +59,7 @@
 /* the attribute itself, where the compiler can tell (GCC 9 and later, and
    any compiler with __builtin_has_attribute): a build without strict
    aliasing (Debug, -fno-strict-aliasing) passes the cases below without it */
-#if defined(__has_builtin)
+#ifdef __has_builtin
 #if __has_builtin(__builtin_has_attribute)
 #define T_HAS_ATTRIBUTE 1
 #endif
@@ -111,7 +111,7 @@ enum {
     OP_ZCONVOLVE,
     OP_ZCONVERT_ZP,
     OP_ZCONVOLVE_ZP,
-    OP_COUNT
+    OP_COUNT,
 };
 
 static const char* const op_names[OP_COUNT] = {
@@ -512,7 +512,7 @@ main(void) {
     enum {
         NATIVE = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3,
         NATIVE_BF = NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_PREFETCH,
-        V3 = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3
+        V3 = PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3,
     };
 
     static const t_case cases[] = {
@@ -522,32 +522,72 @@ main(void) {
         {"native complex 64, its own functions", 64, PFFFT_COMPLEX, NATIVE_BF | PFFFT_BACKEND_NO_LINES, SCHED_SHORT},
         {"native real 512", 512, PFFFT_REAL, NATIVE_BF, SCHED_NONE},
         {"native complex 2048", 2048, PFFFT_COMPLEX, NATIVE_BF, SCHED_NONE},
-        {"native real 512 split", 512, PFFFT_REAL, NATIVE | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_PREFETCH,
-         SCHED_SPLIT},
-        {"native complex 2048 split", 2048, PFFFT_COMPLEX, NATIVE | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_PREFETCH,
-         SCHED_SPLIT},
+        {
+            "native real 512 split",
+            512,
+            PFFFT_REAL,
+            NATIVE | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_PREFETCH,
+            SCHED_SPLIT,
+        },
+        {
+            "native complex 2048 split",
+            2048,
+            PFFFT_COMPLEX,
+            NATIVE | PFFFT_BACKEND_SPLIT | PFFFT_BACKEND_NO_PREFETCH,
+            SCHED_SPLIT,
+        },
         /* 1024: the plan starts with radix 4 with and without
            PFFFT_TERMINAL_RADIX8; no split, which could replace a schedule
            the build leaves out */
-        {"native complex 1024 depth first", 1024, PFFFT_COMPLEX,
-         NATIVE | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_NO_PREFETCH, SCHED_DEPTH_FIRST},
-        {"native real 512 prefetch", 512, PFFFT_REAL,
-         NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_PREFETCH, SCHED_PREFETCH},
-        {"native complex 2048 prefetch", 2048, PFFFT_COMPLEX,
-         NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_PREFETCH, SCHED_PREFETCH},
+        {
+            "native complex 1024 depth first",
+            1024,
+            PFFFT_COMPLEX,
+            NATIVE | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_NO_PREFETCH,
+            SCHED_DEPTH_FIRST,
+        },
+        {
+            "native real 512 prefetch",
+            512,
+            PFFFT_REAL,
+            NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_PREFETCH,
+            SCHED_PREFETCH,
+        },
+        {
+            "native complex 2048 prefetch",
+            2048,
+            PFFFT_COMPLEX,
+            NATIVE | PFFFT_BACKEND_BREADTH_FIRST | PFFFT_BACKEND_NO_SPLIT | PFFFT_BACKEND_PREFETCH,
+            SCHED_PREFETCH,
+        },
         {"4-lane FMA real 128", 128, PFFFT_REAL, V3 | PFFFT_BACKEND_BREADTH_FIRST, SCHED_NONE},
         {"4-lane FMA complex 64", 64, PFFFT_COMPLEX, V3 | PFFFT_BACKEND_BREADTH_FIRST, SCHED_NONE},
-        {"4-lane FMA complex 256, 256-bit last pass", 256, PFFFT_COMPLEX,
-         V3 | PFFFT_BACKEND_RI | PFFFT_BACKEND_BREADTH_FIRST, SCHED_NONE},
+        {
+            "4-lane FMA complex 256, 256-bit last pass",
+            256,
+            PFFFT_COMPLEX,
+            V3 | PFFFT_BACKEND_RI | PFFFT_BACKEND_BREADTH_FIRST,
+            SCHED_NONE,
+        },
         {"4-lane FMA real 512 split", 512, PFFFT_REAL, V3 | PFFFT_BACKEND_SPLIT, SCHED_SPLIT},
         {"4-lane FMA complex 2048 split", 2048, PFFFT_COMPLEX, V3 | PFFFT_BACKEND_SPLIT, SCHED_SPLIT},
-        {"4-lane FMA complex 1024 depth first", 1024, PFFFT_COMPLEX,
-         V3 | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT, SCHED_DEPTH_FIRST},
+        {
+            "4-lane FMA complex 1024 depth first",
+            1024,
+            PFFFT_COMPLEX,
+            V3 | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT,
+            SCHED_DEPTH_FIRST,
+        },
         {"8-lane real 128", 128, PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_NO_SPLIT, SCHED_NONE},
         {"8-lane complex 64", 64, PFFFT_COMPLEX, PFFFT_BACKEND_W8 | PFFFT_BACKEND_BREADTH_FIRST, SCHED_NONE},
         {"8-lane real 512 split", 512, PFFFT_REAL, PFFFT_BACKEND_W8 | PFFFT_BACKEND_SPLIT, SCHED_SPLIT},
-        {"8-lane complex 2048 depth first", 2048, PFFFT_COMPLEX,
-         PFFFT_BACKEND_W8 | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT, SCHED_DEPTH_FIRST},
+        {
+            "8-lane complex 2048 depth first",
+            2048,
+            PFFFT_COMPLEX,
+            PFFFT_BACKEND_W8 | PFFFT_BACKEND_DEPTH_FIRST | PFFFT_BACKEND_NO_SPLIT,
+            SCHED_DEPTH_FIRST,
+        },
     };
     float* buffers[3];
     int i, k, w8_missing = 0, w8_cases = 0, v3_missing = 0, v3_cases = 0;

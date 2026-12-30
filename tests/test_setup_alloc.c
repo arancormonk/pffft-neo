@@ -29,11 +29,6 @@
 /* its checks are assertions, whatever NDEBUG the command line or a forced
    header gives */
 #undef NDEBUG
-/* the system calls of pffft_cpu_arm.h's Linux readers (see pffft.c) */
-#if defined(__linux__) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE 1
-#endif
-
 #include <assert.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -100,16 +95,20 @@ t_path(const char* path, char* moved, size_t size) {
     return snprintf(moved, size, "%s%s", cpu_fixture, path + sizeof(sys) - 1) < (int)size ? moved : NULL;
 }
 
-// GNU ld --wrap requires these exact external names.
-// NOLINTBEGIN(bugprone-reserved-identifier,misc-use-internal-linkage)
-void* __real_malloc(size_t size);
-void* __real_calloc(size_t count, size_t size);
-void __real_free(void* ptr);
-void* __wrap_malloc(size_t size);
-void* __wrap_calloc(size_t count, size_t size);
-void __wrap_free(void* ptr);
-long __real_syscall(long number, ...);
-long __wrap_syscall(long number, ...);
+/* GNU ld --wrap=NAME calls __wrap_NAME for NAME, and NAME itself for
+   __real_NAME. C reserves such identifiers: the functions have names of
+   their own here, and those symbols by asm labels. */
+#define T_REAL(name) __asm__("__real_" #name)
+#define T_WRAP(name) __asm__("__wrap_" #name)
+void* real_malloc(size_t size) T_REAL(malloc);
+void* real_calloc(size_t count, size_t size) T_REAL(calloc);
+void real_free(void* ptr) T_REAL(free);
+long real_syscall(long number, ...) T_REAL(syscall);
+// NOLINTBEGIN(misc-use-internal-linkage)
+void* wrap_malloc(size_t size) T_WRAP(malloc);
+void* wrap_calloc(size_t count, size_t size) T_WRAP(calloc);
+void wrap_free(void* ptr) T_WRAP(free);
+long wrap_syscall(long number, ...) T_WRAP(syscall);
 
 /* the probe's system calls (PFFFT_ARM_READ_SYSCALL), each with the
    arguments pffft_arm_read_file() passes: openat (dirfd, path, flags),
@@ -117,7 +116,7 @@ long __wrap_syscall(long number, ...);
    (fd). Nothing else of this program makes system calls through
    syscall(). */
 long
-__wrap_syscall(long number, ...) {
+wrap_syscall(long number, ...) {
     long result;
     va_list ap;
     va_start(ap, number);
@@ -128,7 +127,7 @@ __wrap_syscall(long number, ...) {
         const long flags = va_arg(ap, long);
         path = t_path(path, moved, sizeof(moved));
         if (path) {
-            result = __real_syscall(number, dirfd, path, flags);
+            result = real_syscall(number, dirfd, path, flags);
         } else {
             errno = ENAMETOOLONG;
             result = -1;
@@ -137,10 +136,10 @@ __wrap_syscall(long number, ...) {
         const long fd = va_arg(ap, long);
         char* buf = va_arg(ap, char*);
         const unsigned long count = va_arg(ap, unsigned long);
-        result = __real_syscall(number, fd, buf, count);
+        result = real_syscall(number, fd, buf, count);
     } else if (number == SYS_close) {
         const long fd = va_arg(ap, long);
-        result = __real_syscall(number, fd);
+        result = real_syscall(number, fd);
     } else {
         printf("FAIL: unexpected system call %ld\n", number);
         abort();
@@ -152,15 +151,15 @@ __wrap_syscall(long number, ...) {
 static int in_calloc; /* a C library's calloc() may call malloc() for the same block */
 
 void*
-__wrap_malloc(size_t size) {
+wrap_malloc(size_t size) {
     void* ptr;
     if (in_calloc) {
-        return __real_malloc(size);
+        return real_malloc(size);
     }
     if (++calls == fail_at) {
         return NULL;
     }
-    ptr = __real_malloc(size);
+    ptr = real_malloc(size);
     if (ptr) {
         ++live;
     }
@@ -168,13 +167,13 @@ __wrap_malloc(size_t size) {
 }
 
 void*
-__wrap_calloc(size_t count, size_t size) {
+wrap_calloc(size_t count, size_t size) {
     void* ptr;
     if (++calls == fail_at) {
         return NULL;
     }
     in_calloc = 1;
-    ptr = __real_calloc(count, size);
+    ptr = real_calloc(count, size);
     in_calloc = 0;
     if (ptr) {
         ++live;
@@ -183,14 +182,14 @@ __wrap_calloc(size_t count, size_t size) {
 }
 
 void
-__wrap_free(void* ptr) {
+wrap_free(void* ptr) {
     if (ptr) {
         --live;
     }
-    __real_free(ptr);
+    real_free(ptr);
 }
 
-// NOLINTEND(bugprone-reserved-identifier,misc-use-internal-linkage)
+// NOLINTEND(misc-use-internal-linkage)
 
 /* the plan of a complex setup can run depth first (cfft_df_top() with
    one top pass): 4 lanes, at least three passes, the first of radix 4 */
@@ -378,9 +377,11 @@ t_class_needed(int n, pffft_transform_t t) {
 
 /* the complex sizes of the checks: powers of two, 3 * 2^k (plans with a
    radix-6 pass), and plans with radix-5 passes */
-static const int t_sizes[] = {16,    32,    64,     128,     256,    512,     1024,    2048,    4096,   8192, 16384,
-                              32768, 65536, 131072, 262144,  524288, 1048576, 2097152, 4194304, 96,     768,  6144,
-                              24576, 98304, 393216, 1572864, 48000,  96000,   100000,  192000,  800000, 800};
+static const int t_sizes[] = {
+    16,    32,    64,     128,     256,    512,     1024,    2048,    4096,   8192, 16384,
+    32768, 65536, 131072, 262144,  524288, 1048576, 2097152, 4194304, 96,     768,  6144,
+    24576, 98304, 393216, 1572864, 48000,  96000,   100000,  192000,  800000, 800,
+};
 #define T_SIZE_COUNT ((int)(sizeof(t_sizes) / sizeof(t_sizes[0])))
 
 /* setups that the class cannot decide, in a process that has not

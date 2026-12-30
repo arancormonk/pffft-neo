@@ -58,12 +58,16 @@
 static int t_split, t_terminal_radix8;
 /* the split limits as pffft_split_max_bytes() must return them */
 #define T_SPLIT_LIMIT(x) ((long long)(x) < 0 ? ~0ull : (unsigned long long)(x))
-static const unsigned long long t_split_real[3] = {T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL),
-                                                   T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL),
-                                                   T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_AMD)};
-static const unsigned long long t_split_complex[3] = {T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX),
-                                                      T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL),
-                                                      T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD)};
+static const unsigned long long t_split_real[3] = {
+    T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL),
+    T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_INTEL),
+    T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_REAL_AMD),
+};
+static const unsigned long long t_split_complex[3] = {
+    T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX),
+    T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX_INTEL),
+    T_SPLIT_LIMIT(PFFFT_SPLIT_MAX_BYTES_COMPLEX_AMD),
+};
 #undef T_SPLIT_LIMIT
 static const unsigned long long t_df_min_other = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES);
 static const unsigned long long t_df_min_intel = (unsigned long long)(PFFFT_DEPTH_FIRST_MIN_BYTES_INTEL);
@@ -85,9 +89,13 @@ t_lib_split_max(pffft_transform_t t, int kind) {
    only, like its one user, test_df_threshold_here()) */
 static unsigned long long
 t_lib_df_min(int vendor) {
-    return pffft_internal_pass_limit(vendor == PFFFT_X86_VENDOR_INTEL ? PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_INTEL
-                                     : vendor == PFFFT_X86_VENDOR_AMD ? PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_AMD
-                                                                      : PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES);
+    int which = PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES;
+    if (vendor == PFFFT_X86_VENDOR_INTEL) {
+        which = PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_INTEL;
+    } else if (vendor == PFFFT_X86_VENDOR_AMD) {
+        which = PFFFT_PASS_LIMIT_DEPTH_FIRST_MIN_BYTES_AMD;
+    }
+    return pffft_internal_pass_limit(which);
 }
 #endif
 
@@ -100,7 +108,7 @@ t_lib_df_min(int vendor) {
 #include <pthread.h>
 #include <unistd.h>
 /* the sanitizers that make every stack frame much larger */
-#if defined(__SANITIZE_ADDRESS__)
+#ifdef __SANITIZE_ADDRESS__
 #define T_LARGE_FRAMES
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(memory_sanitizer)
@@ -212,10 +220,13 @@ test_decode(void) {
             const pffft_x86_isa_entry* e = &pffft_x86_wide_isa[k];
             unsigned ecx = ECX_ALL & ~(e->reg == 1 ? e->bit : 0u), ebx = avx2 & ~(e->reg == 7 ? e->bit : 0u);
             int fma = e->reg == 1 && e->bit == PFFFT_X86_ECX1_FMA;
-            check(e->reg == 1   ? (ECX_ALL & e->bit) != 0
-                  : e->reg == 7 ? (avx2 & e->bit) != 0
-                                : (ECX81_ALL & e->bit) != 0,
-                  "ISA table entry in the test's feature set", k, 0);
+            unsigned all = ECX81_ALL; /* the test's features in the register of e */
+            if (e->reg == 1) {
+                all = ECX_ALL;
+            } else if (e->reg == 7) {
+                all = avx2;
+            }
+            check((all & e->bit) != 0, "ISA table entry in the test's feature set", k, 0);
             const unsigned e81 = ECX81_ALL & ~(e->reg == 0x81 ? e->bit : 0u);
             check(pffft_x86_decode_wide(7, ecx, ebx, e81, 0x7, 1) == 0, "decode: ISA table entry missing", k, 0);
             check(pffft_x86_decode_wide(7, ecx, ebx, e81, 0x7, 0) == fma,
@@ -1314,14 +1325,20 @@ test_select_rule(void) {
     /* the sizes of the Zen 3 desktop table that later sweeps decided
        (wide_size_table.py --again), which must not have replaced the others */
     {
-        static const int again[][15] = {{48000, 51840, 57600, 64000, 80000, 86400, 307200, 327680, 345600},
-                                        {256, 20480, 36864, 61440, 73728, 93312, 98304, 192000, 196608, 276480, 279936,
-                                         307200, 409600, 622080, 663552}};
+        static const struct {
+            int real, sizes[9];
+        } again[] = {
+            {0, {48000, 51840, 57600, 64000, 80000, 86400, 307200, 327680, 345600}},
+            {1, {256, 20480, 36864, 61440, 73728, 93312, 98304, 192000, 196608}},
+            {1, {276480, 279936, 307200, 409600, 622080, 663552}},
+        };
+
         int k;
-        for (t = 0; t < 2; ++t) {
-            for (k = 0; k < 15 && again[t][k]; ++k) {
-                check(pffft_wide_default(again[t][k], t ? PFFFT_REAL : PFFFT_COMPLEX, ZD, AMD, 0, 1) == 1,
-                      "select: Zen 3 desktop, size measured again", again[t][k], t);
+        for (i = 0; i < (int)(sizeof again / sizeof again[0]); ++i) {
+            const int real = again[i].real;
+            for (k = 0; k < 9 && again[i].sizes[k]; ++k) {
+                check(pffft_wide_default(again[i].sizes[k], real ? PFFFT_REAL : PFFFT_COMPLEX, ZD, AMD, 0, 1) == 1,
+                      "select: Zen 3 desktop, size measured again", again[i].sizes[k], real);
             }
         }
     }
@@ -1334,14 +1351,24 @@ test_select_rule(void) {
         static const struct {
             int cls, also, real, in, sizes[26];
         } auxiliary[] = {
-            {M, ZS, 0, 1, {48000,  51840,  57600,  64000,  65536,  69120,  72000,  80000,  86400,
-                           92160,  93312,  102400, 115200, 120000, 128000, 144000, 163840, 192000,
-                           240000, 279936, 307200, 331776, 345600, 360000, 512000, 737280}},
-            {M,
-             ZS,
-             1,
-             1,
-             {20480, 36864, 61440, 73728, 80000, 92160, 93312, 192000, 196608, 240000, 279936, 622080, 663552}},
+            {
+                M,
+                ZS,
+                0,
+                1,
+                {
+                    48000,  51840,  57600,  64000,  65536,  69120,  72000,  80000,  86400,
+                    92160,  93312,  102400, 115200, 120000, 128000, 144000, 163840, 192000,
+                    240000, 279936, 307200, 331776, 345600, 360000, 512000, 737280,
+                },
+            },
+            {
+                M,
+                ZS,
+                1,
+                1,
+                {20480, 36864, 61440, 73728, 80000, 92160, 93312, 192000, 196608, 240000, 279936, 622080, 663552},
+            },
             {M, ZS, 0, 0, {207360, 276480, 576000, 1036800}},
             {M, ZS, 1, 0, {98304, 768000}},
             {M, M, 1, 0, {256}}, /* a transform, on the desktop CPU */
@@ -1402,7 +1429,8 @@ test_wide_plan(void) {
     static const int plain[] = {2, 4, 4, 3};
     static const int r6[] = {4, 4, 6}, r8[] = {4, 3, 8};
     const int radix6 = 4ull * 768 <= pffft_internal_pass_limit(PFFFT_PASS_LIMIT_REAL_RADIX6_MAX_BYTES_WIDE);
-    const int* want = !t_terminal_radix8 ? plain : radix6 ? r6 : r8;
+    const int* merged = radix6 ? r6 : r8;
+    const int* want = t_terminal_radix8 ? merged : plain;
     int nwant = t_terminal_radix8 ? 3 : 4, count = 0, k, same;
     PFFFT_Setup* s = pffft_internal_new_setup(768, PFFFT_REAL, PFFFT_BACKEND_W8);
     const int* f;
@@ -1527,10 +1555,22 @@ t_by_class(void) {
     return !(t_policy & (PFFFT_WIDE_POLICY_ALL_SIZES | PFFFT_WIDE_POLICY_UNKNOWN_CPUS));
 }
 
+/* the CPU classes by number (PFFFT_X86_WIDE_*) */
+static const char* const t_class_names[] = {
+    [PFFFT_X86_WIDE_OFF] = "off",
+    [PFFFT_X86_WIDE_INFERRED] = "inferred",
+    [PFFFT_X86_WIDE_ZEN3] = "measured (zen3)",
+    [PFFFT_X86_WIDE_ZEN4] = "measured (zen4)",
+    [PFFFT_X86_WIDE_ZEN3_DESKTOP] = "measured (zen3 desktop)",
+    [PFFFT_X86_WIDE_ZEN3_SERVER] = "measured (zen3 server)",
+    [PFFFT_X86_WIDE_HASWELL_X] = "measured (haswell-x)",
+    [PFFFT_X86_WIDE_COMPLEX] = "complex by rule",
+};
+
 /* this CPU's class and L2 size as pffft.c derives them, with the build
    options the library was compiled with */
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
-#if defined(_MSC_VER)
+#ifdef _MSC_VER
 #include <intrin.h>
 #else
 #include <cpuid.h>
@@ -1538,7 +1578,7 @@ t_by_class(void) {
 static void
 real_cpuid(void* ctx, unsigned leaf, unsigned subleaf, unsigned* r) {
     (void)ctx;
-#if defined(_MSC_VER)
+#ifdef _MSC_VER
     {
         int v[4];
         __cpuidex(v, (int)leaf, (int)subleaf);
@@ -1578,15 +1618,7 @@ this_cpu_class(unsigned long long* l2, int* vendor) {
     c = pffft_x86_wide_class(&id);
     /* "raw class" is the detected class before the build-time overrides below */
     printf("CPU vendor %d family %02Xh model %02Xh hybrid %d, raw class %s\n", id.vendor, id.family, id.model,
-           id.hybrid,
-           c == PFFFT_X86_WIDE_ZEN3           ? "measured (zen3)"
-           : c == PFFFT_X86_WIDE_ZEN4         ? "measured (zen4)"
-           : c == PFFFT_X86_WIDE_ZEN3_DESKTOP ? "measured (zen3 desktop)"
-           : c == PFFFT_X86_WIDE_ZEN3_SERVER  ? "measured (zen3 server)"
-           : c == PFFFT_X86_WIDE_HASWELL_X    ? "measured (haswell-x)"
-           : c == PFFFT_X86_WIDE_INFERRED     ? "inferred"
-           : c == PFFFT_X86_WIDE_COMPLEX      ? "complex by rule"
-                                              : "off");
+           id.hybrid, t_class_names[c]);
     if (t_policy & PFFFT_WIDE_POLICY_UNKNOWN_CPUS) {
         return PFFFT_X86_WIDE_ZEN3;
     }
@@ -1657,7 +1689,7 @@ test_prefetch_setup(void) {
         /* builds with the 8-lane backend have them, unless built with
            PFFFT_DISABLE_PREFETCH (tests/CMakeLists.txt passes it on) */
         const char* require_wide = getenv("PFFFT_TEST_REQUIRE_WIDE");
-#if defined(PFFFT_DISABLE_PREFETCH)
+#ifdef PFFFT_DISABLE_PREFETCH
         check(built == 0, "prefetch: present although PFFFT_DISABLE_PREFETCH", built, 0);
         (void)require_wide;
 #else
@@ -1899,12 +1931,17 @@ test_v3_setup(void) {
         pffft_x86_cpu_id id = {0};
         float *x = (float*)pffft_aligned_malloc(sizeof(float) * (size_t)nf),
               *work = (float*)pffft_aligned_malloc(sizeof(float) * (size_t)nf),
-              *ref[2] = {(float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf),
-                         (float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf)},
+              *ref[2] =
+                  {
+                      (float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf),
+                      (float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf),
+                  },
               *out = (float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf);
         PFFFT_Setup* forced[2];
-        float* twin_out[2] = {(float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf),
-                              (float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf)};
+        float* twin_out[2] = {
+            (float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf),
+            (float*)pffft_aligned_malloc(4 * sizeof(float) * (size_t)nf),
+        };
         /* (j * 7919) % 1000 as a recurrence (7919 = 919 mod 1000): MSVC
            vectorizes the product and remainder with SSE4.1, which the
            image audit rejects outside the 8-lane code */
@@ -2080,7 +2117,7 @@ test_v3_setup(void) {
 /* whether the build has the copy's unit (PFFFT_V3_TU) and the unit compiled
    the copy; one definition for each kind of build, so that the test calling
    it reads the same in every build */
-#if defined(PFFFT_V3_TU)
+#ifdef PFFFT_V3_TU
 static int
 t_v3_unit_built(void) {
     return pffft_internal_v3_unit_built();
@@ -2096,6 +2133,7 @@ static void
 test_v3_unit(int have_wide) {
     const int fused = pffft_internal_baseline_fma(), built = t_v3_unit_built();
     const int available = pffft_internal_v3_available();
+    const char* where = t_v3_enabled ? "compiled in pffft.c" : "none";
     PFFFT_Setup* s = pffft_internal_new_setup(1024, PFFFT_REAL, PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3);
     check(t_v3_enabled ? !have_wide || available : !available, "v3: available where the library has the transforms",
           t_v3_enabled, available);
@@ -2103,11 +2141,10 @@ test_v3_unit(int have_wide) {
     check(!built || t_v3_enabled, "v3: a copy that pffft.c does not use", built, fused);
     check(built || fused || !t_v3_enabled, "v3: the transforms without a unit that has them", built, fused);
     pffft_destroy_setup(s);
-    printf("4-lane FMA transforms: %s (baseline code %s)\n",
-           built          ? "pffft_v3_tu.c"
-           : t_v3_enabled ? "compiled in pffft.c"
-                          : "none",
-           fused ? "fused" : "not fused");
+    if (built) {
+        where = "pffft_v3_tu.c";
+    }
+    printf("4-lane FMA transforms: %s (baseline code %s)\n", where, fused ? "fused" : "not fused");
 }
 
 /* ---------------- one CPU probe per setup ---------------- */
@@ -2358,6 +2395,16 @@ setup_reads(int have_wide, fake_cpu* f, int N, pffft_transform_t t, int backend)
     return r;
 }
 
+/* what flags ask for: 1 the thing that 'on' forces, else -1 none of it
+   ('off'), else 0, the library's choice */
+static int
+t_request(int flags, int on, int off) {
+    if (flags & on) {
+        return 1;
+    }
+    return (flags & off) ? -1 : 0;
+}
+
 /* what a 4-lane setup of N with these PFFFT_BACKEND_* flags must be on
    the fake CPU, from the rules themselves (pffft_x86_v3_select(),
    pffft_x86_prefetch_passes()) on a copy of it: whether there is one
@@ -2371,8 +2418,8 @@ native_decisions(const fake_cpu* cpu, int N, pffft_transform_t t, int backend, i
                  int* pf) {
     const unsigned long long bytes = (t == PFFFT_REAL ? 4ull : 8ull) * (unsigned long long)N;
     const int real = t == PFFFT_REAL;
-    const int request = (backend & PFFFT_BACKEND_V3) ? 1 : (backend & PFFFT_BACKEND_NO_V3) ? -1 : 0;
-    const int mode = (backend & PFFFT_BACKEND_PREFETCH) ? 1 : (backend & PFFFT_BACKEND_NO_PREFETCH) ? -1 : 0;
+    const int request = t_request(backend, PFFFT_BACKEND_V3, PFFFT_BACKEND_NO_V3);
+    const int mode = t_request(backend, PFFFT_BACKEND_PREFETCH, PFFFT_BACKEND_NO_PREFETCH);
     fake_cpu f = *cpu;
     /* in a library without the 4-lane FMA transforms: no setup where they
        are forced, else a native one */
@@ -2417,8 +2464,9 @@ native_decisions(const fake_cpu* cpu, int N, pffft_transform_t t, int backend, i
 static void
 test_setup_probes(int have_wide) {
     const unsigned avx2 = PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2;
-    static const int real_sizes[] = {32,   96,    128,     288,     1920,    2048,   4000,
-                                     4096, 65536, 1 << 20, 4718592, 5000000, 5668704};
+    static const int real_sizes[] = {
+        32, 96, 128, 288, 1920, 2048, 4000, 4096, 65536, 1 << 20, 4718592, 5000000, 5668704,
+    };
     static const int complex_sizes[] = {16, 48, 64, 288, 960, 1024, 1920, 2048, 98304, 1 << 20, 3 << 19, 2621440};
     static const int backends[] = {
         PFFFT_BACKEND_AUTO,
@@ -2605,8 +2653,10 @@ test_newer_cpu_setups(int have_wide) {
     };
 
     /* complex sizes: 1 on all of them, 2 on AMD's, 3 not without FMA */
-    static const int sizes[][2] = {{64, 1},    {128, 1},    {384, 3},    {576, 1},    {1024, 1},    {6144, 1},
-                                   {48000, 1}, {131072, 1}, {138240, 2}, {163840, 2}, {1048576, 2}, {1105920, 0}};
+    static const int sizes[][2] = {
+        {64, 1},    {128, 1},    {384, 3},    {576, 1},    {1024, 1},    {6144, 1},
+        {48000, 1}, {131072, 1}, {138240, 2}, {163840, 2}, {1048576, 2}, {1105920, 0},
+    };
     const unsigned avx2 = PFFFT_X86_EBX7_AVX2 | PFFFT_X86_EBX7_BMI1 | PFFFT_X86_EBX7_BMI2;
     const int opt_in = (t_policy & PFFFT_WIDE_POLICY_INFERRED) != 0;
     int c, k, eight = 0, four = 0, real8 = 0, deep = 0;
@@ -2876,12 +2926,7 @@ test_size_table(int have_wide) {
     int t, i, N, vendor;
     unsigned long long l2;
     const int cpu_class = this_cpu_class(&l2, &vendor);
-    printf("CPU class %s, L2 %llu KiB\n",
-           PFFFT_X86_WIDE_IS_MEASURED(cpu_class)  ? "measured"
-           : cpu_class == PFFFT_X86_WIDE_INFERRED ? "inferred"
-           : cpu_class == PFFFT_X86_WIDE_COMPLEX  ? "complex by rule"
-                                                  : "off",
-           l2 >> 10);
+    printf("CPU class %s, L2 %llu KiB\n", t_class_names[cpu_class], l2 >> 10);
     for (t = 0; t < 2; ++t) {
         const pffft_transform_t type = t ? PFFFT_REAL : PFFFT_COMPLEX;
         /* the table this CPU uses (the Zen 3 one on other CPUs, for the checks below) */
@@ -3321,7 +3366,10 @@ test_alignment_size_levels(int N, pffft_transform_t t, int backend, int levels) 
             /* the values the operands start with: aliased ones share them */
             const int o_is_a = alias == ALIAS_OA || alias == ALIAS_ALL, o_is_b = alias == ALIAS_OB;
             const int b_is_a = alias == ALIAS_AB || alias == ALIAS_ALL;
-            const float *va = x, *vb = b_is_a ? x : y, *vo = o_is_a ? x : o_is_b ? y : z;
+            const float *va = x, *vb = b_is_a ? x : y, *vo = o_is_b ? y : z;
+            if (o_is_a) {
+                vo = x;
+            }
             if (!alias_allowed(op, alias) || (!two && (alias == ALIAS_OB || alias == ALIAS_AB || alias == ALIAS_ALL))) {
                 continue;
             }
@@ -3352,8 +3400,11 @@ test_alignment_size_levels(int N, pffft_transform_t t, int backend, int levels) 
                 go = guarded_new(nf, oo);
                 gw = guarded_new(nf, ow);
                 for (use_null_work = 0; use_null_work < 1 + transform; ++use_null_work) {
-                    float *pa = ga.p, *pb = b_is_a ? ga.p : gb.p, *po = o_is_a ? ga.p : o_is_b ? gb.p : go.p;
+                    float *pa = ga.p, *pb = b_is_a ? ga.p : gb.p, *po = o_is_b ? gb.p : go.p;
                     int ok;
+                    if (o_is_a) {
+                        po = ga.p;
+                    }
                     memcpy(ga.p, va, nbytes);
                     memcpy(gb.p, vb, nbytes);
                     memcpy(go.p, vo, nbytes);
@@ -3613,9 +3664,12 @@ stack_main(void* arg) {
     static const int sizes[] = {128, 1920, 16384, 32768};
     /* the 8-lane transforms, also breadth first at every size, and the native
        and 4-lane FMA ones breadth first */
-    static const int backends[] = {PFFFT_BACKEND_W8, PFFFT_BACKEND_W8 | PFFFT_BACKEND_BREADTH_FIRST,
-                                   PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_BREADTH_FIRST,
-                                   PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3 | PFFFT_BACKEND_BREADTH_FIRST};
+    static const int backends[] = {
+        PFFFT_BACKEND_W8,
+        PFFFT_BACKEND_W8 | PFFFT_BACKEND_BREADTH_FIRST,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_NO_V3 | PFFFT_BACKEND_BREADTH_FIRST,
+        PFFFT_BACKEND_NATIVE | PFFFT_BACKEND_V3 | PFFFT_BACKEND_BREADTH_FIRST,
+    };
     int* bad = (int*)arg;
     size_t i;
     int kind, mode;

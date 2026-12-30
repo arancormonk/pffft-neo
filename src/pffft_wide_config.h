@@ -33,7 +33,7 @@
 /* Tested with MinGW-w64 GCC 13 and 15. GCC cannot align 32-byte
    stack slots on Windows (GCC bug 54412), which -O0 spills of 256-bit values
    need; GCC 16 stops there with an internal compiler error */
-#if defined(__OPTIMIZE__)
+#ifdef __OPTIMIZE__
 #define PFFFT_WIDE_COMPILER (__GNUC__ >= 13)
 #else
 #define PFFFT_WIDE_COMPILER 0

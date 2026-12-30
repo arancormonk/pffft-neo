@@ -37,7 +37,7 @@
 #undef FUNC_REAL_PREPROCESS
 #undef FUNC_REAL_FINALIZE_4X4
 #undef FUNC_REAL_FINALIZE
-#if defined(PF_V3_WRAPPED)
+#ifdef PF_V3_WRAPPED
 #define FUNC_TRANSFORM_UNORDRD PF_PASS_NAME(transform_body)
 #define FUNC_TRANSFORM_ORDERED PF_PASS_NAME(transform_ordered_body)
 #else
@@ -95,7 +95,7 @@ FUNC_TRANSFORM_UNORDRD(const PFFFT_Setup* setup, const float* input, float* outp
 NEVER_INLINE(void)
 FUNC_TRANSFORM_ORDERED(const PFFFT_Setup* setup, const float* input, float* output, float* work,
                        pffft_direction_t direction);
-void FUNC_TRANSFORM_INTERNAL(const PFFFT_Setup* setup, const float* in, float* out, v4sf* work,
+void FUNC_TRANSFORM_INTERNAL(const PFFFT_Setup* setup, const float* finput, float* foutput, v4sf* scratch,
                              pffft_direction_t direction, int ordered);
 void FUNC_CPLX_FINALIZE(int n, const v4sf* in, v4sf* out, const v4sf* e);
 void FUNC_CPLX_PREPROCESS(int n, const v4sf* in, v4sf* out, const v4sf* e);

@@ -90,7 +90,7 @@
 #define PFFFT_CPLX_LINES 0
 #endif
 
-#if defined(PFFFT_CPLX_GATHER)
+#ifdef PFFFT_CPLX_GATHER
 /* the next pair of the natural order: r, i from x, then x moves on */
 #define PFFFT_CPLX_GATHER_LOAD(r, i)                                                                                   \
     {                                                                                                                  \
@@ -131,7 +131,7 @@ PFFFT_CPLX_FINALIZE(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
     assert(in != out);
 #endif
     for (k = 0; k < dk; ++k) {
-#if defined(PFFFT_CPLX_GATHER)
+#ifdef PFFFT_CPLX_GATHER
         PFFFT_CPLX_GATHER_LOAD(r0, i0);
         PFFFT_CPLX_GATHER_LOAD(r1, i1);
         PFFFT_CPLX_GATHER_LOAD(r2, i2);
@@ -239,7 +239,7 @@ PFFFT_CPLX_FINALIZE(int Ncvec, const v4sf* in, v4sf* out, const v4sf* e) {
     }
 }
 
-#if defined(PFFFT_CPLX_GATHER)
+#ifdef PFFFT_CPLX_GATHER
 #undef PFFFT_CPLX_GATHER_LOAD
 #else
 PFFFT_CPLX_SCOPE void

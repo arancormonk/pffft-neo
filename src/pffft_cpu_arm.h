@@ -385,7 +385,7 @@ pffft_arm_cached_info(int* cache, const pffft_arm_cpu_ops* ops) {
     if (info == PFFFT_ARM_CLASS_UNKNOWN) {
         int expected = PFFFT_ARM_CLASS_UNKNOWN;
         info = pffft_arm_scan_info(ops);
-        if (!__atomic_compare_exchange_n(published, &expected, info, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        if (!__atomic_compare_exchange_n(published, &expected, info, (_Bool)0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
             info = expected;
         }
     }

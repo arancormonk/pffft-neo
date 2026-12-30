@@ -83,7 +83,7 @@ static const pffft_x86_isa_entry pffft_x86_wide_isa[] = {
     PFFFT_X86_WIDE_ISA_ENTRY("avx", 1, PFFFT_X86_ECX1_AVX),
     PFFFT_X86_WIDE_ISA_ENTRY("avx2", 7, PFFFT_X86_EBX7_AVX2),
     PFFFT_X86_WIDE_ISA_ENTRY("fma", 1, PFFFT_X86_ECX1_FMA)
-#if defined(PFFFT_WIDE_SEPARATE)
+#ifdef PFFFT_WIDE_SEPARATE
         ,
     PFFFT_X86_WIDE_ISA_TU_ENTRY("bmi1", 7, PFFFT_X86_EBX7_BMI1),
     PFFFT_X86_WIDE_ISA_TU_ENTRY("bmi2", 7, PFFFT_X86_EBX7_BMI2),
@@ -125,10 +125,18 @@ pffft_x86_decode_wide(unsigned max_leaf, unsigned ecx1, unsigned ebx7, unsigned 
     }
     for (k = 0; k < PFFFT_X86_WIDE_ISA_COUNT; ++k) {
         const pffft_x86_isa_entry* e = &pffft_x86_wide_isa[k];
+        unsigned reg; /* the register with the extension's bit */
         if (!need_fma && e->bit == PFFFT_X86_ECX1_FMA && e->reg == 1) {
             continue;
         }
-        if (!((e->reg == 7 ? ebx7 : e->reg == 0x81 ? ecx81 : ecx1) & e->bit)) {
+        if (e->reg == 7) {
+            reg = ebx7;
+        } else if (e->reg == 0x81) {
+            reg = ecx81;
+        } else {
+            reg = ecx1;
+        }
+        if (!(reg & e->bit)) {
             return 0;
         }
     }
