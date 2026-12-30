@@ -1283,21 +1283,29 @@ test_select_rule(void) {
     /* the cases that tell the tables and the limit apart exist */
     check(measured_only > 0 && inferred_checked > 0 && limited > 0 && zen4_differs > 0, "select: distinguishing cases",
           measured_only, limited);
-    /* sizes of the desktop table alone, and of the desktop and server tables
-       but not that of the other Zen 3 models, tell the three apart */
-    check(desktop_only > 0 && both_only > 0, "select: Zen 3 models' tables differ", desktop_only, both_only);
+    /* sizes of the desktop table alone tell it from the other two of Zen 3;
+       those two have the same sizes */
+    check(desktop_only > 0 && both_only == 0, "select: Zen 3 models' tables", desktop_only, both_only);
     check(by_rule == 110 && amd_only == 91, "select: complex sizes by rule", by_rule, amd_only);
-    /* the Zen 3 desktop table as decided, not as generated: its counts and
-       ends, and the sizes that later sweeps decided (wide_size_table.py
-       --again), which must not have replaced the others */
-    check(PFFFT_WIDE_ZEN3_DESKTOP_COMPLEX_COUNT == 219 && pffft_wide_zen3_desktop_complex_sizes[0] == 64
-              && pffft_wide_zen3_desktop_complex_sizes[PFFFT_WIDE_ZEN3_DESKTOP_COMPLEX_COUNT - 1] == 8388608,
-          "select: Zen 3 desktop complex table", PFFFT_WIDE_ZEN3_DESKTOP_COMPLEX_COUNT,
-          pffft_wide_zen3_desktop_complex_sizes[0]);
-    check(PFFFT_WIDE_ZEN3_DESKTOP_REAL_COUNT == 209 && pffft_wide_zen3_desktop_real_sizes[0] == 128
-              && pffft_wide_zen3_desktop_real_sizes[PFFFT_WIDE_ZEN3_DESKTOP_REAL_COUNT - 1] == 5308416,
-          "select: Zen 3 desktop real table", PFFFT_WIDE_ZEN3_DESKTOP_REAL_COUNT,
-          pffft_wide_zen3_desktop_real_sizes[0]);
+    /* the measured tables as decided, not as generated: counts and ends */
+    {
+        static const struct {
+            int cls, real, count, first, last;
+        } decided[] = {
+            {M, 0, 163, 128, 1024000},  {M, 1, 118, 384, 1036800},  {ZD, 0, 219, 64, 8388608},
+            {ZD, 1, 209, 128, 5308416}, {ZS, 0, 163, 128, 1024000}, {ZS, 1, 118, 384, 1036800},
+            {Z4, 0, 187, 64, 1036800},  {Z4, 1, 164, 384, 1048576},
+        };
+
+        for (i = 0; i < (int)(sizeof decided / sizeof decided[0]); ++i) {
+            int count;
+            const int* sizes = measured_table(decided[i].cls, decided[i].real, &count);
+            check(count == decided[i].count && sizes[0] == decided[i].first && sizes[count - 1] == decided[i].last,
+                  "select: table of a measured class", i, count);
+        }
+    }
+    /* the sizes of the Zen 3 desktop table that later sweeps decided
+       (wide_size_table.py --again), which must not have replaced the others */
     {
         static const int again[][15] = {{48000, 51840, 57600, 64000, 80000, 86400, 307200, 327680, 345600},
                                         {256, 20480, 36864, 61440, 73728, 93312, 98304, 192000, 196608, 276480, 279936,
@@ -1310,6 +1318,50 @@ test_select_rule(void) {
             }
         }
     }
+    /* the sizes at which zreorder or zconvolve was slower with 8 lanes in a
+       sweep (wide_size_table.py): in, where a transform next to the one, or
+       two transforms with 32 of the other, make up for it, and out, where
+       they do not or for another reason. Each for two classes, or for one
+       twice */
+    {
+        static const struct {
+            int cls, also, real, in, sizes[26];
+        } auxiliary[] = {
+            {M, ZS, 0, 1, {48000,  51840,  57600,  64000,  65536,  69120,  72000,  80000,  86400,
+                           92160,  93312,  102400, 115200, 120000, 128000, 144000, 163840, 192000,
+                           240000, 279936, 307200, 331776, 345600, 360000, 512000, 737280}},
+            {M,
+             ZS,
+             1,
+             1,
+             {20480, 36864, 61440, 73728, 80000, 92160, 93312, 192000, 196608, 240000, 279936, 622080, 663552}},
+            {M, ZS, 0, 0, {207360, 276480, 576000, 1036800}},
+            {M, ZS, 1, 0, {98304, 768000}},
+            {M, M, 1, 0, {256}},   /* a transform, on the desktop CPU */
+            {ZS, ZS, 1, 0, {256}}, /* accuracy (--leave-out) */
+            {Z4, Z4, 0, 1, {24000}},
+            {Z4, Z4, 0, 0, {13824}}, /* accuracy (--leave-out) */
+            {Z4, Z4, 1, 1, {55296}},
+            {Z4, Z4, 1, 0, {128}},
+            {H, H, 0, 1, {17280, 19200}},
+            {H, H, 0, 0, {18432}},
+            {H, H, 0, 0, {55296}}, /* a transform */
+            {ZD, ZD, 1, 0, {2359296, 2560000, 6400000, 6480000, 7077888}},
+            /* measured again, with other results than before */
+            {ZD, ZD, 1, 0, {1769472, 3317760, 6220800, 6635520}},
+        };
+
+        int k;
+        for (i = 0; i < (int)(sizeof auxiliary / sizeof auxiliary[0]); ++i) {
+            const pffft_transform_t type = auxiliary[i].real ? PFFFT_REAL : PFFFT_COMPLEX;
+            for (k = 0; k < 26 && auxiliary[i].sizes[k]; ++k) {
+                const int N = auxiliary[i].sizes[k];
+                check(pffft_wide_default(N, type, auxiliary[i].cls, AMD, 0, 1) == auxiliary[i].in
+                          && pffft_wide_default(N, type, auxiliary[i].also, AMD, 0, 1) == auxiliary[i].in,
+                      "select: size that turns on zreorder or zconvolve", N, i);
+            }
+        }
+    }
     /* the rule asks for a supported size itself */
     check(!pffft_wide_default(32, PFFFT_COMPLEX, C, INTEL, 0, 1)
               && pffft_wide_default(64, PFFFT_COMPLEX, C, INTEL, 0, 1)
@@ -1318,17 +1370,17 @@ test_select_rule(void) {
           "select: complex by rule, sizes the backend cannot handle", 0, 0);
     /* the Haswell-X table as decided, not as generated: complex sizes from
        16384 points only (wide_size_table.py --min-size haswell_x
-       complex=16384 real=none), 124 of them from 20480 to 1920000 */
+       complex=16384 real=none), 126 of them from 17280 to 1920000 */
     check(PFFFT_WIDE_HASWELL_X_REAL_COUNT == 0, "select: Haswell-X real sizes", PFFFT_WIDE_HASWELL_X_REAL_COUNT, 0);
-    check(PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT == 124 && pffft_wide_haswell_x_complex_sizes[0] == 20480
+    check(PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT == 126 && pffft_wide_haswell_x_complex_sizes[0] == 17280
               && pffft_wide_haswell_x_complex_sizes[PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT - 1] == 1920000,
           "select: Haswell-X complex table", PFFFT_WIDE_HASWELL_X_COMPLEX_COUNT, pffft_wide_haswell_x_complex_sizes[0]);
     for (i = 64; i < 16384; i += 64) {
         check(!pffft_wide_default(i, PFFFT_COMPLEX, PFFFT_X86_WIDE_HASWELL_X, INTEL, 0, 1),
               "select: Haswell-X below the cut", i, 0);
     }
-    check(!pffft_wide_default(19200, PFFFT_COMPLEX, PFFFT_X86_WIDE_HASWELL_X, INTEL, 0, 1)
-              && pffft_wide_default(20480, PFFFT_COMPLEX, PFFFT_X86_WIDE_HASWELL_X, INTEL, 0, 1)
+    check(!pffft_wide_default(16384, PFFFT_COMPLEX, PFFFT_X86_WIDE_HASWELL_X, INTEL, 0, 1)
+              && pffft_wide_default(17280, PFFFT_COMPLEX, PFFFT_X86_WIDE_HASWELL_X, INTEL, 0, 1)
               && !pffft_wide_default(4096, PFFFT_REAL, PFFFT_X86_WIDE_HASWELL_X, INTEL, 0, 1),
           "select: Haswell-X at the cut", 0, 0);
 }
@@ -2671,10 +2723,10 @@ test_haswell_x_setups(int have_wide) {
        complex 16384 points (a transform run alone pays the CPU's AVX clock
        transition there) and for every real size */
     if (by_default) {
-        r = setup_reads(have_wide, &f, 19200, PFFFT_COMPLEX, PFFFT_BACKEND_AUTO);
-        check(r.made && r.lanes == 4, "Haswell-X: complex 19200 by default on 4 lanes", r.lanes, 0);
-        r = setup_reads(have_wide, &f, 20480, PFFFT_COMPLEX, PFFFT_BACKEND_AUTO);
-        check(r.made && r.lanes == 8, "Haswell-X: complex 20480 by default on 8 lanes", r.lanes, 0);
+        r = setup_reads(have_wide, &f, 16384, PFFFT_COMPLEX, PFFFT_BACKEND_AUTO);
+        check(r.made && r.lanes == 4, "Haswell-X: complex 16384 by default on 4 lanes", r.lanes, 0);
+        r = setup_reads(have_wide, &f, 17280, PFFFT_COMPLEX, PFFFT_BACKEND_AUTO);
+        check(r.made && r.lanes == 8, "Haswell-X: complex 17280 by default on 8 lanes", r.lanes, 0);
         r = setup_reads(have_wide, &f, 4096, PFFFT_REAL, PFFFT_BACKEND_AUTO);
         check(r.made && r.lanes == 4, "Haswell-X: real 4096 by default on 4 lanes", r.lanes, 0);
     }

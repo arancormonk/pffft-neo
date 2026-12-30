@@ -168,8 +168,12 @@ python3 tools/bench_compare.py build/bench/bench_fft build/bench/bench_fft --bac
 
 Give only sizes the 8-lane backend supports (a forced `w8` setup of another
 size ends the run), one kind per run, and join the CSVs of one sweep into one
-file with one header: `wide_size_table.py` enables a size only if it passes in
-every file of a group. Inspect it with
+file with one header: `wide_size_table.py` enables a size only if, in every
+file of a group, every transform mode and the convolution pipeline are at least
+1.10 times as fast with 8 lanes. `pffft_zreorder()` alone may take 3% longer,
+or more where it is still 1.10 times as fast together with the transform next
+to it, and a forward transform, 32 calls of `pffft_zconvolve()` and a backward
+transform together may not take longer. Inspect it with
 `python3 tools/wide_size_table.py --report build/sweep.csv`. With `--veto`, the
 sizes of a group's table that pass narrowly or unsteadily must also hold at
 every code layout: the tool names them, and takes a `--pads` run of each
@@ -186,6 +190,15 @@ class (`src/pffft_cpu_x86.h`), at the sizes of that class's table in
 `src/pffft_wide_sizes.h`: Zen 3 (but its models 30h to 3Fh), Zen 4 (but the
 MI300A), and Haswell-X (Intel family 6 model 3Fh: Xeon E5 and E7 v3, Core
 i7-58xx and 59xx).
+
+The sweeps of the server models, an EPYC 7763 (Zen 3) and an EPYC 9V74 (Zen 4)
+on GitHub-hosted runners, are from October 2026; these CPUs were not measured
+again. They compare builds of that time tuned for the CPU, whose 4-lane code
+had fused multiply-adds; from 16 KiB per array on, a default build runs slower
+4-lane code without them there. Adding up the times of the single operations, a
+convolution with hundreds of products for each pair of transforms would take up
+to 7% longer with 8 lanes at some of the sizes, in single sweeps; one with up
+to 32 products at none.
 
 On the other CPUs from Intel and AMD with AVX2 and FMA (a build with
 `PFFFT_DISABLE_FMA` does not ask for FMA) it runs complex transforms with 8 lanes,
@@ -226,7 +239,7 @@ complex 256 and 1024 points; the 4-lane FMA transforms below at complex 80 to
 followed by 10 µs of other work took 35.8 µs with 8 lanes and 15.8 µs with 4;
 from 16384 points 8 lanes won even so (72.2 against 80.7 µs). The Haswell-X
 table therefore holds only complex sizes from 16384 points (`wide_size_table.py
---min-size`): 124 sizes from 20480 to 1920000 points. The other parts of that
+--min-size`): 126 sizes from 17280 to 1920000 points. The other parts of that
 model use it unmeasured.
 
 Builds with the 8-lane backend (x86-64) also have transforms whose passes
@@ -356,7 +369,7 @@ It then needs a CPU with AVX. On the Xeon its complex transforms of 512 bytes to
 less time than the default build's, back to back (geometric means of each kind,
 with GCC 16 and Clang 23), with the same bits on every input tried. No clock
 transition was detected in 1628 single transforms of up to 128 KiB per array;
-the 8-lane transforms, complex ones from 20480 points, still set it off. A copy
+the 8-lane transforms, complex ones from 17280 points, still set it off. A copy
 of that code to choose at run time was measured and left out: from 512 bytes to
 below 16 KiB per array it took 3.8 to 3.9% less time than the SSE code on the
 Xeon, on a Ryzen 9 5950X it took 9 to 10% longer than the 4-lane FMA transforms,
