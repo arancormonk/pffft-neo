@@ -14,6 +14,7 @@ MIXED = {
     ".github/workflows/c-cpp.yml",
     "CMakeLists.txt",
     "include/pffft/pffft.h",
+    "src/pffft_codelets_impl.h",
     "src/pffft_common.c",
     "src/pffft_cplx_impl.h",
     "src/pffft_impl.h",

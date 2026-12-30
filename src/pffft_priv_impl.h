@@ -167,13 +167,11 @@ FUNC_SIMD_ARCH(void) {
 #else
 #define PF_LINE_STORES 0
 #endif
-#define PF_INPLACE_CODELETS 0 /* the file includes itself with 1 for the in-place codelets */
 #include "pffft_passes_impl.h"
 #undef PF_PREFETCH_PASSES
 #undef PF_FUSED_LAYOUT
 #undef PF_UNINTERLEAVE2
 #undef PF_INTERLEAVE2
-#undef PF_INPLACE_CODELETS
 
 #if !defined(PF_SECOND_COPY) /* pffft.c compiles this file again (pffft_v3_impl.h) */
 struct SETUP_STRUCT {
