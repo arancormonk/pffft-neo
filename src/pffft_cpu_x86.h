@@ -363,7 +363,9 @@ pffft_x86_prefetch_passes(const pffft_x86_cpu_ops* ops, unsigned long long bytes
             and 59xx, with 10 to 45 MiB of L3 instead of 35, which use the
             same table unmeasured). The Zen 3 models that were not
             measured (the Cezanne and Rembrandt APUs) use the sizes that
-            passed on both measured Zen 3 models. Haswell-X takes only
+            passed in the first sweeps of both measured Zen 3 models,
+            without those that the desktop CPU's later sweeps added.
+            Haswell-X takes only
             the complex sizes of its sweeps from 16384 points and no real
             ones: a transform run alone after other work pays the CPU's
             AVX clock transition, which made such a transform slower

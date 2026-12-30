@@ -74,9 +74,9 @@ pffft_wide_in_table(const int* sizes, int count, int N) {
    cache, with 4 lanes, but for two: on Granite Rapids it splits from 1 MiB
    on (here 131072 points run depth first, which its 8 lanes do not), and
    AMD families after 1Fh, unknown yet, have the lower limit there. Of the
-   110 sizes to 1 MiB that the 8-lane backend supports, 104 are in the table
+   110 sizes to 1 MiB that the 8-lane backend supports, all are in the table
    of the measured Zen 3 desktop CPU and 108 in that of Zen 4, of the 91 from
-   there to 8 MiB 88 and 78. */
+   there to 8 MiB all and 78. */
 #define PFFFT_WIDE_COMPLEX_MAX_BYTES     1048576u
 #define PFFFT_WIDE_COMPLEX_MAX_BYTES_AMD 8388608u
 

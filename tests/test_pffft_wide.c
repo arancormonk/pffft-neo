@@ -1164,7 +1164,7 @@ test_select_rule(void) {
     };
 
     int t, i, measured_only = 0, inferred_checked = 0, limited = 0, zen4_differs = 0, amd_only = 0, by_rule = 0;
-    int desktop_only = 0, server_only = 0;
+    int desktop_only = 0, both_only = 0;
     for (t = 0; t < 2; ++t) {
         const pffft_transform_t type = t ? PFFFT_REAL : PFFFT_COMPLEX;
         int mc, zc, dc, sc, hc;
@@ -1234,8 +1234,8 @@ test_select_rule(void) {
             if (in_table(dt, dc, N) && !in_table(st, sc, N)) {
                 ++desktop_only;
             }
-            if (in_table(st, sc, N) && !in_table(dt, dc, N)) {
-                ++server_only;
+            if (in_table(st, sc, N) && in_table(dt, dc, N) && !in_m) {
+                ++both_only;
             }
             if (in_table(zt, zc, N) != in_m) {
                 ++zen4_differs;
@@ -1283,8 +1283,33 @@ test_select_rule(void) {
     /* the cases that tell the tables and the limit apart exist */
     check(measured_only > 0 && inferred_checked > 0 && limited > 0 && zen4_differs > 0, "select: distinguishing cases",
           measured_only, limited);
-    check(desktop_only > 0 && server_only > 0, "select: Zen 3 models' tables differ", desktop_only, server_only);
+    /* sizes of the desktop table alone, and of the desktop and server tables
+       but not that of the other Zen 3 models, tell the three apart */
+    check(desktop_only > 0 && both_only > 0, "select: Zen 3 models' tables differ", desktop_only, both_only);
     check(by_rule == 110 && amd_only == 91, "select: complex sizes by rule", by_rule, amd_only);
+    /* the Zen 3 desktop table as decided, not as generated: its counts and
+       ends, and the sizes that later sweeps decided (wide_size_table.py
+       --again), which must not have replaced the others */
+    check(PFFFT_WIDE_ZEN3_DESKTOP_COMPLEX_COUNT == 219 && pffft_wide_zen3_desktop_complex_sizes[0] == 64
+              && pffft_wide_zen3_desktop_complex_sizes[PFFFT_WIDE_ZEN3_DESKTOP_COMPLEX_COUNT - 1] == 8388608,
+          "select: Zen 3 desktop complex table", PFFFT_WIDE_ZEN3_DESKTOP_COMPLEX_COUNT,
+          pffft_wide_zen3_desktop_complex_sizes[0]);
+    check(PFFFT_WIDE_ZEN3_DESKTOP_REAL_COUNT == 209 && pffft_wide_zen3_desktop_real_sizes[0] == 128
+              && pffft_wide_zen3_desktop_real_sizes[PFFFT_WIDE_ZEN3_DESKTOP_REAL_COUNT - 1] == 5308416,
+          "select: Zen 3 desktop real table", PFFFT_WIDE_ZEN3_DESKTOP_REAL_COUNT,
+          pffft_wide_zen3_desktop_real_sizes[0]);
+    {
+        static const int again[][15] = {{48000, 51840, 57600, 64000, 80000, 86400, 307200, 327680, 345600},
+                                        {256, 20480, 36864, 61440, 73728, 93312, 98304, 192000, 196608, 276480, 279936,
+                                         307200, 409600, 622080, 663552}};
+        int k;
+        for (t = 0; t < 2; ++t) {
+            for (k = 0; k < 15 && again[t][k]; ++k) {
+                check(pffft_wide_default(again[t][k], t ? PFFFT_REAL : PFFFT_COMPLEX, ZD, AMD, 0, 1) == 1,
+                      "select: Zen 3 desktop, size measured again", again[t][k], t);
+            }
+        }
+    }
     /* the rule asks for a supported size itself */
     check(!pffft_wide_default(32, PFFFT_COMPLEX, C, INTEL, 0, 1)
               && pffft_wide_default(64, PFFFT_COMPLEX, C, INTEL, 0, 1)

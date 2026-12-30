@@ -52,6 +52,12 @@ below 0.97 at one pad or between the medians of the per-pad medians. A
 vetoed size leaves the group's table and the inferred table (unless
 --keep-inferred names it for that group); the pads never add a size.
 
+--again GROUP SWEEP.csv... judges the sizes that these sweeps have by them
+alone, for GROUP's table: sizes measured again after the code or its 4-lane
+choices have changed. GROUP's own sweeps still judge its other sizes, and all
+of them for the inferred table. Not together with --veto for the same group:
+confirm sizes that pass narrowly at other code layouts before giving them.
+
 --keep-inferred GROUP real:N... judges those sizes for the inferred table
 without GROUP's sweeps and pads: for sizes whose removal from the inferred
 table would cost accuracy beyond the tolerance of tools/accuracy_compare.py.
@@ -64,6 +70,7 @@ a fixed cost for starting 256-bit code that back-to-back sweeps do not see.
 usage: wide_size_table.py --output src/pffft_wide_sizes.h
                           --group zen3 SWEEP.csv[.gz]... [--group zen4 SWEEP...]...
                           [--veto GROUP FAMILY=PADS.csv[.gz]...]...
+                          [--again GROUP SWEEP.csv[.gz]...]...
                           [--keep-inferred GROUP real:N...]...
                           [--min-size GROUP KIND=N|none...]...
        wide_size_table.py --report SWEEP.csv[.gz]...
@@ -317,8 +324,9 @@ def parse_cut(words):
     return cut
 
 
-def write_header(path, groups, inferred, notes=()):
-    """groups: [(name, source paths, enabled)]; inferred: the real sizes"""
+def write_header(path, groups, inferred, notes=(), again=False):
+    """groups: [(name, source paths, enabled)]; inferred: the real sizes;
+    again: whether a group has sizes that later sweeps judged (--again)"""
     with open(path, "w") as out:
         out.write("// SPDX-License-Identifier: GPL-2.0-or-later\n"
                   "/*\n"
@@ -336,8 +344,11 @@ def write_header(path, groups, inferred, notes=()):
                       + "\n")
         out.write("\n   Sizes at which pffft_new_setup() uses the 8-lane AVX2 backend on\n"
                   "   each measured CPU group of pffft_x86_wide_class() (rule: 1.10x in\n"
-                  "   each of the group's sweeps), and for real transforms on the inferred\n"
-                  "   CPUs (1.25x in every sweep, within the L2 limit of\n"
+                  "   each of the group's sweeps"
+                  + (" or, for a size measured again, of those\n   sweeps alone" if again else "")
+                  + "), and for real transforms on the inferred\n"
+                  + ("   CPUs (1.25x in every sweep but those, within the L2 limit of\n" if again else
+                     "   CPUs (1.25x in every sweep, within the L2 limit of\n") +
                   "   pffft_wide_select.h), in increasing order; the arrays hold one\n"
                   "   unused element when their count is 0. */\n\n"
                   "#ifndef PFFFT_WIDE_SIZES_H\n#define PFFFT_WIDE_SIZES_H\n")
@@ -654,6 +665,41 @@ def veto_self_test():
         assert "inferred without zen: real 384" in open(out).read()
         fails("not real:N", "--group", "hsw", a, "--keep-inferred", "hsw", "real384")
         fails("not real:N", "--group", "hsw", a, "--keep-inferred", "hsw", "complex:384")
+        # --again: 256 is slower now and leaves the group's table, 128 stays, and the inferred table with
+        # them; a size that no older sweep had can enter
+        new = os.path.join(d, "again.csv")
+        sweep(new, lambda n, op: (105.0, 100.0) if n == 256 else (200.0, 100.0))
+        rows = open(new).read().splitlines(True)
+        with open(new, "w") as again_out:
+            again_out.writelines(r.replace(",384,", ",512,") for r in rows)
+        run("--output", out, "--group", "hsw", a, b, "--again", "hsw", new)
+        assert arrays(out) == {"hsw_real": [128, 384, 512], "inferred_real": [128, 384]}, arrays(out)
+        assert "hsw again: again.csv (3 sizes)\n" in open(out).read()
+        assert "or, for a size measured again, of those\n   sweeps alone), and" in open(out).read()
+        assert "every sweep but those, within" in open(out).read()
+        run("--output", out2, "--group", "hsw", a, b)
+        assert "measured again" not in open(out2).read() and "every sweep, within" in open(out2).read()
+        text = run("--report", "--group", "hsw", a, b, "--again", "hsw", new)
+        assert "hsw: sizes measured again" in text and "hsw: enabled 0 complex, 3 real sizes" in text, text
+        assert "+inf" not in text[text.index("hsw: sizes measured again"):], text
+        assert "real sizes (every sweep but those of --again)" in text, text
+        # a real size measured again leaves the complex one of the same length alone
+        run("--output", out, "--group", "hsw", m, k, "--again", "hsw", new)
+        assert arrays(out, both)["hsw_complex"] == [128, 256, 384] and 256 not in arrays(out, both)["hsw_real"], out
+        # every later sweep counts: 128 is slower in one of the two alone, whichever comes first; 384, too slow
+        # in a sweep of the group's own, passes in both and enters the group's table, not the inferred one
+        slow, new2 = os.path.join(d, "slow.csv"), os.path.join(d, "again2.csv")
+        sweep(slow, lambda n, op: (105.0, 100.0) if n == 384 else (200.0, 100.0))
+        sweep(new, lambda n, op: (200.0, 100.0))
+        sweep(new2, lambda n, op: (105.0, 100.0) if n == 128 else (200.0, 100.0))
+        run("--output", out2, "--group", "hsw", slow, a)
+        before = arrays(out2)
+        assert before["hsw_real"] == [128, 256] and 384 not in before["inferred_real"], before
+        for order in ((new, new2), (new2, new)):
+            run("--output", out, "--group", "hsw", slow, a, "--again", "hsw", *order)
+            assert arrays(out) == {"hsw_real": [256, 384], "inferred_real": before["inferred_real"]}, arrays(out)
+        fails("the same group", "--group", "hsw", a, "--again", "hsw", new, "--veto", "hsw", f"gcc={g}", f"clang={c}")
+        fails("is not a group", "--group", "hsw", a, "--again", "zen", new)
         # --min-size: applied last to the group's table, after its veto, never to the inferred one
         run("--output", out2, "--group", "hsw", a, b, "--veto", "hsw", f"gcc={g}", f"clang={c}",
             "--min-size", "hsw", "real=256")
@@ -684,6 +730,8 @@ def main():
                         help="a measured CPU group and its sweeps (repeatable)")
     parser.add_argument("--veto", action="append", nargs="+", metavar=("GROUP", "FAMILY=PADS"),
                         help="pads runs that confirm a group's narrow sizes (repeatable)")
+    parser.add_argument("--again", action="append", nargs="+", metavar=("GROUP", "SWEEP"),
+                        help="later sweeps that alone judge the sizes they have, for GROUP's table (repeatable)")
     parser.add_argument("--keep-inferred", action="append", nargs="+", metavar=("GROUP", "real:N"),
                         help="sizes the inferred table judges without GROUP's sweeps (repeatable)")
     parser.add_argument("--min-size", action="append", nargs="+", metavar=("GROUP", "KIND=N"),
@@ -699,13 +747,16 @@ def main():
     if not groups or any(not paths for _, paths in groups):
         parser.error("no sweep CSVs given")
     names = [name for name, _ in groups]
-    veto_args, keep_args, cut_args = {}, {}, {}
-    for option, store in ((args.veto, veto_args), (args.keep_inferred, keep_args), (args.min_size, cut_args)):
+    veto_args, again_args, keep_args, cut_args = {}, {}, {}, {}
+    for option, store in ((args.veto, veto_args), (args.again, again_args), (args.keep_inferred, keep_args),
+                          (args.min_size, cut_args)):
         for words in option or []:
             if words[0] not in names or words[0] in store or len(words) < 2:
-                raise SystemExit(f"--veto / --keep-inferred / --min-size: {words[0]} is not a group, is given twice, "
-                                 "or has no values")
+                raise SystemExit(f"--veto / --again / --keep-inferred / --min-size: {words[0]} is not a group, is given "
+                                 "twice, or has no values")
             store[words[0]] = words[1:]
+    if set(veto_args) & set(again_args):
+        raise SystemExit("--veto and --again for the same group")
     families = {}
     for name, words in veto_args.items():
         families[name] = []
@@ -728,13 +779,27 @@ def main():
         sweeps = [read_sweep(p) for p in paths]
         every.append((name, sweeps))
         enabled, _, lines = tables(paths, sweeps)
+        later_lines = []
+        if name in again_args:
+            later = [read_sweep(p) for p in again_args[name]]
+            # (no sweep of these for the inferred table)
+            later_enabled, _, later_lines = tables(again_args[name], later, lambda n: [])
+            measured = sorted({(k[0], k[1]) for s in later for k in s})
+            for kind in enabled:
+                enabled[kind] = sorted([n for n in enabled[kind] if (kind, n) not in measured] + later_enabled[kind])
+            notes.append(f"{name} again: " + ", ".join(os.path.basename(p) for p in again_args[name])
+                         + f" ({len(measured)} sizes)")
         passed = {kind: list(sizes) for kind, sizes in enabled.items()}
         group_vetoes = {}
         if args.report:
             print(f"# {name}")
             print("\n".join(lines))
-            needed = [f"{kind}:{n}" for kind in enabled for n in enabled[kind] if confirmation(sweeps, kind, n)]
-            print(f"# {name}: sizes --veto needs pads runs of: {' '.join(needed) or 'none'}")
+            if later_lines:
+                print(f"# {name}: sizes measured again, which these lines judge (not for the inferred table)")
+                print("\n".join(later_lines))
+            if name not in again_args:
+                needed = [f"{kind}:{n}" for kind in enabled for n in enabled[kind] if confirmation(sweeps, kind, n)]
+                print(f"# {name}: sizes --veto needs pads runs of: {' '.join(needed) or 'none'}")
         if name in families:
             group_vetoes, veto_lines = vetoes(sweeps, enabled, families[name])
             for kind, n in group_vetoes:
@@ -776,11 +841,10 @@ def main():
         for n, name in kept:
             state = "in the inferred table" if n in inferred else "not in it (fails elsewhere)"
             print(f"real    {n:8} without {name}: {state}")
-    print(f"inferred: {len(inferred)} real sizes"
-          + (f" (every sweep; {len(kept)} sizes judged without a group: "
-             + ", ".join(sorted(keep)) + ")" if kept else " (every sweep)"))
+    print(f"inferred: {len(inferred)} real sizes (every sweep" + (" but those of --again" if again_args else "")
+          + (f"; {len(kept)} sizes judged without a group: " + ", ".join(sorted(keep)) if kept else "") + ")")
     if args.output:
-        write_header(args.output, out, inferred, notes)
+        write_header(args.output, out, inferred, notes, bool(again_args))
 
 
 if __name__ == "__main__":

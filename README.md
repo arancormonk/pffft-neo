@@ -173,12 +173,13 @@ every file of a group. Inspect it with
 `python3 tools/wide_size_table.py --report build/sweep.csv`. With `--veto`, the
 sizes of a group's table that pass narrowly or unsteadily must also hold at
 every code layout: the tool names them, and takes a `--pads` run of each
-compiler's build for exactly those sizes. A build with
-`-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` is no baseline for this: it lacks the 4-lane
-FMA transforms and the prefetching passes and uses the generic thresholds, and
-on a Xeon E5-2697 v3 a comparison against it qualified real transforms of 6144
-to 20480 points (GCC 16) that took up to 27% longer with 8 lanes than with the
-default 4-lane code.
+compiler's build for exactly those sizes. With `--again`, sweeps of sizes that
+were measured again, after a change of the code, alone judge those sizes. A
+build with `-DPFFFT_ENABLE_WIDE_DISPATCH=OFF` is no baseline for this: it lacks
+the 4-lane FMA transforms and the prefetching passes and uses the generic
+thresholds, and on a Xeon E5-2697 v3 a comparison against it qualified real
+transforms of 6144 to 20480 points (GCC 16) that took up to 27% longer with 8
+lanes than with the default 4-lane code.
 
 By default `pffft_new_setup()` runs the 8-lane backend on CPUs of a measured
 class (`src/pffft_cpu_x86.h`), at the sizes of that class's table in
