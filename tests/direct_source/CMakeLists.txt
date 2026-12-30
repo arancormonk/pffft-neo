@@ -74,6 +74,8 @@ target_link_libraries(test_direct_v3ri PRIVATE pffft_counted)
 target_link_libraries(test_direct_short PRIVATE pffft_short)
 target_link_libraries(test_direct_short_gnu PRIVATE pffft_short_gnu)
 if(MSVC)
+    # Without _USE_MATH_DEFINES, as an application may compile the library:
+    # its files define the constants of <math.h> that they use.
     foreach(
         target
         IN
@@ -88,10 +90,7 @@ if(MSVC)
             test_direct_short
             test_direct_short_gnu
     )
-        target_compile_definitions(
-            ${target}
-            PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES
-        )
+        target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
     endforeach()
 endif()
 foreach(

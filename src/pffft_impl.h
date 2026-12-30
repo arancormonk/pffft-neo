@@ -221,6 +221,9 @@ void pffft_short_transform(const PFFFT_Setup* setup, const float* input, float* 
   everything else.
 */
 #if PFFFT_WIDE
+#ifndef M_SQRT2
+#define M_SQRT2 1.41421356237309504880 /* sqrt(2) */
+#endif
 #ifndef M_SQRT1_2
 #define M_SQRT1_2 0.707106781186547524400844362104849039 /* 1/sqrt(2) */
 #endif
